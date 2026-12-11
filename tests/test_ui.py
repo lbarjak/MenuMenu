@@ -347,3 +347,25 @@ class UiTests(unittest.TestCase):
         window.open_catalog_node("action:start")
         self.assertIn("catalog:simulator:action:start", window.workspace.tabs)
         self.assertIn(key, window.workspace.tabs)
+
+
+    def test_status_text_is_read_only_selectable_and_copyable(self):
+        text = "VS Code command executed."
+        self.window.status.set(text)
+        entry = self.window.status_entry
+        self.assertEqual(entry.get(), text)
+        self.assertEqual(entry.cget("state"), "readonly")
+        entry.insert("end", "Changed")
+        self.assertEqual(entry.get(), text)
+        self.window.status_menu.invoke(0)
+        self.assertEqual(self.root.clipboard_get(), text)
+        entry.selection_range(0, 7)
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), "VS Code")
+        self.window._select_status()
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), text)
+        entry.selection_clear()
+        self.window.status.set("Ready for another command")
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), "Ready for another command")

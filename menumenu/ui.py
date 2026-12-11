@@ -144,7 +144,45 @@ class PanelWindow:
                 anchor="w", padx=12, pady=(0, 3))
         ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
         ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
-        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+        status_frame = ttk.Frame(self.root, padding=(12, 8))
+        status_frame.pack(fill="x")
+        background = style.lookup("TFrame", "background")
+        self.status_entry = tk.Entry(status_frame, textvariable=self.status, state="readonly",
+                                     readonlybackground=background, foreground=style.lookup("TLabel", "foreground"),
+                                     relief="flat", borderwidth=0, highlightthickness=1,
+                                     highlightbackground=background, highlightcolor="#3989ce",
+                                     font="TkDefaultFont", exportselection=False, takefocus=True)
+        self.status_entry.pack(fill="x")
+        self.status_menu = tk.Menu(self.status_entry, tearoff=False)
+        self.status_menu.add_command(label="Copy status", command=self.copy_status)
+        self.status_entry.bind("<Control-c>", self._copy_status_selection)
+        self.status_entry.bind("<Control-a>", self._select_status)
+        self.status_entry.bind("<Button-3>", self._status_popup)
+
+    def copy_status(self):
+        """Copy the whole current status, including any off-screen text."""
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.status.get())
+
+    def _copy_status_selection(self, _event=None):
+        if self.status_entry.selection_present():
+            start = self.status_entry.index("sel.first")
+            end = self.status_entry.index("sel.last")
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.status_entry.get()[start:end])
+        else:
+            self.copy_status()
+        return "break"
+
+    def _select_status(self, _event=None):
+        self.status_entry.selection_range(0, "end")
+        return "break"
+
+    def _status_popup(self, event):
+        try:
+            self.status_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.status_menu.grab_release()
 
     def open_about(self):
         if "about" in self.workspace.tabs:
