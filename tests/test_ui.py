@@ -185,3 +185,23 @@ class UiTests(unittest.TestCase):
         self.assertGreaterEqual(button.winfo_reqwidth(), glyph_width)
         self.assertLessEqual(button.winfo_reqwidth(), glyph_width + 12)
         self.assertTrue(button.cget("menu"))
+
+    def test_tab_has_single_outer_border(self):
+        from tkinter import ttk
+        workspace = self.window.workspace
+        self.window.open_personal_panel()
+        self.window.open_catalog()
+        style = ttk.Style(self.root)
+        for key, tab in workspace.tabs.items():
+            active = key == workspace.active
+            frame_style = "ActiveTab.TFrame" if active else "Tab.TFrame"
+            self.assertEqual(tab.container.cget("style"), frame_style)
+            self.assertEqual(int(style.lookup(frame_style, "borderwidth")), 1)
+            for button in (tab.button, tab.close_button):
+                self.assertEqual(int(style.lookup(button.cget("style"), "borderwidth")), 0)
+                self.assertEqual(str(style.lookup(button.cget("style"), "relief")), "flat")
+                self.assertIs(button.master, tab.container)
+        workspace.tabs["panel"].button.invoke()
+        self.assertEqual(workspace.active, "panel")
+        workspace.tabs["panel"].close_button.invoke()
+        self.assertNotIn("panel", workspace.tabs)

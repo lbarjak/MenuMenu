@@ -52,7 +52,7 @@ class Workspace(ttk.Frame):
             self.select(key)
             return self.tabs[key].page
         page = ttk.Frame(self.pages)
-        container = ttk.Frame(self.canvas)
+        container = ttk.Frame(self.canvas, style="Tab.TFrame")
         button = ttk.Button(container, text=label, command=lambda: self.select(key),
                             style="Tab.TButton")
         button.pack(side="left", fill="both")
@@ -84,6 +84,7 @@ class Workspace(ttk.Frame):
     def update_styles(self):
         for key, tab in self.tabs.items():
             style = "ActiveTab.TButton" if key == self.active else "Tab.TButton"
+            tab.container.configure(style="ActiveTab.TFrame" if key == self.active else "Tab.TFrame")
             tab.button.configure(style=style)
             tab.close_button.configure(style=style)
 
