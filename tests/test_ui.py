@@ -160,9 +160,9 @@ class UiTests(unittest.TestCase):
         self.window.open_catalog()
         self.window.open_catalog_node("action:start")
         for key in ("panel", "catalog:simulator", "catalog:simulator:action:start"):
-            close = workspace.tabs[key].close_button
-            self.assertEqual(close.cget("text"), "×")
-            close.invoke()
+            surface = workspace.tabs[key].container
+            self.assertEqual(surface.itemcget("close", "text"), "×")
+            self.click_tab(surface, "close")
             self.assertNotIn(key, workspace.tabs)
         self.root.update_idletasks()
         self.assertEqual(list(workspace.tabs), [])
@@ -186,22 +186,31 @@ class UiTests(unittest.TestCase):
         self.assertLessEqual(button.winfo_reqwidth(), glyph_width + 12)
         self.assertTrue(button.cget("menu"))
 
-    def test_tab_has_single_outer_border(self):
-        from tkinter import ttk
+    def click_tab(self, surface, region):
+        self.root.update()
+        x = surface.close_start + 3 if region == "close" else 3
+        y = surface.tab_height // 2
+        surface.event_generate("<ButtonPress-1>", x=x, y=y)
+        surface.event_generate("<ButtonRelease-1>", x=x, y=y)
+
+    def test_tab_is_one_surface_and_hover_has_no_inner_divider(self):
         workspace = self.window.workspace
         self.window.open_personal_panel()
         self.window.open_catalog()
-        style = ttk.Style(self.root)
-        for key, tab in workspace.tabs.items():
-            active = key == workspace.active
-            frame_style = "ActiveTab.TFrame" if active else "Tab.TFrame"
-            self.assertEqual(tab.container.cget("style"), frame_style)
-            self.assertEqual(int(style.lookup(frame_style, "borderwidth")), 1)
-            for button in (tab.button, tab.close_button):
-                self.assertEqual(int(style.lookup(button.cget("style"), "borderwidth")), 0)
-                self.assertEqual(str(style.lookup(button.cget("style"), "relief")), "flat")
-                self.assertIs(button.master, tab.container)
-        workspace.tabs["panel"].button.invoke()
+        self.root.update()
+        tab = workspace.tabs["panel"].container
+        self.assertEqual(tab.winfo_children(), [])
+        self.assertEqual(len(tab.find_all()), 3)
+        self.assertEqual(tab.type(tab.outline), "rectangle")
+        self.assertEqual(tab.itemcget("label", "text"), "My panel")
+        self.assertEqual(tab.itemcget("close", "text"), "×")
+        tab.event_generate("<Enter>", x=3, y=8)
+        before = tab.itemcget(tab.outline, "fill")
+        tab.event_generate("<Motion>", x=tab.close_start + 3, y=8)
+        self.assertEqual(tab.itemcget(tab.outline, "fill"), before)
+        self.click_tab(tab, "label")
         self.assertEqual(workspace.active, "panel")
-        workspace.tabs["panel"].close_button.invoke()
+        self.assertEqual(tab.itemcget(tab.outline, "fill"), "#b7d8f3")
+        self.click_tab(tab, "close")
         self.assertNotIn("panel", workspace.tabs)
+        self.assertEqual(workspace.active, "catalog:simulator")

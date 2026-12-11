@@ -2,19 +2,89 @@
 
 from dataclasses import dataclass
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font, ttk
 
 from menumenu.tabs import tab_positions
+
+
+class TabSurface(tk.Canvas):
+    """One drawn tab; the label and close glyph are hit regions, not widgets."""
+
+    def __init__(self, parent, label, select, close):
+        self._select, self._close = select, close
+        self._active = False
+        self._hover = False
+        self._focused = False
+        self._pressed_region = None
+        self.label_font = font.nametofont("TkDefaultFont", root=parent)
+        label_width = max(self.label_font.measure(label), self.label_font.measure("00000000000")) + 16
+        close_width = self.label_font.measure("00") + 16
+        self.close_start = label_width
+        self.tab_width = label_width + close_width + 2
+        self.tab_height = self.label_font.metrics("linespace") + 14
+        super().__init__(parent, width=self.tab_width, height=self.tab_height,
+                         highlightthickness=0, borderwidth=0, takefocus=True)
+        self.outline = self.create_rectangle(0, 0, self.tab_width - 1, self.tab_height - 1,
+                                             tags=("surface",))
+        self.create_text(label_width / 2, self.tab_height / 2, text=label,
+                         font=self.label_font, tags=("label",))
+        self.create_text(label_width + close_width / 2, self.tab_height / 2,
+                         text="×", font=self.label_font, tags=("close",))
+        self.bind("<Enter>", lambda _: self._set_hover(True))
+        self.bind("<Leave>", lambda _: self._set_hover(False))
+        self.bind("<FocusIn>", lambda _: self._set_focus(True))
+        self.bind("<FocusOut>", lambda _: self._set_focus(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Return>", lambda _: self._select())
+        self.bind("<space>", lambda _: self._select())
+        self.bind("<Delete>", lambda _: self._close())
+        self.bind("<Control-w>", lambda _: self._close())
+        self._paint()
+
+    def set_active(self, active):
+        self._active = active
+        self._paint()
+
+    def _set_hover(self, hover):
+        self._hover = hover
+        self._paint()
+
+    def _set_focus(self, focused):
+        self._focused = focused
+        self._paint()
+
+    def _paint(self):
+        fill = "#b7d8f3" if self._active else "#eeebe7" if self._hover else "#dcdad5"
+        outline = "#3989ce" if self._focused else "#9e9a91"
+        self.itemconfigure(self.outline, fill=fill, outline=outline)
+        self.configure(background=fill)
+
+    def _hit(self, x, y):
+        if not (0 <= x < self.tab_width and 0 <= y < self.tab_height):
+            return None
+        return "close" if x >= self.close_start else "label"
+
+    def _press(self, event):
+        self.focus_set()
+        self._pressed_region = self._hit(event.x, event.y)
+
+    def _release(self, event):
+        region = self._hit(event.x, event.y)
+        pressed, self._pressed_region = self._pressed_region, None
+        if region and region == pressed:
+            if region == "close":
+                self._close()
+            else:
+                self._select()
 
 
 @dataclass
 class Tab:
     label: str
     page: ttk.Frame
-    button: ttk.Button
-    container: ttk.Frame
+    container: TabSurface
     window: int
-    close_button: ttk.Button
 
 
 class Workspace(ttk.Frame):
@@ -52,15 +122,10 @@ class Workspace(ttk.Frame):
             self.select(key)
             return self.tabs[key].page
         page = ttk.Frame(self.pages)
-        container = ttk.Frame(self.canvas, style="Tab.TFrame")
-        button = ttk.Button(container, text=label, command=lambda: self.select(key),
-                            style="Tab.TButton")
-        button.pack(side="left", fill="both")
-        close_button = ttk.Button(container, text="×", width=2, command=lambda: self.close(key),
-                                  style="Tab.TButton")
-        close_button.pack(side="left", fill="y")
+        container = TabSurface(self.canvas, label, lambda: self.select(key),
+                               lambda: self.close(key))
         window = self.canvas.create_window((0, 0), anchor="nw", window=container)
-        self.tabs[key] = Tab(label, page, button, container, window, close_button)
+        self.tabs[key] = Tab(label, page, container, window)
         self.select(key)
         self.schedule_reflow()
         return page
@@ -83,10 +148,7 @@ class Workspace(ttk.Frame):
 
     def update_styles(self):
         for key, tab in self.tabs.items():
-            style = "ActiveTab.TButton" if key == self.active else "Tab.TButton"
-            tab.container.configure(style="ActiveTab.TFrame" if key == self.active else "Tab.TFrame")
-            tab.button.configure(style=style)
-            tab.close_button.configure(style=style)
+            tab.container.set_active(key == self.active)
 
     def show_home(self):
         self.hide_current_page()

@@ -101,10 +101,6 @@ class PanelWindow:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
-        # A tab is one outlined frame with two independently clickable regions.
-        # Neither inner button draws its own border.
-        style.configure("Tab.TButton", padding=(8, 6), borderwidth=0, relief="flat")
-        style.configure("Tab.TFrame", borderwidth=1, relief="solid")
         # The hamburger itself is the indicator; avoid the theme's extra arrow
         # and default minimum text width.
         style.configure("MainMenu.TMenubutton", width=0, padding=(2, 6))
@@ -115,9 +111,6 @@ class PanelWindow:
                 ]})
             ]})
         ])
-        style.configure("ActiveTab.TButton", padding=(8, 6), borderwidth=0,
-                        relief="flat", background="#b7d8f3")
-        style.configure("ActiveTab.TFrame", borderwidth=1, relief="solid", background="#b7d8f3")
         style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
         self.workspace.pack(fill="both", expand=True)
