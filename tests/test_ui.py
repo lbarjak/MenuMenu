@@ -29,6 +29,7 @@ class UiTests(unittest.TestCase):
         self.root.update_idletasks()
 
     def test_widgets_stay_in_place_during_state_changes(self):
+        self.window.open_personal_panel()
         widgets = dict(self.window.widgets)
         positions = {key: widget.grid_info() for key, widget in widgets.items() if widget.winfo_manager() == "grid"}
         self.assertFalse(widgets["start-button"].instate(["disabled"]))
@@ -92,6 +93,7 @@ class UiTests(unittest.TestCase):
         self.assertFalse(self.window.path.exists())
 
     def test_preview_matches_runtime_control_layout(self):
+        self.window.open_personal_panel()
         editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(), lambda _: True)
         self.addCleanup(lambda: editor.destroy() if editor.winfo_exists() else None)
         for actual, preview in zip(self.window.grid.winfo_children(), editor.preview_grid.winfo_children()):
@@ -118,6 +120,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(load_tab_mode(self.window.settings_path), "scroll")
 
     def test_catalog_navigation_does_not_invoke_actions(self):
+        self.window.open_personal_panel()
         before = self.window.adapter.snapshot()
         self.window.open_catalog()
         self.window.open_catalog_node("actions")
@@ -133,3 +136,41 @@ class UiTests(unittest.TestCase):
         self.window.workspace.close(key)
         self.assertNotIn(key, self.window.workspace.tabs)
         self.assertIn("panel", self.window.workspace.tabs)
+
+    def test_home_is_not_a_tab_and_is_fully_hidden(self):
+        workspace = self.window.workspace
+        self.assertEqual(list(workspace.tabs), [])
+        self.assertIsNone(workspace.active)
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(str(self.root.cget("menu")), "")
+        self.assertEqual(workspace.menu_button.cget("text"), "☰")
+        self.window.open_catalog()
+        self.root.update_idletasks()
+        self.assertEqual(workspace.home.winfo_manager(), "")
+        self.assertEqual(workspace.active, "catalog:simulator")
+        self.assertEqual(workspace.tabs[workspace.active].page.winfo_manager(), "pack")
+        workspace.show_home()
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(workspace.tabs["catalog:simulator"].page.winfo_manager(), "")
+        self.assertIn("catalog:simulator", workspace.tabs)
+
+    def test_all_tabs_close_immediately_and_last_restores_home(self):
+        workspace = self.window.workspace
+        self.window.open_personal_panel()
+        self.window.open_catalog()
+        self.window.open_catalog_node("action:start")
+        for key in ("panel", "catalog:simulator", "catalog:simulator:action:start"):
+            close = workspace.tabs[key].close_button
+            self.assertEqual(close.cget("text"), "×")
+            close.invoke()
+            self.assertNotIn(key, workspace.tabs)
+        self.root.update_idletasks()
+        self.assertEqual(list(workspace.tabs), [])
+        self.assertIsNone(workspace.active)
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(self.window.catalog_views, {})
+        self.assertEqual(self.window.widgets, {})
+        self.assertFalse(self.window.path.exists())
+        self.window.toggle_connection()
+        self.window.open_personal_panel()
+        self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))

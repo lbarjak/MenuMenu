@@ -62,18 +62,20 @@ class PanelWindow:
         self.root.geometry("790x540")
         self.root.minsize(360, 260)
         self.status = tk.StringVar(value="Ready")
-        self._menu()
         self._layout()
+        self._menu()
         if self.path.exists():
             try:
                 self.panel = load_panel(self.path)
             except (OSError, DocumentError) as exc:
                 messagebox.showerror("Panel could not be opened", f"{exc}\n\nThe sample panel will be shown. Your file has not been changed.", parent=root)
                 self.path = default_path().with_name("recovered-panel.json")
-        self.render()
+        self.workspace.show_home()
 
     def _menu(self):
-        menu = tk.Menu(self.root)
+        menu = self.workspace.menu
+        menu.add_command(label="Home", command=self.workspace.show_home)
+        menu.add_separator()
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(label="Open panel...", command=self.open_panel)
         file_menu.add_command(label="Save panel as...", command=self.save_as)
@@ -92,16 +94,21 @@ class PanelWindow:
         sim_menu = tk.Menu(menu, tearoff=False)
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
         menu.add_cascade(label="Simulator", menu=sim_menu)
-        self.root.config(menu=menu)
+        menu.add_cascade(label="Open tabs", menu=self.workspace.tab_menu)
+        self.workspace.update_menu()
 
     def _layout(self):
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
         style.configure("Tab.TButton", padding=(8, 6))
+        style.configure("MainMenu.TMenubutton", padding=(8, 6))
         style.configure("ActiveTab.TButton", padding=(8, 6), background="#b7d8f3")
         style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
-        header = tk.Frame(self.root, background="#1c1c1c", padx=20, pady=14)
+        self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
+        self.workspace.pack(fill="both", expand=True)
+        home = self.workspace.home
+        header = tk.Frame(home, background="#1c1c1c", padx=20, pady=14)
         header.pack(fill="x")
         brand = tk.Frame(header, background="#1c1c1c")
         brand.pack(anchor="w")
@@ -109,14 +116,22 @@ class PanelWindow:
         tk.Label(brand, text="Menu", fg="#ffffff", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
         tk.Label(header, text="Your applications. Your interface.", fg="#b7b7b7", bg="#1c1c1c",
                  font=("TkDefaultFont", 11)).pack(anchor="w")
-        self.workspace = Workspace(self.root, self.tab_mode.get())
-        self.workspace.pack(fill="both", expand=True)
-        home = self.workspace.add("home", "Home", closable=False)
         ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
         ttk.Button(home, text="Simulator", command=self.open_catalog).pack(anchor="w", padx=12)
         ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
-        ttk.Button(home, text="My panel", command=lambda: self.workspace.select("panel")).pack(anchor="w", padx=12)
-        panel_page = self.workspace.add("panel", "My panel", closable=False)
+        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
+        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+
+    def _tab_closed(self, key):
+        self.catalog_views.pop(key, None)
+        if key == "panel":
+            self.widgets.clear()
+
+    def open_personal_panel(self):
+        if "panel" in self.workspace.tabs:
+            self.workspace.select("panel")
+            return
+        panel_page = self.workspace.add("panel", "My panel")
         toolbar = ttk.Frame(panel_page, padding=(12, 8))
         toolbar.pack(fill="x")
         self.title = ttk.Label(toolbar, font=("TkDefaultFont", 13, "bold"))
@@ -139,7 +154,7 @@ class PanelWindow:
         self.grid_window = self.canvas.create_window((0, 0), window=self.grid, anchor="nw")
         self.grid.bind("<Configure>", self._resize_canvas)
         self.canvas.bind("<Configure>", self._resize_canvas)
-        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+        self.render()
 
     def change_tab_mode(self):
         self.workspace.set_mode(self.tab_mode.get())
@@ -209,6 +224,8 @@ class PanelWindow:
 
     def render(self):
         """Rebuild only when the user explicitly edits or opens a panel."""
+        if "panel" not in self.workspace.tabs:
+            return
         self.title.configure(text=self.panel.title)
         self.widgets = render_controls(self.grid, self.panel, self.invoke)
         self.refresh()
@@ -216,16 +233,17 @@ class PanelWindow:
 
     def refresh(self):
         """Change properties of existing widgets, never their position or identity."""
-        states = self.runtime.display(self.panel)
-        for group in self.panel.groups:
-            for control in group.controls:
-                widget = self.widgets[control.id]
-                state = states[control.id]
-                if control.kind == "action":
-                    widget.state(["!disabled"] if state.enabled else ["disabled"])
-                else:
-                    widget.configure(text=state.value)
-        self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
+        if "panel" in self.workspace.tabs:
+            states = self.runtime.display(self.panel)
+            for group in self.panel.groups:
+                for control in group.controls:
+                    widget = self.widgets[control.id]
+                    state = states[control.id]
+                    if control.kind == "action":
+                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                    else:
+                        widget.configure(text=state.value)
+            self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
         for key, (panel, widgets) in list(self.catalog_views.items()):
             if key not in self.workspace.tabs:
                 del self.catalog_views[key]
@@ -260,7 +278,9 @@ class PanelWindow:
             messagebox.showerror("Open failed", str(exc), parent=self.root)
             return
         self.panel, self.path = panel, Path(path)
-        self.render()
+        if "panel" in self.workspace.tabs:
+            self.render()
+        self.open_personal_panel()
         self.status.set(f"Opened {self.path.name}")
 
     def save_as(self):
@@ -284,7 +304,9 @@ class PanelWindow:
                 messagebox.showerror("Save failed", str(exc), parent=self.root)
                 return False
             self.panel = draft
-            self.render()
+            if "panel" in self.workspace.tabs:
+                self.render()
+            self.open_personal_panel()
             self.status.set(f"Layout saved to {self.path.name}")
             return True
 
@@ -544,5 +566,7 @@ class ControlDialog(simpledialog.Dialog):
 
 def launch(panel_path: Path | None = None):
     root = tk.Tk()
-    PanelWindow(root, panel_path or default_path())
+    window = PanelWindow(root, panel_path or default_path())
+    if panel_path is not None:
+        window.open_personal_panel()
     root.mainloop()

@@ -14,23 +14,25 @@ class Tab:
     button: ttk.Button
     container: ttk.Frame
     window: int
-    closable: bool
+    close_button: ttk.Button
 
 
 class Workspace(ttk.Frame):
     """Owns pages; selecting a tab never recreates its content."""
 
-    def __init__(self, parent, mode="wrap"):
+    def __init__(self, parent, mode="wrap", on_close=None):
         super().__init__(parent)
         self.mode = mode
+        self.on_close = on_close
         self.tabs: dict[str, Tab] = {}
         self.active: str | None = None
         bar = ttk.Frame(self)
         bar.pack(fill="x")
-        self.all_tabs = ttk.Menubutton(bar, text="Tabs ▾")
-        self.all_tabs.pack(side="right", anchor="n")
-        self.tab_menu = tk.Menu(self.all_tabs, tearoff=False)
-        self.all_tabs.configure(menu=self.tab_menu)
+        self.menu_button = ttk.Menubutton(bar, text="☰", style="MainMenu.TMenubutton")
+        self.menu_button.pack(side="left", anchor="n")
+        self.menu = tk.Menu(self.menu_button, tearoff=False)
+        self.menu_button.configure(menu=self.menu)
+        self.tab_menu = tk.Menu(self.menu, tearoff=False)
         strip = ttk.Frame(bar)
         strip.pack(side="left", fill="x", expand=True)
         self.canvas = tk.Canvas(strip, height=1, highlightthickness=0, borderwidth=0,
@@ -41,9 +43,11 @@ class Workspace(ttk.Frame):
         self.canvas.bind("<Configure>", self.reflow)
         self.pages = ttk.Frame(self)
         self.pages.pack(fill="both", expand=True)
+        self.home = ttk.Frame(self.pages)
+        self.home.pack(fill="both", expand=True)
         self._layout_pending = None
 
-    def add(self, key: str, label: str, closable=True) -> ttk.Frame:
+    def add(self, key: str, label: str) -> ttk.Frame:
         if key in self.tabs:
             self.select(key)
             return self.tabs[key].page
@@ -52,11 +56,11 @@ class Workspace(ttk.Frame):
         button = ttk.Button(container, text=label, command=lambda: self.select(key),
                             style="Tab.TButton")
         button.pack(side="left", fill="both")
-        if closable:
-            ttk.Button(container, text="×", width=2, command=lambda: self.close(key),
-                       style="Tab.TButton").pack(side="left", fill="y")
+        close_button = ttk.Button(container, text="×", width=2, command=lambda: self.close(key),
+                                  style="Tab.TButton")
+        close_button.pack(side="left", fill="y")
         window = self.canvas.create_window((0, 0), anchor="nw", window=container)
-        self.tabs[key] = Tab(label, page, button, container, window, closable)
+        self.tabs[key] = Tab(label, page, button, container, window, close_button)
         self.select(key)
         self.schedule_reflow()
         return page
@@ -64,18 +68,35 @@ class Workspace(ttk.Frame):
     def select(self, key: str):
         if key not in self.tabs:
             return
-        if self.active is not None and self.active in self.tabs:
-            self.tabs[self.active].page.pack_forget()
+        self.hide_current_page()
         self.active = key
         self.tabs[key].page.pack(fill="both", expand=True)
-        for tab_id, tab in self.tabs.items():
-            tab.button.configure(style="ActiveTab.TButton" if tab_id == key else "Tab.TButton")
+        self.update_styles()
         self.update_menu()
         self.schedule_reflow()
 
+    def hide_current_page(self):
+        if self.active is not None and self.active in self.tabs:
+            self.tabs[self.active].page.pack_forget()
+        else:
+            self.home.pack_forget()
+
+    def update_styles(self):
+        for key, tab in self.tabs.items():
+            style = "ActiveTab.TButton" if key == self.active else "Tab.TButton"
+            tab.button.configure(style=style)
+            tab.close_button.configure(style=style)
+
+    def show_home(self):
+        self.hide_current_page()
+        self.active = None
+        self.home.pack(fill="both", expand=True)
+        self.update_styles()
+        self.update_menu()
+
     def close(self, key: str):
         tab = self.tabs.get(key)
-        if tab is None or not tab.closable:
+        if tab is None:
             return
         order = list(self.tabs)
         index = order.index(key)
@@ -83,16 +104,22 @@ class Workspace(ttk.Frame):
         tab.container.destroy()
         tab.page.destroy()
         del self.tabs[key]
+        if self.on_close is not None:
+            self.on_close(key)
         if self.active == key:
             self.active = None
             remaining = list(self.tabs)
             if remaining:
                 self.select(remaining[max(0, index - 1)])
+            else:
+                self.show_home()
         self.update_menu()
         self.schedule_reflow()
 
     def update_menu(self):
         self.tab_menu.delete(0, "end")
+        if not self.tabs:
+            self.tab_menu.add_command(label="No open tabs", state="disabled")
         for key, tab in self.tabs.items():
             self.tab_menu.add_command(label=("● " if key == self.active else "    ") + tab.label,
                                       command=lambda k=key: self.select(k))
@@ -113,6 +140,8 @@ class Workspace(ttk.Frame):
             self.after_cancel(self._layout_pending)
             self._layout_pending = None
         if not self.tabs:
+            self.canvas.configure(height=1, scrollregion=(0, 0, 1, 1))
+            self.scroll.pack_forget()
             return
         entries = list(self.tabs.values())
         widths = [tab.container.winfo_reqwidth() for tab in entries]
