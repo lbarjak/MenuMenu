@@ -1,0 +1,88 @@
+# Architecture — initial milestone
+
+MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout.
+
+## Separation of concerns
+
+| Component | Responsibility |
+| --- | --- |
+| `menumenu.model` | Immutable, versioned panel document and layout editing |
+| `menumenu.adapter` | Application-neutral catalog, status snapshot, action invocation and application registration |
+| `menumenu_vscode` | Optional sibling package with an external VS Code reference adapter and extension |
+| `menumenu.runtime` | Bind controls to the adapter; determine availability and display values |
+| `menumenu.storage` | Validate and atomically save declarative JSON |
+| `menumenu.ui` | Native desktop panel and visual tree editor |
+| `menumenu.simulator` | Reference fake application, not a special case in the model or runtime |
+
+The simulator is currently in-process. The GUI composition root instantiates it; the data model and runtime do not import it. The first external integration is registered in the entry point via the application-neutral adapter contract. Its experimental Unix-socket transport is confined to the sibling package; production adapter transport and plugin discovery remain deferred. No network listeners, arbitrary shell commands, or global input emulation are included.
+
+## Panel document
+
+Schema version 1 includes one adapter identifier, a title, an explicit fixed column count, and an ordered array of groups. A group has a stable unique ID, a label, and an ordered array of controls. Each control has its own stable ID, display label, kind, and binding ID. The binding is not executable code. Multiple controls may bind to the same capability.
+
+The current layout is intentionally simple: groups have fixed relative grid positions and controls have fixed positions within a group. Resizing does not change order or automatically add/remove groups. The user explicitly changes position by editing the document. Nested groups and freeform placement are deferred.
+
+An unavailable, disconnected, or unknown adapter binding remains in the document and in the layout. The visual runtime changes enabled state or a status value, not widget identity or order. The designer works on an immutable draft; closing or cancelling it discards changes. Its live preview shares the panel control renderer, but receives no invocation callback or live adapter reference. Indicators display sample values. Invalid draft fields retain the last valid preview and display a validation hint.
+
+## Adapter contract
+
+An adapter supplies:
+
+- A catalog containing stable action IDs with human-readable labels, descriptions, and optional hierarchical categories, and stable state-field IDs.
+- A snapshot containing a connection flag, currently enabled action IDs, and field values.
+- An invocation result indicating success/failure and a human-readable message.
+
+The runtime checks both the catalog and snapshot before invoking. The adapter must independently validate availability at execution time because state can change between the checks.
+
+Future external protocol proposals should preserve the contract while supporting asynchronous state updates, request IDs, errors, timeouts, version negotiation, and explicit local authentication. Expose only declared capabilities; imported layouts must never cause execution on load. Local IPC should be preferred initially. No LAN exposure by default.
+
+## Future capability: Show me (deferred design requirement)
+
+MenuMenu should be able to reveal where an action lives in the controlled application's own interface, including nested menus, rather than merely execute the action. This is an optional educational capability, not a requirement for every adapter. It must be planned into the versioned adapter protocol before that protocol is finalized; no implementation is included in the initial milestone.
+
+### Contract boundary
+
+- Keep action identity independent of screen coordinates, labels and presentation. Associate an optional reveal capability with the same stable action ID used for execution.
+- Distinguish **Execute** from **Show me**. Reveal requests must not invoke the final action. They can open the target window, navigate intermediate UI levels, and optionally highlight the destination; the user remains responsible for the final activation.
+- Discover reveal support and current availability per action at runtime. Older or unsupported adapters remain valid, and unsupported reveal requests have an explicit result rather than silently executing the action.
+- Design asynchronous results with request IDs, progress, cancellation, timeouts, and clear success/failure/unsupported outcomes. Validate the target application instance, window and context before interacting. Keep any platform-specific navigation data within the adapter or optional driver, not in the panel document.
+- The UI must be able to offer a separate discoverable reveal gesture or control without changing the meaning of an ordinary action click. No final UI gesture is fixed yet.
+
+### Implementation preference
+
+1. Use an application-provided navigation or reveal API where available.
+2. Use semantic accessibility navigation (e.g. Linux AT-SPI) when the application exposes the needed elements.
+3. Consider OS-authorized input simulation only as an explicitly enabled fallback (e.g. X11 XTEST or the Wayland Remote Desktop portal). Do not treat coordinate recording as portable or reliable.
+
+Input simulation must start only in response to an explicit user reveal request, with the necessary desktop permission. Verify each intermediate navigation step, stop on unexpected state or user interruption, and never blindly click a final destination. Do not seize or lock the user's pointer; return control immediately. Restoring the pointer is optional only if it will not dismiss the revealed UI or interfere with the user's input. No global input emulation, additional permissions, or automatic execution are enabled by this design decision.
+
+Technical references: [AT-SPI Action interface](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/iface.Action.html), [XDG Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), and [xdotool](https://github.com/jordansissel/xdotool). These are candidate mechanisms, not selected dependencies.
+
+## Technology decisions
+
+Python and Tk provide a small, native proof of concept that can be run with stock Linux distro packages. This is not a permanent commitment to Tk. The toolkit is isolated in the UI module. We will evaluate Qt/QML or a web-rendered desktop frontend when the interaction model is better understood.
+
+The layout is stored as data, not generated executable source. User-editable documents do not contain Python, JavaScript, or arbitrary shell commands.
+
+## Future capability: Skinnable appearance (deferred design requirement)
+
+The visual appearance must be replaceable without changing panel documents, adapter bindings, action behavior, or the workspace's tab identities and ordering. The initial Tk renderer is a prototype, not the permanent theme API.
+
+- Keep theme tokens (colors, typography, spacing, borders, icons, and control states) separate from behavioral and layout logic. Centralize styling in the presentation layer; avoid introducing new hard-coded styling in feature code where a shared token or style can be used.
+- Support built-in themes and user-installed, shareable skins through a documented, versioned declarative format. Skins may change appearance, but must not execute code, alter action bindings, or silently rearrange controls.
+- Preserve legibility, keyboard focus, hover, disabled and active states, and distinguish selected tabs and actionable controls in every skin.
+- Store the selected skin as an application preference separate from panel files. Provide a safe default and fall back to it if a skin cannot be loaded or validated.
+- Allow future renderers to implement the same visual token semantics without depending on Tk-specific style names. The exact skin format, editor, and selection UI will be designed later.
+
+No skin loader or new theme functionality is implemented by this decision.
+
+## Prior art
+
+Bitfocus Companion's versioned module boundary and its distinction between actions and feedback are important architectural references. FUXA is a reference for visual editing and binding controls to live values. Gridstack.js is a candidate if a web-based layout editor is later selected. See the repository's acknowledgments for other references. No third-party project source code has been copied into this milestone.
+
+## Acceptance criteria
+
+The same control remains visible and in the same position while adapter state changes.
+The sample panel can be edited without editing JSON, saved, reopened, and invoked.
+Unknown bindings are disabled; a missing adapter does not cause controls to disappear.
+The core can be tested without any display or target application. VS Code is not a dependency.

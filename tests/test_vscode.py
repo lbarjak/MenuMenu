@@ -1,0 +1,247 @@
+"""Exercise the actual Python/Node bridge with a stand-in for the VS Code API."""
+
+from pathlib import Path
+import select
+import errno
+import os
+import socket
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from menumenu.adapter import Action
+from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
+
+EXPLORER = "workbench.view.explorer"
+SETTINGS = "workbench.action.openSettings"
+TOGGLE_PANEL = "workbench.action.togglePanel"
+START_BRIDGE = "menumenu.startBridge"
+RELOAD_WINDOW = "workbench.action.reloadWindow"
+BRIDGE = Path(__file__).resolve().parents[1] / "menumenu_vscode" / "extension" / "bridge.js"
+MOCK_HOST = r"""
+const {startBridge, createSession} = require(process.argv[1]);
+const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "workbench.action.reloadWindow", "not.allowed"];
+(async () => {
+    const bridge = await startBridge({
+        getCommands: async () => enabled,
+        executeCommand: async id => {
+            if (id === "workbench.action.openSettings") throw Error("fixture");
+            console.log(id);
+        }
+    }, process.argv[2], createSession(process.argv[3] === "active"));
+    console.log("ready");
+    process.stdin.resume();
+    process.stdin.on("end", () => bridge.close());
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+
+
+class CatalogTests(unittest.TestCase):
+    def test_catalog_stays_available_without_bridge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = VSCodeAdapter(Path(directory))
+            self.assertEqual(adapter.catalog().adapter_id, "vscode")
+            self.assertEqual(len(COMMANDS), 18)
+            self.assertEqual(len({a.id for a in COMMANDS}), 18)
+            self.assertTrue(all(isinstance(a, Action) and a.category for a in COMMANDS))
+            self.assertFalse(adapter.snapshot().connected)
+            self.assertFalse(adapter.invoke(EXPLORER).ok)
+
+    def test_workaround_and_reload_notes(self):
+        notes = {a.id: a.note for a in COMMANDS if a.note}
+        self.assertEqual(set(notes), {"workbench.action.terminal.toggleTerminal", RELOAD_WINDOW})
+        self.assertIn("Ctrl+J", notes["workbench.action.terminal.toggleTerminal"])
+        self.assertIn("Start Bridge", notes[RELOAD_WINDOW])
+
+    def test_terminal_toggle_has_panel_toggle_as_related_action(self):
+        terminal, panel = [a for a in COMMANDS if a.category == ("Command Palette (Ctrl+Shift+P)", "Terminal")]
+        self.assertEqual(terminal.id, "workbench.action.terminal.toggleTerminal")
+        self.assertEqual(panel.id, TOGGLE_PANEL)
+        self.assertEqual(terminal.related_actions, (panel.id,))
+        self.assertEqual(panel.label, "Toggle Panel (Ctrl+J)")
+
+    def test_native_commands_are_separate_from_menumenu_commands(self):
+        for action in COMMANDS:
+            root = action.category[0]
+            self.assertEqual(root, "MenuMenu" if action.id.startswith("menumenu.")
+                             else "Command Palette (Ctrl+Shift+P)")
+        reload = next(action for action in COMMANDS if action.id == RELOAD_WINDOW)
+        self.assertEqual(reload.category, ("Command Palette (Ctrl+Shift+P)", "Developer"))
+        self.assertEqual(reload.related_actions, (START_BRIDGE,))
+
+    def test_legacy_bridge_reports_manual_reload(self):
+        adapter = VSCodeAdapter()
+        with patch.object(adapter, "_endpoints", return_value=[Path("/old/bridge.sock")]), \
+             patch.object(adapter, "_request", return_value={
+                 "version": 1, "ok": True, "enabled": [EXPLORER]
+             }):
+            snapshot = adapter.snapshot()
+            self.assertTrue(snapshot.connected)
+            self.assertEqual(snapshot.enabled, frozenset({EXPLORER}))
+            self.assertEqual(snapshot.connection_label,
+                             "Connected — older bridge; reload the VS Code window manually")
+
+    def test_untrusted_socket_directory_is_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            path.chmod(0o755)
+            self.assertFalse(VSCodeAdapter(path).snapshot().connected)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.adapter = VSCodeAdapter(self.directory)
+        # The hosted development sandbox may prohibit socket listeners.
+        try:
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.bind(str(self.directory / "probe.sock"))
+        except OSError as exc:
+            if exc.errno in (errno.EPERM, errno.EACCES) and os.environ.get("MENUMENU_REQUIRE_IPC") != "1":
+                self.skipTest(f"Unix socket binding is restricted: {exc}")
+            raise
+
+    def start(self, active=True):
+        host = subprocess.Popen(["node", "-e", MOCK_HOST, str(BRIDGE), str(self.directory),
+                                 "active" if active else "ready"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, host)
+        line = self.read(host)
+        if line != "ready" and host.poll() is not None:
+            error = host.stderr.read().decode()
+            if "listen EPERM" in error and os.environ.get("MENUMENU_REQUIRE_IPC") != "1":
+                self.skipTest("Node socket listener is restricted.")
+            self.fail(error or "Bridge did not start")
+        self.assertEqual(line, "ready")
+        return host
+
+    def read(self, host):
+        self.assertTrue(select.select([host.stdout], [], [], 5)[0], "Host response timed out")
+        return host.stdout.readline().decode().strip()
+
+    def stop(self, host):
+        if host.poll() is None:
+            host.stdin.close()
+            try:
+                host.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                host.kill()
+                host.wait()
+        for stream in (host.stdin, host.stdout, host.stderr):
+            if not stream.closed:
+                stream.close()
+
+    def test_real_transport_and_allowlist(self):
+        host = self.start()
+        state = self.adapter.snapshot()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL, RELOAD_WINDOW}))
+        self.assertFalse(self.adapter.invoke("not.allowed").ok)
+        self.assertTrue(self.adapter.invoke(EXPLORER).ok)
+        self.assertEqual(self.read(host), EXPLORER)
+        self.adapter.snapshot()
+        self.assertTrue(self.adapter.invoke(TOGGLE_PANEL).ok)
+        self.assertEqual(self.read(host), TOGGLE_PANEL)
+        self.adapter.snapshot()
+        self.assertFalse(self.adapter.invoke(SETTINGS).ok)
+        endpoint = self.adapter._endpoint
+        reply = self.adapter._request(endpoint, {"op": "invoke", "id": "not.allowed"}, 1)
+        self.assertFalse(reply["ok"])
+        reply = self.adapter._request(endpoint, {"op": "invoke", "id": EXPLORER, "args": []}, 1)
+        self.assertFalse(reply["ok"])
+        self.stop(host)
+        self.assertFalse(self.adapter.snapshot().connected)
+
+    def test_lifecycle_controls_start_and_reload_without_native_input(self):
+        host = self.start(active=False)
+        state = self.adapter.snapshot()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.connection_label, "Bridge ready — start required")
+        self.assertEqual(state.enabled, frozenset({START_BRIDGE}))
+        self.assertFalse(self.adapter.invoke(EXPLORER).ok)
+        self.adapter.snapshot()
+        self.assertTrue(self.adapter.invoke(START_BRIDGE).ok)
+        state = self.adapter.snapshot()
+        self.assertIn(RELOAD_WINDOW, state.enabled)
+        self.assertNotIn(START_BRIDGE, state.enabled)
+        result = self.adapter.invoke(RELOAD_WINDOW)
+        self.assertTrue(result.ok)
+        self.assertIn("Reload requested", result.message)
+        self.assertEqual(self.read(host), RELOAD_WINDOW)
+        self.stop(host)
+        # A freshly launched host advertises start only.
+        self.start(active=False)
+        self.assertTrue(self.adapter.snapshot().connected)
+        self.assertEqual(self.adapter.snapshot().enabled, frozenset({START_BRIDGE}))
+
+    def test_ambiguous_windows_are_not_selected(self):
+        self.start()
+        self.assertTrue(self.adapter.snapshot().connected)
+        self.start()
+        self.assertFalse(self.adapter.invoke(EXPLORER).ok)
+        self.assertFalse(self.adapter.snapshot().connected)
+
+    def test_changed_window_rejected_until_redetected(self):
+        first = self.start()
+        self.assertTrue(self.adapter.snapshot().connected)
+        self.stop(first)
+        second = self.start()
+        self.assertFalse(self.adapter.invoke(EXPLORER).ok)
+        self.assertTrue(self.adapter.snapshot().connected)
+        self.assertTrue(self.adapter.invoke(EXPLORER).ok)
+        self.assertEqual(self.read(second), EXPLORER)
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
+class RequestTests(unittest.TestCase):
+    def test_bridge_validates_commands_and_arguments(self):
+        script = r"""
+const assert = require("node:assert/strict");
+const {handleRequest, createSession} = require(process.argv[1]);
+const calls = [];
+const id = "workbench.view.explorer";
+const reload = "workbench.action.reloadWindow";
+const start = "menumenu.startBridge";
+const session = createSession();
+const api = {
+    getCommands: async () => [id, reload, "not.allowed"],
+    executeCommand: async command => calls.push(command)
+};
+(async () => {
+    const request = payload => handleRequest(api, payload, session);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[start], bridge_state:"ready"});
+    assert.equal((await request({version:1, op:"invoke", id})).ok, false);
+    assert.equal((await request({version:1, op:"invoke", id:reload})).ok, false);
+    assert.equal((await request({version:1, op:"invoke", id:start})).ok, true);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[id,reload], bridge_state:"active"});
+    for (const request of [
+        {version:2, op:"invoke", id},
+        {version:1, op:"invoke", id:"not.allowed"},
+        {version:1, op:"invoke", id:"workbench.action.openSettings"},
+        {version:1, op:"invoke", id, args:[]},
+        null
+    ]) assert.equal((await handleRequest(api, request, session)).ok, false);
+    assert.deepEqual(calls, []);
+    assert.equal((await request({version:1, op:"invoke", id})).ok, true);
+    assert.deepEqual(calls, [id]);
+    const response = await request({version:1, op:"invoke", id:reload});
+    assert.equal(response.ok, true);
+    assert.deepEqual(calls, [id]); // acknowledgement precedes dispatch
+    assert.equal((await request({version:1, op:"invoke", id:start})).ok, false);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[], bridge_state:"reloading"});
+    await response.afterReply();
+    assert.deepEqual(calls, [id,reload]);
+    session.active = false;
+    assert.equal((await request({version:1, op:"invoke", id})).ok, false);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)

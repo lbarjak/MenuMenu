@@ -1,0 +1,458 @@
+"""GUI smoke tests. Run under a real X11 desktop or xvfb-run."""
+
+from pathlib import Path
+import tempfile
+import os
+import unittest
+
+try:
+    import tkinter as tk
+    from menumenu.ui import PanelWindow, Designer
+except ImportError:
+    tk = None
+
+
+@unittest.skipIf(tk is None, "Tkinter is unavailable")
+class UiTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            if os.environ.get("MENUMENU_REQUIRE_DISPLAY") == "1":
+                self.fail(f"A display is required: {exc}")
+            self.skipTest(f"No graphical display: {exc}")
+        self.addCleanup(self.root.destroy)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.window = PanelWindow(self.root, Path(self.temp.name) / "panel.json",
+                                  Path(self.temp.name) / "preferences.json")
+        self.root.update_idletasks()
+
+    def test_widgets_stay_in_place_during_state_changes(self):
+        self.window.open_personal_panel()
+        widgets = dict(self.window.widgets)
+        positions = {key: widget.grid_info() for key, widget in widgets.items() if widget.winfo_manager() == "grid"}
+        self.assertFalse(widgets["start-button"].instate(["disabled"]))
+        widgets["start-button"].invoke()
+        self.root.update_idletasks()
+        self.assertTrue(widgets["start-button"].instate(["disabled"]))
+        self.assertFalse(widgets["complete-button"].instate(["disabled"]))
+        self.assertEqual(widgets["phase-field"].cget("text"), "Running")
+        self.assertEqual(self.window.widgets, widgets)
+        self.assertEqual(positions, {key: widget.grid_info() for key, widget in widgets.items() if widget.winfo_manager() == "grid"})
+        self.window.toggle_connection()
+        self.assertTrue(widgets["complete-button"].instate(["disabled"]))
+        self.assertEqual(widgets["phase-field"].cget("text"), "Unavailable")
+
+    def test_designer_draft_saves_only_on_apply(self):
+        received = []
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                          lambda draft: received.append(draft) or True)
+        editor.panel_title.set("My custom panel")
+        editor.tree.selection_set("status")
+        editor.move(-1)
+        self.assertEqual(received, [])
+        self.assertEqual(self.window.panel.groups[0].id, "operation")
+        editor.save()
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0].title, "My custom panel")
+        self.assertEqual(received[0].groups[0].id, "status")
+
+    def test_preview_updates_title_and_grid_without_applying(self):
+        received = []
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                          lambda draft: received.append(draft) or True)
+        self.addCleanup(lambda: editor.destroy() if editor.winfo_exists() else None)
+        editor.panel_title.set("Preview title")
+        self.assertEqual(editor.preview_title.cget("text"), "Preview title")
+        editor.columns.set("1")
+        frames = editor.preview_grid.winfo_children()
+        self.assertEqual([(int(f.grid_info()["row"]), int(f.grid_info()["column"])) for f in frames],
+                         [(0, 0), (1, 0)])
+        editor.tree.selection_set("status")
+        editor.move(-1)
+        self.assertEqual(editor.preview_grid.winfo_children()[0].cget("text"),
+                         editor.panel.groups[0].label)
+        self.assertEqual(received, [])
+        self.assertEqual(self.window.panel.groups[0].id, "operation")
+
+    def test_preview_is_inert_and_cancel_does_not_save(self):
+        received = []
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                          lambda draft: received.append(draft) or True)
+        before = self.window.adapter.snapshot()
+        editor.preview_widgets["start-button"].invoke()
+        self.assertEqual(self.window.adapter.snapshot(), before)
+        self.assertEqual(editor.preview_widgets["phase-field"].cget("text"), "Sample value")
+        editor.columns.set("")
+        self.assertTrue(editor.preview_message.cget("text"))
+        editor.columns.set("2")
+        self.assertEqual(editor.preview_message.cget("text"), "")
+        editor.destroy()
+        self.assertEqual(received, [])
+        self.assertFalse(self.window.path.exists())
+
+    def test_preview_matches_runtime_control_layout(self):
+        self.window.open_personal_panel()
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(), lambda _: True)
+        self.addCleanup(lambda: editor.destroy() if editor.winfo_exists() else None)
+        for actual, preview in zip(self.window.grid.winfo_children(), editor.preview_grid.winfo_children()):
+            self.assertEqual(actual.cget("text"), preview.cget("text"))
+            for coord in ("row", "column"):
+                self.assertEqual(actual.grid_info()[coord], preview.grid_info()[coord])
+        self.assertEqual(set(editor.preview_widgets), set(self.window.widgets))
+
+    def test_workspace_wrap_and_scroll_without_shrinking(self):
+        workspace = self.window.workspace
+        for index in range(10):
+            workspace.add(f"test:{index}", f"Example page {index}")
+        self.root.geometry("550x620")
+        self.root.update()
+        widths = [tab.container.winfo_reqwidth() for tab in workspace.tabs.values()]
+        coords = [workspace.canvas.coords(tab.window) for tab in workspace.tabs.values()]
+        self.assertGreater(len({y for x, y in coords}), 1)
+        self.window.tab_mode.set("scroll")
+        self.window.change_tab_mode()
+        self.root.update()
+        self.assertEqual(widths, [tab.container.winfo_reqwidth() for tab in workspace.tabs.values()])
+        self.assertEqual(len({workspace.canvas.coords(tab.window)[1] for tab in workspace.tabs.values()}), 1)
+        from menumenu.storage import load_tab_mode
+        self.assertEqual(load_tab_mode(self.window.settings_path), "scroll")
+
+    def test_catalog_navigation_does_not_invoke_actions(self):
+        self.window.open_personal_panel()
+        before = self.window.adapter.snapshot()
+        self.window.open_catalog()
+        self.window.open_catalog_node("actions")
+        self.window.open_catalog_node("action:start")
+        key = "catalog:simulator:action:start"
+        page = self.window.workspace.tabs[key].page
+        self.window.open_catalog_node("action:start")
+        self.assertIs(self.window.workspace.tabs[key].page, page)
+        self.assertEqual(self.window.adapter.snapshot(), before)
+        self.window.catalog_views[key][1]["action:start"].invoke()
+        self.assertEqual(self.window.adapter.phase, "Running")
+        self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
+        self.window.workspace.close(key)
+        self.assertNotIn(key, self.window.workspace.tabs)
+        self.assertIn("panel", self.window.workspace.tabs)
+
+    def test_main_tab_stays_visible_and_reopens_home(self):
+        workspace = self.window.workspace
+        self.assertEqual(list(workspace.tabs), [])
+        self.assertIsNone(workspace.active)
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(str(self.root.cget("menu")), "")
+        self.assertEqual(workspace.home_tab.itemcget("label", "text"), "☰")
+        self.window.open_catalog()
+        self.root.update_idletasks()
+        self.assertEqual(workspace.home.winfo_manager(), "")
+        self.assertEqual(workspace.active, "catalog:simulator")
+        self.assertEqual(workspace.tabs[workspace.active].page.winfo_manager(), "pack")
+        self.click_tab(workspace.home_tab, "label")
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(workspace.tabs["catalog:simulator"].page.winfo_manager(), "")
+        self.assertIn("catalog:simulator", workspace.tabs)
+        from tkinter import ttk
+        self.assertEqual([w.cget("text") for w in self.window.home_menu.winfo_children()
+                          if isinstance(w, tk.Menubutton)],
+                         ["File", "Panel", "View", "Simulator", "Open tabs"])
+        self.assertEqual(self.window.exit_button.cget("text"), "Exit")
+        self.assertEqual(self.window.exit_button.pack_info()["side"], "bottom")
+        panel_button = next(w for w in workspace.home.winfo_children()
+                            if isinstance(w, ttk.Button) and w.cget("text") == "My panel")
+        panel_button.invoke()
+        self.assertEqual(workspace.active, "panel")
+        self.assertIn("catalog:simulator", workspace.tabs)
+        self.assertEqual(workspace.home.winfo_manager(), "")
+
+    def test_all_tabs_close_immediately_and_last_restores_home(self):
+        workspace = self.window.workspace
+        self.window.open_personal_panel()
+        self.window.open_catalog()
+        self.window.open_catalog_node("action:start")
+        for key in ("panel", "catalog:simulator", "catalog:simulator:action:start"):
+            surface = workspace.tabs[key].container
+            self.assertEqual(surface.itemcget("close", "text"), "×")
+            self.click_tab(surface, "close")
+            self.assertNotIn(key, workspace.tabs)
+        self.root.update_idletasks()
+        self.assertEqual(list(workspace.tabs), [])
+        self.assertIsNone(workspace.active)
+        self.assertEqual(workspace.home.winfo_manager(), "pack")
+        self.assertEqual(self.window.catalog_views, {})
+        self.assertEqual(self.window.widgets, {})
+        self.assertFalse(self.window.path.exists())
+        self.window.toggle_connection()
+        self.window.open_personal_panel()
+        self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
+
+
+    def test_hamburger_is_square_permanent_tab(self):
+        tab = self.window.workspace.home_tab
+        self.assertEqual(tab.winfo_reqwidth(), tab.winfo_reqheight())
+        self.assertEqual(tab.itemcget("label", "text"), "☰")
+        self.assertEqual(tab.find_withtag("close"), ())
+        self.assertEqual(len(tab.find_all()), 2)
+        self.assertEqual(tab.bind("<Delete>"), "")
+
+    def click_tab(self, surface, region):
+        self.root.update()
+        x = surface.close_start + 3 if region == "close" else 3
+        y = surface.tab_height // 2
+        surface.event_generate("<ButtonPress-1>", x=x, y=y)
+        surface.event_generate("<ButtonRelease-1>", x=x, y=y)
+
+    def test_tab_is_one_surface_and_hover_has_no_inner_divider(self):
+        workspace = self.window.workspace
+        self.window.open_personal_panel()
+        self.window.open_catalog()
+        self.root.update()
+        tab = workspace.tabs["panel"].container
+        self.assertEqual(tab.winfo_children(), [])
+        self.assertEqual(len(tab.find_all()), 3)
+        self.assertEqual(tab.type(tab.outline), "rectangle")
+        self.assertEqual(tab.itemcget("label", "text"), "My panel")
+        self.assertEqual(tab.itemcget("close", "text"), "×")
+        tab.event_generate("<Enter>", x=3, y=8)
+        before = tab.itemcget(tab.outline, "fill")
+        tab.event_generate("<Motion>", x=tab.close_start + 3, y=8)
+        self.assertEqual(tab.itemcget(tab.outline, "fill"), before)
+        self.click_tab(tab, "label")
+        self.assertEqual(workspace.active, "panel")
+        self.assertEqual(tab.itemcget(tab.outline, "fill"), "#b7d8f3")
+        self.click_tab(tab, "close")
+        self.assertNotIn("panel", workspace.tabs)
+        self.assertEqual(workspace.active, "catalog:simulator")
+
+    def test_main_menu_switches_in_one_click(self):
+        self.root.update()
+        file_button, panel_button, view_button, *_ = self.window.home_menu.winfo_children()
+        file_menu = file_button.nametowidget(file_button.cget("menu"))
+        panel_menu = panel_button.nametowidget(panel_button.cget("menu"))
+        view_menu = view_button.nametowidget(view_button.cget("menu"))
+
+        def point(button):
+            return (button.winfo_rootx() + button.winfo_width() // 2,
+                    button.winfo_rooty() + button.winfo_height() // 2)
+
+        def event(widget, sequence, where):
+            x, y = point(where)
+            widget.event_generate(sequence, x=x-widget.winfo_rootx(), y=y-widget.winfo_rooty(),
+                                  rootx=x, rooty=y)
+
+        event(file_button, "<Enter>", file_button)
+        event(file_button, "<ButtonPress-1>", file_button)
+        event(file_button, "<ButtonRelease-1>", file_button)
+        self.root.update()
+        try:
+            self.assertTrue(file_menu.winfo_ismapped())
+            current = file_button
+            for target, old_menu, new_menu in (
+                (panel_button, file_menu, panel_menu),
+                (view_button, panel_menu, view_menu),
+            ):
+                # While the old menubutton holds the menu grab, pointer events
+                # arrive there even when the pointer is over the next button.
+                event(current, "<Leave>", target)
+                event(current, "<Motion>", target)
+                event(current, "<ButtonPress-1>", target)
+                event(target, "<ButtonRelease-1>", target)
+                self.root.update()
+                self.assertFalse(old_menu.winfo_ismapped())
+                self.assertTrue(new_menu.winfo_ismapped())
+                current = target
+        finally:
+            self.root.tk.call("tk::MenuUnpost", "")
+
+    def test_about_tab_and_red_dot(self):
+        from unittest.mock import patch
+        workspace = self.window.workspace
+        self.window.about_button.invoke()
+        self.assertEqual(workspace.active, "about")
+        page = workspace.tabs["about"].page
+        self.assertEqual(self.window.theme_button.cget("foreground"), "#d32f2f")
+        self.assertEqual(self.window.theme_button.cget("text"), "●")
+        source = Path(self.temp.name) / "source.mp3"
+        source.write_bytes(b"test fixture")
+        with patch("menumenu.ui.filedialog.askopenfilename", return_value=str(source)) as choose, \
+             patch.object(self.window.theme, "play") as play:
+            self.window.theme_button.invoke()
+            choose.assert_called_once()
+            play.assert_called_once()
+            self.window.theme_button.invoke()
+            choose.assert_called_once()
+            self.assertEqual(play.call_count, 2)
+        self.assertEqual(self.window.theme.path.read_bytes(), source.read_bytes())
+        workspace.show_home()
+        self.window.about_button.invoke()
+        self.assertIs(workspace.tabs["about"].page, page)
+        workspace.close("about")
+        self.assertNotIn("about", workspace.tabs)
+
+    def test_home_menu_is_visually_separated_from_content(self):
+        from tkinter import ttk
+        bar = self.window.home_menu
+        color = bar.cget("background")
+        body = ttk.Style(self.root).lookup("TFrame", "background")
+        self.assertNotEqual(self.root.winfo_rgb(color), self.root.winfo_rgb(body))
+        for button in bar.winfo_children():
+            self.assertEqual(button.cget("background"), color)
+        self.assertEqual(self.window.home_menu_separator.cget("height"), 1)
+        self.assertEqual(self.window.home_menu_separator.pack_info()["fill"], "x")
+
+    def test_external_application_uses_namespaced_catalog_and_runtime(self):
+        from menumenu.adapter import Application, Action, Catalog, Snapshot, Result
+        from tkinter import ttk
+
+        class External:
+            connected = False
+            invoked = []
+
+            def catalog(self):
+                return Catalog("external", (Action("start", "Start", category=("View", "Sidebar")),), ())
+
+            def snapshot(self):
+                return Snapshot(self.connected, frozenset({"start"}) if self.connected else frozenset(), {})
+
+            def invoke(self, action_id):
+                self.invoked.append(action_id)
+                return Result(True, "Executed")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = External()
+        window = PanelWindow(root, Path(self.temp.name) / "other.json",
+                             Path(self.temp.name) / "other-preferences.json",
+                             applications=(Application("Example application", adapter),))
+        button = next(w for w in window.workspace.home.winfo_children()
+                      if isinstance(w, ttk.Button) and w.cget("text") == "Example application")
+        button.invoke()
+        self.assertEqual(window.workspace.active, "catalog:external")
+        window.open_catalog_node("group:View/Sidebar", "external")
+        group = "catalog:external:group:View/Sidebar"
+        self.assertIn(group, window.workspace.tabs)
+        window.open_catalog_node("action:start", "external")
+        key = "catalog:external:action:start"
+        widget = window.catalog_views[key][1]["action:start"]
+        self.assertTrue(widget.instate(["disabled"]))
+        self.assertEqual(adapter.invoked, [])
+        adapter.connected = True
+        window.refresh()
+        self.assertFalse(widget.instate(["disabled"]))
+        widget.invoke()
+        self.assertEqual(adapter.invoked, ["start"])
+        self.assertEqual(window.adapter.phase, "Idle")
+        window.open_catalog()
+        window.open_catalog_node("action:start")
+        self.assertIn("catalog:simulator:action:start", window.workspace.tabs)
+        self.assertIn(key, window.workspace.tabs)
+
+
+    def test_status_text_is_read_only_selectable_and_copyable(self):
+        text = "VS Code command executed."
+        self.window.status.set(text)
+        entry = self.window.status_entry
+        self.assertEqual(entry.get(), text)
+        self.assertEqual(entry.cget("state"), "readonly")
+        entry.insert("end", "Changed")
+        self.assertEqual(entry.get(), text)
+        self.window.status_menu.invoke(0)
+        self.assertEqual(self.root.clipboard_get(), text)
+        entry.selection_range(0, 7)
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), "VS Code")
+        self.window._select_status()
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), text)
+        entry.selection_clear()
+        self.window.status.set("Ready for another command")
+        self.window._copy_status_selection()
+        self.assertEqual(self.root.clipboard_get(), "Ready for another command")
+
+
+    def test_action_note_appears_at_bottom_of_terminal_page(self):
+        from menumenu.adapter import Application, Snapshot, Result
+        from unittest.mock import patch
+        from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
+        from tkinter import ttk
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = VSCodeAdapter(Path(self.temp.name))
+        window = PanelWindow(root, Path(self.temp.name) / "note-panel.json",
+                             Path(self.temp.name) / "note-preferences.json",
+                             applications=(Application("Visual Studio Code", adapter),))
+        window.open_catalog("vscode")
+        command_id = "workbench.action.terminal.toggleTerminal"
+        expected = next(action.note for action in COMMANDS if action.id == command_id)
+        for node_id in ("group:Command%20Palette%20%28Ctrl%2BShift%2BP%29/Terminal", "action:" + command_id):
+            window.open_catalog_node(node_id, "vscode")
+            page = window.workspace.tabs[window.workspace.active].page
+            notes = [child for child in page.winfo_children()
+                     if isinstance(child, ttk.Label) and child.cget("text") == expected]
+            self.assertEqual(len(notes), 1)
+            self.assertEqual(notes[0].pack_info()["side"], "bottom")
+            self.assertIn("Ctrl+J", notes[0].cget("text"))
+            panel, widgets = window.catalog_views[window.workspace.active]
+            related_id = "workbench.action.togglePanel"
+            self.assertEqual([c.binding for c in panel.groups[0].controls], [command_id, related_id])
+            first, second = (widgets[f"action:{cid}"] for cid in (command_id, related_id))
+            self.assertEqual(int(second.grid_info()["row"]), int(first.grid_info()["row"]) + 1)
+            self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
+            with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
+                 patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+                window.refresh()
+                second.invoke()
+                invoke.assert_called_once_with(related_id)
+        window.open_catalog_node("action:workbench.view.explorer", "vscode")
+        page = window.workspace.tabs[window.workspace.active].page
+        self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
+                             for child in page.winfo_children()))
+
+
+    def test_bridge_lifecycle_controls_follow_connection_state(self):
+        from menumenu.adapter import Application, Snapshot, Result
+        from menumenu_vscode.adapter import VSCodeAdapter
+        from unittest.mock import patch
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = VSCodeAdapter(Path(self.temp.name))
+        window = PanelWindow(root, Path(self.temp.name) / "bridge-panel.json",
+                             Path(self.temp.name) / "bridge-preferences.json",
+                             applications=(Application("Visual Studio Code", adapter),))
+        window.open_catalog("vscode")
+        reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
+        palette = "group:Command%20Palette%20%28Ctrl%2BShift%2BP%29"
+        nodes = window.catalog_nodes["vscode"]
+        self.assertEqual([key for key in nodes if key.startswith("group:") and "/" not in key],
+                         [palette, "group:MenuMenu"])
+        self.assertNotIn(start_id, [c.binding for c in nodes[palette][1]])
+        window.open_catalog_node(palette + "/Developer", "vscode")
+        reload_panel, reload_widgets = window.catalog_views[window.workspace.active]
+        self.assertEqual([c.binding for c in reload_panel.groups[0].controls], [reload_id])
+        window.open_catalog_node("group:MenuMenu", "vscode")
+        key = window.workspace.active
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual([c.binding for c in panel.groups[0].controls], [start_id])
+        reload, start = reload_widgets[f"action:{reload_id}"], widgets[f"action:{start_id}"]
+        ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
+        active = Snapshot(True, frozenset({reload_id}), {})
+        with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
+             patch.object(adapter, "invoke", return_value=Result(True, "Accepted")) as invoke:
+            window.refresh()
+            self.assertTrue(reload.instate(["disabled"]))
+            self.assertFalse(start.instate(["disabled"]))
+            self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
+            start.invoke()
+            invoke.assert_called_once_with(start_id)
+            snapshot.return_value = active
+            window.refresh()
+            self.assertFalse(reload.instate(["disabled"]))
+            self.assertTrue(start.instate(["disabled"]))
+            reload.invoke()
+            self.assertEqual(invoke.call_args.args, (reload_id,))
+            window.open_catalog_node("action:" + reload_id, "vscode")
+            leaf, _ = window.catalog_views[window.workspace.active]
+            self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])

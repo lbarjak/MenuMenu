@@ -6,4 +6,70 @@
 
 MenuMenu is an independent, user-configurable control panel for software applications. Its goal is to make complex software easier to discover, operate, and remember by giving users control over the location of their own controls. VS Code is the first external integration.
 
-The working prototype is being developed on the [feature/core-prototype](https://github.com/lbarjak/MenuMenu/tree/feature/core-prototype) branch.
+## Design principles
+
+- The application defines what can be done. The user defines how.
+- A control stays in the same place until the user deliberately changes its layout.
+- Unavailable actions remain visible but disabled.
+- The panel, visual designer, and application adapters are separate concerns.
+- Linux first; no application-specific behavior in the core.
+- No mandatory hand editing of configuration files.
+- All project text, UI labels, documentation, and source comments are in English.
+
+## First milestone: independent desktop prototype
+
+Version 0.1.0 is a **proof of concept**, not a production release. The native window can be moved to a second monitor. It includes a demonstration adapter that exposes three harmless actions and two live status fields. The layout editor can create, rename, delete, reorder, and move groups and controls, change the panel title and column count, and save and reopen declarative panel files.
+
+No VS Code integration is needed to run it. The simulator is deliberately isolated from any real application or shell command.
+
+The initial UI uses the Python standard-library Tk interface. This is a pragmatic, low-dependency experiment; the core is independent of the toolkit, so a future Qt/QML frontend remains possible.
+
+### Try it on Linux
+
+Python 3.10+ and Tk are required for the GUI. On Ubuntu:
+
+```bash
+sudo apt install python3 python3-tk
+git clone https://github.com/lbarjak/MenuMenu.git
+cd MenuMenu
+python3 -m menumenu
+```
+
+Use **☰ → Panel → Edit layout** to customize the panel. The live preview shows the draft layout as you edit; preview buttons never execute actions. Drag the divider to resize the preview area. Save to apply changes, or Cancel to discard them. Use **☰ → Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
+
+The Home page lists applications and personal panels. Open the simulator function catalog by selecting **Simulator**. Each tab completely replaces the Home page and closes immediately via its × button. Return to Home directly by clicking the permanent square hamburger tab (☰) or by closing the last tab. Home shows the horizontal main menu and an Exit button at the bottom. Expand a tree branch with its arrow, or select a label to open a separate tab. The **☰ → View** menu offers wrapping tabs into rows (default) or horizontal scrolling; the choice is remembered in the local preferences file.
+
+See [Workspace navigation](docs/WORKSPACE.md) for the UI decisions and current scope.
+
+**About** contains the MenuMenu logo and an optional red theme button. On first use, select your own MP3; MenuMenu stores a local copy as `menu-menu.mp3` in its configuration directory. Play or stop it by clicking the red dot. Install `ffmpeg` (ffplay) or `mpv` if neither player is available. No recording is included in the repository.
+
+Layouts are stored at `$XDG_CONFIG_HOME/menumenu/panel.json` (or `~/.config/menumenu/panel.json` when the environment variable is unset). The **☰ → File** menu can open and save alternative layouts.
+
+### Test without a display
+
+```bash
+python3 -m menumenu --headless-demo
+python3 -m unittest discover -s tests -v
+```
+
+Graphical smoke tests skip when no display is available. To run them in a headless Linux environment with Xvfb:
+
+```bash
+sudo apt install xvfb xauth
+xvfb-run -a python3 -m unittest discover -s tests -v
+```
+
+## First external integration: VS Code
+
+The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands plus a bridge-start action. Open a VS Code development host, then select **Visual Studio Code → MenuMenu → MenuMenu: Start Bridge** to start the connection. VS Code's native commands are grouped separately under **Command Palette (Ctrl+Shift+P)**. The simulator remains independent and works without VS Code.
+
+## Next steps
+
+1. Validate usability on a real Linux desktop and second monitor.
+2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
+3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
+4. Validate and expand the VS Code reference integration; discover installed extensions and their capabilities through the same adapter API as third-party integrations.
+5. Plan a skinnable presentation layer with user-selectable, shareable declarative themes.
+6. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
+
+See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).
