@@ -21,7 +21,7 @@ Schema version 1 includes one adapter identifier, a title, an explicit fixed col
 
 The current layout is intentionally simple: groups have fixed relative grid positions and controls have fixed positions within a group. Resizing does not change order or automatically add/remove groups. The user explicitly changes position by editing the document. Nested groups and freeform placement are deferred.
 
-An unavailable, disconnected, or unknown adapter binding remains in the document and in the layout. The visual runtime changes enabled state or a status value, not widget identity or order. The designer works on an immutable draft; closing or cancelling it discards changes.
+An unavailable, disconnected, or unknown adapter binding remains in the document and in the layout. The visual runtime changes enabled state or a status value, not widget identity or order. The designer works on an immutable draft; closing or cancelling it discards changes. Its live preview shares the panel control renderer, but receives no invocation callback or live adapter reference. Indicators display sample values. Invalid draft fields retain the last valid preview and display a validation hint.
 
 ## Adapter contract
 

@@ -14,6 +14,38 @@ from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import default_path, load_panel, save_panel
 
 
+def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
+    """Render the same control layout in the panel and in its inert preview."""
+    for widget in grid.winfo_children():
+        widget.destroy()
+    widgets = {}
+    for col in range(panel.columns):
+        grid.columnconfigure(col, weight=1, uniform="panel")
+    for col in range(panel.columns, 8):
+        grid.columnconfigure(col, weight=0, uniform="")
+    for index, group in enumerate(panel.groups):
+        frame = ttk.LabelFrame(grid, text=group.label, padding=10, style="Section.TLabelframe")
+        frame.grid(row=index // panel.columns, column=index % panel.columns,
+                   padx=5, pady=5, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        for row, control in enumerate(group.controls):
+            if control.kind == "action":
+                widget = ttk.Button(frame, text=control.label,
+                                    command=(lambda cid=control.id: invoke(cid)) if invoke else None,
+                                    takefocus=invoke is not None)
+                widget.grid(row=row, column=0, sticky="ew", pady=4)
+            else:
+                holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
+                holder.pack_propagate(False)
+                holder.grid(row=row, column=0, sticky="ew", pady=4)
+                ttk.Label(holder, text=control.label).pack(anchor="w")
+                widget = ttk.Label(holder, text="Sample value" if invoke is None else "Unavailable", font=("TkDefaultFont", 14, "bold"),
+                                   width=20)
+                widget.pack(anchor="w")
+            widgets[control.id] = widget
+    return widgets
+
+
 class PanelWindow:
     def __init__(self, root: tk.Tk, panel_path: Path):
         self.root = root
@@ -97,32 +129,7 @@ class PanelWindow:
     def render(self):
         """Rebuild only when the user explicitly edits or opens a panel."""
         self.title.configure(text=self.panel.title)
-        for widget in self.grid.winfo_children():
-            widget.destroy()
-        self.widgets.clear()
-        for col in range(self.panel.columns):
-            self.grid.columnconfigure(col, weight=1, uniform="panel")
-        for col in range(self.panel.columns, 8):
-            self.grid.columnconfigure(col, weight=0, uniform="")
-        for index, group in enumerate(self.panel.groups):
-            frame = ttk.LabelFrame(self.grid, text=group.label, padding=10, style="Section.TLabelframe")
-            frame.grid(row=index // self.panel.columns, column=index % self.panel.columns,
-                       padx=5, pady=5, sticky="nsew")
-            frame.columnconfigure(0, weight=1)
-            for row, control in enumerate(group.controls):
-                if control.kind == "action":
-                    widget = ttk.Button(frame, text=control.label,
-                                        command=lambda cid=control.id: self.invoke(cid))
-                    widget.grid(row=row, column=0, sticky="ew", pady=4)
-                else:
-                    holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
-                    holder.pack_propagate(False)
-                    holder.grid(row=row, column=0, sticky="ew", pady=4)
-                    ttk.Label(holder, text=control.label).pack(anchor="w")
-                    widget = ttk.Label(holder, text="Unavailable", font=("TkDefaultFont", 14, "bold"),
-                                       width=20)
-                    widget.pack(anchor="w")
-                self.widgets[control.id] = widget
+        self.widgets = render_controls(self.grid, self.panel, self.invoke)
         self.refresh()
         self._resize_canvas()
 
@@ -199,7 +206,8 @@ class Designer(tk.Toplevel):
     def __init__(self, root, panel: Panel, catalog: Catalog, apply):
         super().__init__(root)
         self.title("MenuMenu — Edit layout")
-        self.geometry("760x510")
+        self.geometry("1120x610")
+        self.minsize(720, 440)
         self.transient(root)
         self.grab_set()
         self.panel, self.catalog, self.apply = panel, catalog, apply
@@ -213,18 +221,22 @@ class Designer(tk.Toplevel):
         ttk.Spinbox(top, from_=1, to=8, textvariable=self.columns, width=4).pack(side="left")
         body = ttk.Frame(self, padding=(10, 0, 10, 10))
         body.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(body, columns=("kind", "binding"), selectmode="browse")
+        split = ttk.Panedwindow(body, orient="horizontal")
+        split.pack(fill="both", expand=True)
+        edit_pane = ttk.Frame(split, padding=(0, 0, 6, 0))
+        preview_pane = ttk.Frame(split, padding=(6, 0, 0, 0))
+        split.add(edit_pane, weight=1)
+        split.add(preview_pane, weight=1)
+        self.tree = ttk.Treeview(edit_pane, columns=("kind", "binding"), selectmode="browse")
         self.tree.heading("#0", text="Group / control")
         self.tree.heading("kind", text="Type")
         self.tree.heading("binding", text="Binding")
         self.tree.column("#0", width=205)
         self.tree.column("kind", width=80, stretch=False)
         self.tree.column("binding", width=125)
-        self.tree.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
-        scroll.pack(side="left", fill="y")
+        scroll = ttk.Scrollbar(edit_pane, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
-        commands = ttk.Frame(body, padding=(8, 0))
+        commands = ttk.Frame(edit_pane, padding=(8, 0))
         commands.pack(side="right", fill="y")
         for text, fn in [
             ("Add group", self.add_group), ("Add control", self.add_control), ("Edit selected", self.edit_item),
@@ -232,6 +244,31 @@ class Designer(tk.Toplevel):
             ("Move to group", self.transfer), ("Remove selected", self.remove),
         ]:
             ttk.Button(commands, text=text, command=lambda f=fn: self.guard(f)).pack(fill="x", pady=3)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        ttk.Label(preview_pane, text="Live preview", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Label(preview_pane, text="Preview only — actions do not run.").pack(anchor="w", pady=(0, 6))
+        self.preview_title = ttk.Label(preview_pane, font=("TkDefaultFont", 13, "bold"))
+        self.preview_title.pack(anchor="w", padx=8)
+        self.preview_message = ttk.Label(preview_pane, wraplength=320)
+        self.preview_message.pack(anchor="w", padx=8)
+        viewport = ttk.Frame(preview_pane)
+        viewport.pack(fill="both", expand=True)
+        viewport.rowconfigure(0, weight=1)
+        viewport.columnconfigure(0, weight=1)
+        self.preview_canvas = tk.Canvas(viewport, highlightthickness=0, borderwidth=0, background="#f0f0f0")
+        vs = ttk.Scrollbar(viewport, orient="vertical", command=self.preview_canvas.yview)
+        hs = ttk.Scrollbar(viewport, orient="horizontal", command=self.preview_canvas.xview)
+        self.preview_canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+        self.preview_canvas.grid(row=0, column=0, sticky="nsew")
+        vs.grid(row=0, column=1, sticky="ns")
+        hs.grid(row=1, column=0, sticky="ew")
+        self.preview_grid = ttk.Frame(self.preview_canvas, padding=8)
+        self.preview_window = self.preview_canvas.create_window((0, 0), window=self.preview_grid, anchor="nw")
+        self.preview_grid.bind("<Configure>", self.resize_preview)
+        self.preview_canvas.bind("<Configure>", self.resize_preview)
+        self.panel_title.trace_add("write", self.refresh_preview)
+        self.columns.trace_add("write", self.refresh_preview)
         footer = ttk.Frame(self, padding=10)
         footer.pack(fill="x")
         ttk.Label(footer, text="Changes are applied only when saved.").pack(side="left")
@@ -260,9 +297,29 @@ class Designer(tk.Toplevel):
             for control in group.controls:
                 self.tree.insert(group.id, "end", iid=control.id, text=control.label,
                                  values=(control.kind.title(), control.binding))
+        self.refresh_preview()
         if selected and self.tree.exists(selected):
             self.tree.selection_set(selected)
             self.tree.see(selected)
+
+    def resize_preview(self, _event=None):
+        width = max(self.preview_canvas.winfo_width(), self.preview_grid.winfo_reqwidth())
+        self.preview_canvas.itemconfigure(self.preview_window, width=width)
+        self.preview_canvas.configure(scrollregion=self.preview_canvas.bbox("all"))
+
+    def refresh_preview(self, *_args):
+        try:
+            draft = self.current_draft()
+        except (ValueError, DocumentError):
+            self.preview_message.configure(text="Enter a valid title and column count to update the preview.")
+            return
+        self.preview_message.configure(text="")
+        self.preview_title.configure(text=draft.title)
+        self.preview_widgets = render_controls(self.preview_grid, draft)
+        self.resize_preview()
+
+    def current_draft(self) -> Panel:
+        return replace(self.panel, title=self.panel_title.get(), columns=int(self.columns.get())).validated()
 
     def selected(self):
         items = self.tree.selection()
@@ -327,7 +384,7 @@ class Designer(tk.Toplevel):
         self.rebuild()
 
     def save(self):
-        draft = replace(self.panel, title=self.panel_title.get(), columns=int(self.columns.get())).validated()
+        draft = self.current_draft()
         if self.apply(draft):
             self.destroy()
 

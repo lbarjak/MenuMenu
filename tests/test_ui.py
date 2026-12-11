@@ -55,3 +55,46 @@ class UiTests(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0].title, "My custom panel")
         self.assertEqual(received[0].groups[0].id, "status")
+
+    def test_preview_updates_title_and_grid_without_applying(self):
+        received = []
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                          lambda draft: received.append(draft) or True)
+        self.addCleanup(lambda: editor.destroy() if editor.winfo_exists() else None)
+        editor.panel_title.set("Preview title")
+        self.assertEqual(editor.preview_title.cget("text"), "Preview title")
+        editor.columns.set("1")
+        frames = editor.preview_grid.winfo_children()
+        self.assertEqual([(int(f.grid_info()["row"]), int(f.grid_info()["column"])) for f in frames],
+                         [(0, 0), (1, 0)])
+        editor.tree.selection_set("status")
+        editor.move(-1)
+        self.assertEqual(editor.preview_grid.winfo_children()[0].cget("text"),
+                         editor.panel.groups[0].label)
+        self.assertEqual(received, [])
+        self.assertEqual(self.window.panel.groups[0].id, "operation")
+
+    def test_preview_is_inert_and_cancel_does_not_save(self):
+        received = []
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                          lambda draft: received.append(draft) or True)
+        before = self.window.adapter.snapshot()
+        editor.preview_widgets["start-button"].invoke()
+        self.assertEqual(self.window.adapter.snapshot(), before)
+        self.assertEqual(editor.preview_widgets["phase-field"].cget("text"), "Sample value")
+        editor.columns.set("")
+        self.assertTrue(editor.preview_message.cget("text"))
+        editor.columns.set("2")
+        self.assertEqual(editor.preview_message.cget("text"), "")
+        editor.destroy()
+        self.assertEqual(received, [])
+        self.assertFalse(self.window.path.exists())
+
+    def test_preview_matches_runtime_control_layout(self):
+        editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(), lambda _: True)
+        self.addCleanup(lambda: editor.destroy() if editor.winfo_exists() else None)
+        for actual, preview in zip(self.window.grid.winfo_children(), editor.preview_grid.winfo_children()):
+            self.assertEqual(actual.cget("text"), preview.cget("text"))
+            for coord in ("row", "column"):
+                self.assertEqual(actual.grid_info()[coord], preview.grid_info()[coord])
+        self.assertEqual(set(editor.preview_widgets), set(self.window.widgets))

@@ -33,7 +33,7 @@ cd MenuMenu
 python3 -m menumenu
 ```
 
-Use **Panel → Edit layout** to customize the panel. Use **Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
+Use **Panel → Edit layout** to customize the panel. The live preview shows the draft layout as you edit; preview buttons never execute actions. Drag the divider to resize the preview area. Save to apply changes, or Cancel to discard them. Use **Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
 
 Layouts are stored at `$XDG_CONFIG_HOME/menumenu/panel.json` (or `~/.config/menumenu/panel.json` when the environment variable is unset). The File menu can open and save alternative layouts.
 
