@@ -16,10 +16,12 @@ from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
 EXPLORER = "workbench.view.explorer"
 SETTINGS = "workbench.action.openSettings"
 TOGGLE_PANEL = "workbench.action.togglePanel"
+START_BRIDGE = "menumenu.startBridge"
+RELOAD_WINDOW = "workbench.action.reloadWindow"
 BRIDGE = Path(__file__).resolve().parents[1] / "menumenu_vscode" / "extension" / "bridge.js"
 MOCK_HOST = r"""
-const {startBridge} = require(process.argv[1]);
-const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "not.allowed"];
+const {startBridge, createSession} = require(process.argv[1]);
+const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "workbench.action.reloadWindow", "not.allowed"];
 (async () => {
     const bridge = await startBridge({
         getCommands: async () => enabled,
@@ -27,7 +29,7 @@ const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "wo
             if (id === "workbench.action.openSettings") throw Error("fixture");
             console.log(id);
         }
-    }, process.argv[2]);
+    }, process.argv[2], createSession(process.argv[3] === "active"));
     console.log("ready");
     process.stdin.resume();
     process.stdin.on("end", () => bridge.close());
@@ -40,16 +42,17 @@ class CatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             adapter = VSCodeAdapter(Path(directory))
             self.assertEqual(adapter.catalog().adapter_id, "vscode")
-            self.assertEqual(len(COMMANDS), 16)
-            self.assertEqual(len({a.id for a in COMMANDS}), 16)
+            self.assertEqual(len(COMMANDS), 18)
+            self.assertEqual(len({a.id for a in COMMANDS}), 18)
             self.assertTrue(all(isinstance(a, Action) and a.category for a in COMMANDS))
             self.assertFalse(adapter.snapshot().connected)
             self.assertFalse(adapter.invoke(EXPLORER).ok)
 
-    def test_only_terminal_toggle_has_workaround_note(self):
+    def test_workaround_and_reload_notes(self):
         notes = {a.id: a.note for a in COMMANDS if a.note}
-        self.assertEqual(set(notes), {"workbench.action.terminal.toggleTerminal"})
-        self.assertIn("Ctrl+J", next(iter(notes.values())))
+        self.assertEqual(set(notes), {"workbench.action.terminal.toggleTerminal", RELOAD_WINDOW})
+        self.assertIn("Ctrl+J", notes["workbench.action.terminal.toggleTerminal"])
+        self.assertIn("Start Bridge", notes[RELOAD_WINDOW])
 
     def test_terminal_toggle_has_panel_toggle_as_related_action(self):
         terminal, panel = [a for a in COMMANDS if a.category == ("Terminal",)]
@@ -81,8 +84,9 @@ class BridgeTests(unittest.TestCase):
                 self.skipTest(f"Unix socket binding is restricted: {exc}")
             raise
 
-    def start(self):
-        host = subprocess.Popen(["node", "-e", MOCK_HOST, str(BRIDGE), str(self.directory)],
+    def start(self, active=True):
+        host = subprocess.Popen(["node", "-e", MOCK_HOST, str(BRIDGE), str(self.directory),
+                                 "active" if active else "ready"],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.stop, host)
         line = self.read(host)
@@ -114,7 +118,7 @@ class BridgeTests(unittest.TestCase):
         host = self.start()
         state = self.adapter.snapshot()
         self.assertTrue(state.connected)
-        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL}))
+        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL, RELOAD_WINDOW}))
         self.assertFalse(self.adapter.invoke("not.allowed").ok)
         self.assertTrue(self.adapter.invoke(EXPLORER).ok)
         self.assertEqual(self.read(host), EXPLORER)
@@ -130,6 +134,28 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(reply["ok"])
         self.stop(host)
         self.assertFalse(self.adapter.snapshot().connected)
+
+    def test_lifecycle_controls_start_and_reload_without_native_input(self):
+        host = self.start(active=False)
+        state = self.adapter.snapshot()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.connection_label, "Bridge ready — start required")
+        self.assertEqual(state.enabled, frozenset({START_BRIDGE}))
+        self.assertFalse(self.adapter.invoke(EXPLORER).ok)
+        self.adapter.snapshot()
+        self.assertTrue(self.adapter.invoke(START_BRIDGE).ok)
+        state = self.adapter.snapshot()
+        self.assertIn(RELOAD_WINDOW, state.enabled)
+        self.assertNotIn(START_BRIDGE, state.enabled)
+        result = self.adapter.invoke(RELOAD_WINDOW)
+        self.assertTrue(result.ok)
+        self.assertIn("Reload requested", result.message)
+        self.assertEqual(self.read(host), RELOAD_WINDOW)
+        self.stop(host)
+        # A freshly launched host advertises start only.
+        self.start(active=False)
+        self.assertTrue(self.adapter.snapshot().connected)
+        self.assertEqual(self.adapter.snapshot().enabled, frozenset({START_BRIDGE}))
 
     def test_ambiguous_windows_are_not_selected(self):
         self.start()
@@ -153,26 +179,45 @@ class RequestTests(unittest.TestCase):
     def test_bridge_validates_commands_and_arguments(self):
         script = r"""
 const assert = require("node:assert/strict");
-const {handleRequest} = require(process.argv[1]);
+const {handleRequest, createSession} = require(process.argv[1]);
 const calls = [];
 const id = "workbench.view.explorer";
+const reload = "workbench.action.reloadWindow";
+const start = "menumenu.startBridge";
+const session = createSession();
 const api = {
-    getCommands: async () => [id, "not.allowed"],
+    getCommands: async () => [id, reload, "not.allowed"],
     executeCommand: async command => calls.push(command)
 };
 (async () => {
-    assert.deepEqual(await handleRequest(api, {version:1, op:"status"}),
-                     {version:1, ok:true, enabled:[id]});
+    const request = payload => handleRequest(api, payload, session);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[start], bridge_state:"ready"});
+    assert.equal((await request({version:1, op:"invoke", id})).ok, false);
+    assert.equal((await request({version:1, op:"invoke", id:reload})).ok, false);
+    assert.equal((await request({version:1, op:"invoke", id:start})).ok, true);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[id,reload], bridge_state:"active"});
     for (const request of [
         {version:2, op:"invoke", id},
         {version:1, op:"invoke", id:"not.allowed"},
         {version:1, op:"invoke", id:"workbench.action.openSettings"},
         {version:1, op:"invoke", id, args:[]},
         null
-    ]) assert.equal((await handleRequest(api, request)).ok, false);
+    ]) assert.equal((await handleRequest(api, request, session)).ok, false);
     assert.deepEqual(calls, []);
-    assert.equal((await handleRequest(api, {version:1, op:"invoke", id})).ok, true);
+    assert.equal((await request({version:1, op:"invoke", id})).ok, true);
     assert.deepEqual(calls, [id]);
+    const response = await request({version:1, op:"invoke", id:reload});
+    assert.equal(response.ok, true);
+    assert.deepEqual(calls, [id]); // acknowledgement precedes dispatch
+    assert.equal((await request({version:1, op:"invoke", id:start})).ok, false);
+    assert.deepEqual(await request({version:1, op:"status"}),
+                     {version:1, ok:true, enabled:[], bridge_state:"reloading"});
+    await response.afterReply();
+    assert.deepEqual(calls, [id,reload]);
+    session.active = false;
+    assert.equal((await request({version:1, op:"invoke", id})).ok, false);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,

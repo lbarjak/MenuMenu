@@ -1,35 +1,52 @@
 "use strict";
 const vscode = require("vscode");
-const { startBridge } = require("./bridge");
+const { startBridge, createSession } = require("./bridge");
 
 let bridge;
-let starting = false;
+let opening;
+const session = createSession();
 
-function stop() {
-    if (bridge) bridge.close();
-    bridge = undefined;
+async function ensureListener() {
+    if (bridge) return bridge;
+    if (!opening) {
+        opening = startBridge(vscode.commands, undefined, session)
+            .then(result => { bridge = result; return result; })
+            .finally(() => { opening = undefined; });
+    }
+    return opening;
 }
 
-function activate(context) {
+async function activate(context) {
     context.subscriptions.push(
         vscode.commands.registerCommand("menumenu.startBridge", async () => {
-            if (bridge || starting) return;
-            starting = true;
             try {
-                bridge = await startBridge(vscode.commands);
+                await ensureListener();
+                session.active = true;
                 vscode.window.showInformationMessage("MenuMenu bridge started for this window.");
             } catch (error) {
                 vscode.window.showErrorMessage("MenuMenu bridge: " + error.message);
-            } finally {
-                starting = false;
             }
         }),
         vscode.commands.registerCommand("menumenu.stopBridge", () => {
-            stop();
-            vscode.window.showInformationMessage("MenuMenu bridge stopped.");
+            session.active = false;
+            vscode.window.showInformationMessage("MenuMenu bridge stopped. Start Bridge remains available.");
         })
     );
+    // The local lifecycle endpoint is available after startup, but regular
+    // editor commands remain disabled until the user explicitly starts it.
+    try {
+        await ensureListener();
+    } catch (error) {
+        console.error("MenuMenu lifecycle listener:", error.message);
+    }
 }
 
-function deactivate() { stop(); }
+async function deactivate() {
+    session.active = false;
+    if (opening) {
+        try { await opening; } catch (_) { /* already failed */ }
+    }
+    if (bridge) bridge.close();
+    bridge = undefined;
+}
 module.exports = { activate, deactivate };

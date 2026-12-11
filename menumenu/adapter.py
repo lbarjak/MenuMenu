@@ -34,6 +34,7 @@ class Snapshot:
     connected: bool
     enabled: frozenset[str]
     values: Mapping[str, str]
+    connection_label: str | None = None
 
 
 @dataclass(frozen=True)

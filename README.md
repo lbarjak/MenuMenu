@@ -61,7 +61,7 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 
 ## First external integration: VS Code
 
-The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 16 built-in commands. Start the extension bridge explicitly in a VS Code development host, then open **Visual Studio Code** under **Applications**. The simulator remains independent and works without VS Code.
+The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands plus a bridge-start action. Open a VS Code development host, then select **Visual Studio Code → Bridge** in MenuMenu to start the connection. The simulator remains independent and works without VS Code.
 
 ## Next steps
 

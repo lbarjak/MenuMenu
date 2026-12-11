@@ -409,3 +409,42 @@ class UiTests(unittest.TestCase):
         page = window.workspace.tabs[window.workspace.active].page
         self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
                              for child in page.winfo_children()))
+
+
+    def test_bridge_lifecycle_controls_follow_connection_state(self):
+        from menumenu.adapter import Application, Snapshot, Result
+        from menumenu_vscode.adapter import VSCodeAdapter
+        from unittest.mock import patch
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = VSCodeAdapter(Path(self.temp.name))
+        window = PanelWindow(root, Path(self.temp.name) / "bridge-panel.json",
+                             Path(self.temp.name) / "bridge-preferences.json",
+                             applications=(Application("Visual Studio Code", adapter),))
+        window.open_catalog("vscode")
+        reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
+        window.open_catalog_node("group:Bridge", "vscode")
+        key = window.workspace.active
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual([c.binding for c in panel.groups[0].controls], [reload_id, start_id])
+        reload, start = widgets[f"action:{reload_id}"], widgets[f"action:{start_id}"]
+        ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
+        active = Snapshot(True, frozenset({reload_id}), {})
+        with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
+             patch.object(adapter, "invoke", return_value=Result(True, "Accepted")) as invoke:
+            window.refresh()
+            self.assertTrue(reload.instate(["disabled"]))
+            self.assertFalse(start.instate(["disabled"]))
+            self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
+            start.invoke()
+            invoke.assert_called_once_with(start_id)
+            snapshot.return_value = active
+            window.refresh()
+            self.assertFalse(reload.instate(["disabled"]))
+            self.assertTrue(start.instate(["disabled"]))
+            reload.invoke()
+            self.assertEqual(invoke.call_args.args, (reload_id,))
+            window.open_catalog_node("action:" + reload_id, "vscode")
+            leaf, _ = window.catalog_views[window.workspace.active]
+            self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])

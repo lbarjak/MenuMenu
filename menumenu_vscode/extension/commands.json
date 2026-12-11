@@ -1,4 +1,6 @@
 [
+  {"id":"workbench.action.reloadWindow","label":"Developer: Reload Window","category":["Bridge"],"note":"Reloading disconnects the bridge. Wait until VS Code reports Bridge ready, then click MenuMenu: Start Bridge.","related_actions":["menumenu.startBridge"]},
+  {"id":"menumenu.startBridge","label":"MenuMenu: Start Bridge","category":["Bridge"]},
   {"id":"workbench.action.files.newUntitledFile","label":"New Untitled File","category":["File"]},
   {"id":"workbench.view.explorer","label":"Explorer","category":["View","Sidebar"]},
   {"id":"workbench.view.search","label":"Search","category":["View","Sidebar"]},

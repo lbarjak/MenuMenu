@@ -426,8 +426,8 @@ class PanelWindow:
                         widget.configure(text=state.value)
             self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
         for adapter_id, status in self.catalog_status.values():
-            connected = self.applications[adapter_id].adapter.snapshot().connected
-            status.configure(text="Connected" if connected else "Disconnected")
+            snapshot = self.applications[adapter_id].adapter.snapshot()
+            status.configure(text=snapshot.connection_label or ("Connected" if snapshot.connected else "Disconnected"))
         for key, (panel, widgets) in list(self.catalog_views.items()):
             if key not in self.workspace.tabs:
                 del self.catalog_views[key]

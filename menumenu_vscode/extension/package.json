@@ -8,7 +8,7 @@
   "engines": {"vscode": "^1.74.0"},
   "main": "./extension.js",
   "extensionKind": ["ui"],
-  "activationEvents": [],
+  "activationEvents": ["onStartupFinished"],
   "contributes": {
     "commands": [
       {"command": "menumenu.startBridge", "title": "MenuMenu: Start Bridge"},

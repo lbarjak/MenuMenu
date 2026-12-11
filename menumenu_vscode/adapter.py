@@ -28,7 +28,7 @@ def private_path(path: Path, kind) -> bool:
 
 
 class VSCodeAdapter:
-    """Discover an explicitly started bridge; never guess between windows."""
+    """Discover a local lifecycle listener; never guess between windows."""
 
     def __init__(self, runtime_dir: Path | None = None):
         configured = os.environ.get("XDG_RUNTIME_DIR")
@@ -83,7 +83,12 @@ class VSCodeAdapter:
                 response = self._request(endpoint, {"op": "status"}, 0.12)
                 enabled = response.get("enabled")
                 if response["ok"] and isinstance(enabled, list) and all(isinstance(i, str) for i in enabled):
-                    available.append((endpoint, Snapshot(True, COMMAND_IDS.intersection(enabled), {})))
+                    bridge_state = response.get("bridge_state")
+                    label = {
+                        "ready": "Bridge ready — start required",
+                        "reloading": "Reloading VS Code...",
+                    }.get(bridge_state) if isinstance(bridge_state, str) else None
+                    available.append((endpoint, Snapshot(True, COMMAND_IDS.intersection(enabled), {}, label)))
             except (OSError, ValueError):
                 continue
         if len(available) == 1:
