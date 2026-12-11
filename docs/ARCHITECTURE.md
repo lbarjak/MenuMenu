@@ -63,6 +63,18 @@ Python and Tk provide a small, native proof of concept that can be run with stoc
 
 The layout is stored as data, not generated executable source. User-editable documents do not contain Python, JavaScript, or arbitrary shell commands.
 
+## Future capability: Skinnable appearance (deferred design requirement)
+
+The visual appearance must be replaceable without changing panel documents, adapter bindings, action behavior, or the workspace's tab identities and ordering. The initial Tk renderer is a prototype, not the permanent theme API.
+
+- Keep theme tokens (colors, typography, spacing, borders, icons, and control states) separate from behavioral and layout logic. Centralize styling in the presentation layer; avoid introducing new hard-coded styling in feature code where a shared token or style can be used.
+- Support built-in themes and user-installed, shareable skins through a documented, versioned declarative format. Skins may change appearance, but must not execute code, alter action bindings, or silently rearrange controls.
+- Preserve legibility, keyboard focus, hover, disabled and active states, and distinguish selected tabs and actionable controls in every skin.
+- Store the selected skin as an application preference separate from panel files. Provide a safe default and fall back to it if a skin cannot be loaded or validated.
+- Allow future renderers to implement the same visual token semantics without depending on Tk-specific style names. The exact skin format, editor, and selection UI will be designed later.
+
+No skin loader or new theme functionality is implemented by this decision.
+
 ## Prior art
 
 Bitfocus Companion's versioned module boundary and its distinction between actions and feedback are important architectural references. FUXA is a reference for visual editing and binding controls to live values. Gridstack.js is a candidate if a web-based layout editor is later selected. See the repository's acknowledgments for other references. No third-party project source code has been copied into this milestone.
