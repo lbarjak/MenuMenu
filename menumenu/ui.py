@@ -358,6 +358,18 @@ class PanelWindow:
         status = ttk.Label(page, padding=(12, 0))
         status.pack(anchor="w")
         self.catalog_status[key] = (adapter_id, status)
+        # Notes belong to individual adapter actions, not to the core or to
+        # the user's panel document. A single-action category can show its
+        # note too, since it offers the same operation as the leaf page.
+        if len(controls) == 1 and controls[0].kind == "action":
+            action = next((entry for entry in app.adapter.catalog().actions
+                           if entry.id == controls[0].binding), None)
+            if action and action.note:
+                note = ttk.Label(page, text=action.note, padding=(12, 8),
+                                 justify="left", wraplength=650)
+                note.pack(side="bottom", fill="x", anchor="w")
+                page.bind("<Configure>", lambda event: note.configure(
+                    wraplength=max(100, event.width - 24)), add="+")
         body = ttk.Frame(page, padding=8)
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0)

@@ -12,6 +12,7 @@ class Action:
     label: str
     description: str = ""
     category: tuple[str, ...] = ()
+    note: str = ""  # Optional action-page guidance; never executable.
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from menumenu.adapter import Action, Catalog, Result, Snapshot
 
 VERSION = 1
 MAX_RESPONSE = 65536
-COMMANDS = tuple(Action(item["id"], item["label"], category=tuple(item["category"]))
+COMMANDS = tuple(Action(item["id"], item["label"], category=tuple(item["category"]), note=item.get("note", ""))
                  for item in json.loads((Path(__file__).parent / "extension" / "commands.json").read_text()))
 COMMAND_IDS = frozenset(action.id for action in COMMANDS)
 

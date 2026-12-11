@@ -45,6 +45,11 @@ class CatalogTests(unittest.TestCase):
             self.assertFalse(adapter.snapshot().connected)
             self.assertFalse(adapter.invoke(EXPLORER).ok)
 
+    def test_only_terminal_toggle_has_workaround_note(self):
+        notes = {a.id: a.note for a in COMMANDS if a.note}
+        self.assertEqual(set(notes), {"workbench.action.terminal.toggleTerminal"})
+        self.assertIn("Ctrl+J", next(iter(notes.values())))
+
     def test_untrusted_socket_directory_is_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

@@ -10,7 +10,7 @@
   {"id":"workbench.action.zoomIn","label":"Zoom In","category":["View","Appearance"]},
   {"id":"workbench.action.zoomOut","label":"Zoom Out","category":["View","Appearance"]},
   {"id":"workbench.action.zoomReset","label":"Reset Zoom","category":["View","Appearance"]},
-  {"id":"workbench.action.terminal.toggleTerminal","label":"Toggle Integrated Terminal","category":["Terminal"]},
+  {"id":"workbench.action.terminal.toggleTerminal","label":"Toggle Integrated Terminal","category":["Terminal"],"note":"Tip: If Toggle Integrated Terminal stops responding, switch to VS Code and press Ctrl+J to toggle the panel. This restored the command in our tests."},
   {"id":"workbench.action.openSettings","label":"Settings","category":["Preferences"]},
   {"id":"workbench.action.openGlobalKeybindings","label":"Keyboard Shortcuts","category":["Preferences"]},
   {"id":"workbench.action.selectTheme","label":"Color Theme","category":["Preferences"]}

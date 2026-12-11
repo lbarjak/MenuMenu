@@ -369,3 +369,31 @@ class UiTests(unittest.TestCase):
         self.window.status.set("Ready for another command")
         self.window._copy_status_selection()
         self.assertEqual(self.root.clipboard_get(), "Ready for another command")
+
+
+    def test_action_note_appears_at_bottom_of_terminal_page(self):
+        from menumenu.adapter import Application
+        from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
+        from tkinter import ttk
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = VSCodeAdapter(Path(self.temp.name))
+        window = PanelWindow(root, Path(self.temp.name) / "note-panel.json",
+                             Path(self.temp.name) / "note-preferences.json",
+                             applications=(Application("Visual Studio Code", adapter),))
+        window.open_catalog("vscode")
+        command_id = "workbench.action.terminal.toggleTerminal"
+        expected = next(action.note for action in COMMANDS if action.id == command_id)
+        for node_id in ("group:Terminal", "action:" + command_id):
+            window.open_catalog_node(node_id, "vscode")
+            page = window.workspace.tabs[window.workspace.active].page
+            notes = [child for child in page.winfo_children()
+                     if isinstance(child, ttk.Label) and child.cget("text") == expected]
+            self.assertEqual(len(notes), 1)
+            self.assertEqual(notes[0].pack_info()["side"], "bottom")
+            self.assertIn("Ctrl+J", notes[0].cget("text"))
+        window.open_catalog_node("action:workbench.view.explorer", "vscode")
+        page = window.workspace.tabs[window.workspace.active].page
+        self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
+                             for child in page.winfo_children()))
