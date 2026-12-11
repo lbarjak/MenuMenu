@@ -13,6 +13,7 @@ class Action:
     description: str = ""
     category: tuple[str, ...] = ()
     note: str = ""  # Optional action-page guidance; never executable.
+    related_actions: tuple[str, ...] = ()  # Other catalog IDs shown below this action.
 
 
 @dataclass(frozen=True)

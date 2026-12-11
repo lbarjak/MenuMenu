@@ -349,6 +349,21 @@ class PanelWindow:
         app = self.applications[adapter_id]
         runtime = self.runtimes[adapter_id]
         label, controls = nodes[node_id]
+        actions = {action.id: action for action in app.adapter.catalog().actions}
+        # The catalog can declare supporting actions for a leaf page. They are
+        # ordinary separately invoked controls, never implicit action chains.
+        notes = list(dict.fromkeys(actions[control.binding].note for control in controls
+                                   if control.kind == "action" and control.binding in actions
+                                   and actions[control.binding].note))
+        if node_id.startswith("action:") and len(controls) == 1:
+            primary = actions.get(controls[0].binding)
+            if primary:
+                included = {primary.id}
+                for related_id in primary.related_actions:
+                    if related_id in actions and related_id not in included:
+                        related = actions[related_id]
+                        controls += (Control(f"action:{related.id}", related.label, "action", related.id),)
+                        included.add(related_id)
         # Split large categories into child views in a future milestone; the
         # prototype's catalogs fit the current panel schema.
         panel = Panel(label, adapter_id, 1, (Group("catalog-group", label, controls),)).validated()
@@ -358,18 +373,12 @@ class PanelWindow:
         status = ttk.Label(page, padding=(12, 0))
         status.pack(anchor="w")
         self.catalog_status[key] = (adapter_id, status)
-        # Notes belong to individual adapter actions, not to the core or to
-        # the user's panel document. A single-action category can show its
-        # note too, since it offers the same operation as the leaf page.
-        if len(controls) == 1 and controls[0].kind == "action":
-            action = next((entry for entry in app.adapter.catalog().actions
-                           if entry.id == controls[0].binding), None)
-            if action and action.note:
-                note = ttk.Label(page, text=action.note, padding=(12, 8),
-                                 justify="left", wraplength=650)
-                note.pack(side="bottom", fill="x", anchor="w")
-                page.bind("<Configure>", lambda event: note.configure(
-                    wraplength=max(100, event.width - 24)), add="+")
+        if notes:
+            note = ttk.Label(page, text="\n\n".join(notes), padding=(12, 8),
+                             justify="left", wraplength=650)
+            note.pack(side="bottom", fill="x", anchor="w")
+            page.bind("<Configure>", lambda event: note.configure(
+                wraplength=max(100, event.width - 24)), add="+")
         body = ttk.Frame(page, padding=8)
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0)

@@ -26,7 +26,7 @@ No Node.js packages need to be installed separately for the extension host; it a
 
 ## Scope and limitations
 
-- A curated trial of 15 built-in, no-argument commands. This is not the complete VS Code command catalog and does not yet enumerate add-on commands.
+- A curated trial of 16 built-in, no-argument commands. This is not the complete VS Code command catalog and does not yet enumerate add-on commands.
 - The Python module and the VS Code extension share a catalog manifest, `extension/commands.json`. The adapter exposes hierarchical categories and stable native command IDs.
 - One explicitly connected VS Code window at a time. Two live bridges are considered ambiguous and disable actions. Stop the bridge in the other window. A change in the detected target during invocation is rejected.
 - Local desktop only; the same Linux user and session must run both applications, with a private `XDG_RUNTIME_DIR`.

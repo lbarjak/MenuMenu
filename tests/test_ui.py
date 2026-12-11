@@ -372,7 +372,8 @@ class UiTests(unittest.TestCase):
 
 
     def test_action_note_appears_at_bottom_of_terminal_page(self):
-        from menumenu.adapter import Application
+        from menumenu.adapter import Application, Snapshot, Result
+        from unittest.mock import patch
         from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
         from tkinter import ttk
 
@@ -393,6 +394,17 @@ class UiTests(unittest.TestCase):
             self.assertEqual(len(notes), 1)
             self.assertEqual(notes[0].pack_info()["side"], "bottom")
             self.assertIn("Ctrl+J", notes[0].cget("text"))
+            panel, widgets = window.catalog_views[window.workspace.active]
+            related_id = "workbench.action.togglePanel"
+            self.assertEqual([c.binding for c in panel.groups[0].controls], [command_id, related_id])
+            first, second = (widgets[f"action:{cid}"] for cid in (command_id, related_id))
+            self.assertEqual(int(second.grid_info()["row"]), int(first.grid_info()["row"]) + 1)
+            self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
+            with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
+                 patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+                window.refresh()
+                second.invoke()
+                invoke.assert_called_once_with(related_id)
         window.open_catalog_node("action:workbench.view.explorer", "vscode")
         page = window.workspace.tabs[window.workspace.active].page
         self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")

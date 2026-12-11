@@ -15,10 +15,11 @@ from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
 
 EXPLORER = "workbench.view.explorer"
 SETTINGS = "workbench.action.openSettings"
+TOGGLE_PANEL = "workbench.action.togglePanel"
 BRIDGE = Path(__file__).resolve().parents[1] / "menumenu_vscode" / "extension" / "bridge.js"
 MOCK_HOST = r"""
 const {startBridge} = require(process.argv[1]);
-const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "not.allowed"];
+const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "not.allowed"];
 (async () => {
     const bridge = await startBridge({
         getCommands: async () => enabled,
@@ -39,8 +40,8 @@ class CatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             adapter = VSCodeAdapter(Path(directory))
             self.assertEqual(adapter.catalog().adapter_id, "vscode")
-            self.assertEqual(len(COMMANDS), 15)
-            self.assertEqual(len({a.id for a in COMMANDS}), 15)
+            self.assertEqual(len(COMMANDS), 16)
+            self.assertEqual(len({a.id for a in COMMANDS}), 16)
             self.assertTrue(all(isinstance(a, Action) and a.category for a in COMMANDS))
             self.assertFalse(adapter.snapshot().connected)
             self.assertFalse(adapter.invoke(EXPLORER).ok)
@@ -49,6 +50,13 @@ class CatalogTests(unittest.TestCase):
         notes = {a.id: a.note for a in COMMANDS if a.note}
         self.assertEqual(set(notes), {"workbench.action.terminal.toggleTerminal"})
         self.assertIn("Ctrl+J", next(iter(notes.values())))
+
+    def test_terminal_toggle_has_panel_toggle_as_related_action(self):
+        terminal, panel = [a for a in COMMANDS if a.category == ("Terminal",)]
+        self.assertEqual(terminal.id, "workbench.action.terminal.toggleTerminal")
+        self.assertEqual(panel.id, TOGGLE_PANEL)
+        self.assertEqual(terminal.related_actions, (panel.id,))
+        self.assertEqual(panel.label, "Toggle Panel (Ctrl+J)")
 
     def test_untrusted_socket_directory_is_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -106,10 +114,13 @@ class BridgeTests(unittest.TestCase):
         host = self.start()
         state = self.adapter.snapshot()
         self.assertTrue(state.connected)
-        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS}))
+        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL}))
         self.assertFalse(self.adapter.invoke("not.allowed").ok)
         self.assertTrue(self.adapter.invoke(EXPLORER).ok)
         self.assertEqual(self.read(host), EXPLORER)
+        self.adapter.snapshot()
+        self.assertTrue(self.adapter.invoke(TOGGLE_PANEL).ok)
+        self.assertEqual(self.read(host), TOGGLE_PANEL)
         self.adapter.snapshot()
         self.assertFalse(self.adapter.invoke(SETTINGS).ok)
         endpoint = self.adapter._endpoint

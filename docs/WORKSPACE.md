@@ -12,7 +12,7 @@
 - A tree's disclosure arrow expands or collapses a branch. Selecting its text opens the corresponding view in a tab; it does not execute an action. Opening an already-open item selects the original tab.
 - Catalogs support exploration. Personal panels support day-to-day operations. They remain separate.
 - Adapter capabilities are not specific to VS Code or any future integration.
-- Individual action pages can show optional adapter-provided guidance at the bottom. This is informational text, never executable, and is also shown on single-action category pages.
+- Individual action pages can show optional adapter-provided guidance at the bottom, and can include related catalog actions directly below the primary control. Category pages also show notes for their actions. Notes are informational, and related actions are separately invoked, never executed automatically.
 - The status bar is read-only and selectable. Copy selected text with Ctrl+C, select all with Ctrl+A, or right-click and choose Copy status to copy the entire message.
 
 ## First implementation
