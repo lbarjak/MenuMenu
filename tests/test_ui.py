@@ -24,7 +24,8 @@ class UiTests(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.window = PanelWindow(self.root, Path(self.temp.name) / "panel.json")
+        self.window = PanelWindow(self.root, Path(self.temp.name) / "panel.json",
+                                  Path(self.temp.name) / "preferences.json")
         self.root.update_idletasks()
 
     def test_widgets_stay_in_place_during_state_changes(self):
@@ -98,3 +99,37 @@ class UiTests(unittest.TestCase):
             for coord in ("row", "column"):
                 self.assertEqual(actual.grid_info()[coord], preview.grid_info()[coord])
         self.assertEqual(set(editor.preview_widgets), set(self.window.widgets))
+
+    def test_workspace_wrap_and_scroll_without_shrinking(self):
+        workspace = self.window.workspace
+        for index in range(10):
+            workspace.add(f"test:{index}", f"Example page {index}")
+        self.root.geometry("550x620")
+        self.root.update()
+        widths = [tab.container.winfo_reqwidth() for tab in workspace.tabs.values()]
+        coords = [workspace.canvas.coords(tab.window) for tab in workspace.tabs.values()]
+        self.assertGreater(len({y for x, y in coords}), 1)
+        self.window.tab_mode.set("scroll")
+        self.window.change_tab_mode()
+        self.root.update()
+        self.assertEqual(widths, [tab.container.winfo_reqwidth() for tab in workspace.tabs.values()])
+        self.assertEqual(len({workspace.canvas.coords(tab.window)[1] for tab in workspace.tabs.values()}), 1)
+        from menumenu.storage import load_tab_mode
+        self.assertEqual(load_tab_mode(self.window.settings_path), "scroll")
+
+    def test_catalog_navigation_does_not_invoke_actions(self):
+        before = self.window.adapter.snapshot()
+        self.window.open_catalog()
+        self.window.open_catalog_node("actions")
+        self.window.open_catalog_node("action:start")
+        key = "catalog:simulator:action:start"
+        page = self.window.workspace.tabs[key].page
+        self.window.open_catalog_node("action:start")
+        self.assertIs(self.window.workspace.tabs[key].page, page)
+        self.assertEqual(self.window.adapter.snapshot(), before)
+        self.window.catalog_views[key][1]["action:start"].invoke()
+        self.assertEqual(self.window.adapter.phase, "Running")
+        self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
+        self.window.workspace.close(key)
+        self.assertNotIn(key, self.window.workspace.tabs)
+        self.assertIn("panel", self.window.workspace.tabs)

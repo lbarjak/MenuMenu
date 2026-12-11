@@ -8,10 +8,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from menumenu.adapter import Catalog
-from menumenu.model import Control, DocumentError, Panel
+from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
-from menumenu.storage import default_path, load_panel, save_panel
+from menumenu.storage import default_path, load_panel, save_panel, load_tab_mode, save_tab_mode
+from menumenu.workspace import Workspace
 
 
 def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
@@ -47,9 +48,12 @@ def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
 
 
 class PanelWindow:
-    def __init__(self, root: tk.Tk, panel_path: Path):
+    def __init__(self, root: tk.Tk, panel_path: Path, settings_path: Path | None = None):
         self.root = root
         self.path = panel_path
+        self.settings_path = settings_path or default_path().with_name("preferences.json")
+        self.tab_mode = tk.StringVar(value=load_tab_mode(self.settings_path))
+        self.catalog_views = {}
         self.adapter = Simulator()
         self.runtime = Runtime(self.adapter)
         self.panel = demo_panel()
@@ -79,6 +83,12 @@ class PanelWindow:
         panel_menu = tk.Menu(menu, tearoff=False)
         panel_menu.add_command(label="Edit layout...", command=self.edit)
         menu.add_cascade(label="Panel", menu=panel_menu)
+        view_menu = tk.Menu(menu, tearoff=False)
+        view_menu.add_radiobutton(label="Wrap tabs into rows", variable=self.tab_mode, value="wrap",
+                                  command=self.change_tab_mode)
+        view_menu.add_radiobutton(label="Scroll tabs horizontally", variable=self.tab_mode, value="scroll",
+                                  command=self.change_tab_mode)
+        menu.add_cascade(label="View", menu=view_menu)
         sim_menu = tk.Menu(menu, tearoff=False)
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
         menu.add_cascade(label="Simulator", menu=sim_menu)
@@ -88,6 +98,8 @@ class PanelWindow:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
+        style.configure("Tab.TButton", padding=(8, 6))
+        style.configure("ActiveTab.TButton", padding=(8, 6), background="#b7d8f3")
         style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
         header = tk.Frame(self.root, background="#1c1c1c", padx=20, pady=14)
         header.pack(fill="x")
@@ -97,14 +109,22 @@ class PanelWindow:
         tk.Label(brand, text="Menu", fg="#ffffff", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
         tk.Label(header, text="Your applications. Your interface.", fg="#b7b7b7", bg="#1c1c1c",
                  font=("TkDefaultFont", 11)).pack(anchor="w")
-        toolbar = ttk.Frame(self.root, padding=(12, 8))
+        self.workspace = Workspace(self.root, self.tab_mode.get())
+        self.workspace.pack(fill="both", expand=True)
+        home = self.workspace.add("home", "Home", closable=False)
+        ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        ttk.Button(home, text="Simulator", command=self.open_catalog).pack(anchor="w", padx=12)
+        ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        ttk.Button(home, text="My panel", command=lambda: self.workspace.select("panel")).pack(anchor="w", padx=12)
+        panel_page = self.workspace.add("panel", "My panel", closable=False)
+        toolbar = ttk.Frame(panel_page, padding=(12, 8))
         toolbar.pack(fill="x")
         self.title = ttk.Label(toolbar, font=("TkDefaultFont", 13, "bold"))
         self.title.pack(side="left")
         ttk.Button(toolbar, text="Edit layout", command=self.edit).pack(side="right")
         self.connection = ttk.Button(toolbar, text="Disconnect", command=self.toggle_connection)
         self.connection.pack(side="right", padx=(0, 6))
-        body = ttk.Frame(self.root)
+        body = ttk.Frame(panel_page)
         body.pack(fill="both", expand=True, padx=8)
         self.canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background="#f0f0f0")
         vs = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
@@ -120,6 +140,67 @@ class PanelWindow:
         self.grid.bind("<Configure>", self._resize_canvas)
         self.canvas.bind("<Configure>", self._resize_canvas)
         ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+
+    def change_tab_mode(self):
+        self.workspace.set_mode(self.tab_mode.get())
+        try:
+            save_tab_mode(self.settings_path, self.tab_mode.get())
+        except OSError as exc:
+            self.status.set(f"Tab preference could not be saved: {exc}")
+
+    def open_catalog(self):
+        key = "catalog:simulator"
+        if key in self.workspace.tabs:
+            self.workspace.select(key)
+            return
+        page = self.workspace.add(key, "Simulator")
+        ttk.Label(page, text="Simulator — available functions",
+                  font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        ttk.Label(page, text="Expand with the arrow; select a label to open its panel.").pack(anchor="w", padx=12)
+        tree = ttk.Treeview(page, show="tree", selectmode="browse")
+        tree.pack(fill="both", expand=True, padx=12, pady=8)
+        catalog = self.adapter.catalog()
+        self.catalog_nodes = {}
+        for group_key, label, kind, entries in (
+            ("actions", "Actions", "action", catalog.actions),
+            ("indicators", "Indicators", "indicator", catalog.state_fields),
+        ):
+            tree.insert("", "end", iid=group_key, text=label, open=False)
+            controls = tuple(Control(f"{kind}:{e.id}", e.label, kind, e.id) for e in entries)
+            self.catalog_nodes[group_key] = (label, controls)
+            for control in controls:
+                tree.insert(group_key, "end", iid=control.id, text=control.label)
+                self.catalog_nodes[control.id] = (control.label, (control,))
+
+        def click(event):
+            item = tree.identify_row(event.y)
+            element = tree.identify_element(event.x, event.y)
+            if item and "text" in element:
+                self.open_catalog_node(item)
+
+        tree.bind("<ButtonRelease-1>", click)
+        tree.bind("<Return>", lambda _: self.open_catalog_node(tree.selection()[0]) if tree.selection() else None)
+
+    def open_catalog_node(self, node_id: str):
+        if node_id not in self.catalog_nodes:
+            return
+        key = f"catalog:simulator:{node_id}"
+        if key in self.workspace.tabs:
+            self.workspace.select(key)
+            return
+        label, controls = self.catalog_nodes[node_id]
+        panel = Panel(label, self.adapter.catalog().adapter_id, 1, (Group("catalog-group", label, controls),)).validated()
+        page = self.workspace.add(key, label)
+        ttk.Label(page, text=f"Simulator / {label}", padding=12,
+                  font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
+        area = ttk.Frame(page, padding=8)
+        area.pack(fill="both", expand=True)
+        def invoke(control_id):
+            self.status.set(self.runtime.invoke(panel, control_id).message)
+            self.refresh()
+        widgets = render_controls(area, panel, invoke)
+        self.catalog_views[key] = (panel, widgets)
+        self.refresh()
 
     def _resize_canvas(self, _event=None):
         width = max(self.canvas.winfo_width(), self.grid.winfo_reqwidth())
@@ -145,6 +226,19 @@ class PanelWindow:
                 else:
                     widget.configure(text=state.value)
         self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
+        for key, (panel, widgets) in list(self.catalog_views.items()):
+            if key not in self.workspace.tabs:
+                del self.catalog_views[key]
+                continue
+            states = self.runtime.display(panel)
+            for group in panel.groups:
+                for control in group.controls:
+                    widget = widgets[control.id]
+                    state = states[control.id]
+                    if control.kind == "action":
+                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                    else:
+                        widget.configure(text=state.value)
 
     def invoke(self, control_id: str):
         result = self.runtime.invoke(self.panel, control_id)
