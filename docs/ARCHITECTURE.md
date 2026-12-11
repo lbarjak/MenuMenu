@@ -35,6 +35,28 @@ The runtime checks both the catalog and snapshot before invoking. The adapter mu
 
 Future external protocol proposals should preserve the contract while supporting asynchronous state updates, request IDs, errors, timeouts, version negotiation, and explicit local authentication. Expose only declared capabilities; imported layouts must never cause execution on load. Local IPC should be preferred initially. No LAN exposure by default.
 
+## Future capability: Show me (deferred design requirement)
+
+MenuMenu should be able to reveal where an action lives in the controlled application's own interface, including nested menus, rather than merely execute the action. This is an optional educational capability, not a requirement for every adapter. It must be planned into the versioned adapter protocol before that protocol is finalized; no implementation is included in the initial milestone.
+
+### Contract boundary
+
+- Keep action identity independent of screen coordinates, labels and presentation. Associate an optional reveal capability with the same stable action ID used for execution.
+- Distinguish **Execute** from **Show me**. Reveal requests must not invoke the final action. They can open the target window, navigate intermediate UI levels, and optionally highlight the destination; the user remains responsible for the final activation.
+- Discover reveal support and current availability per action at runtime. Older or unsupported adapters remain valid, and unsupported reveal requests have an explicit result rather than silently executing the action.
+- Design asynchronous results with request IDs, progress, cancellation, timeouts, and clear success/failure/unsupported outcomes. Validate the target application instance, window and context before interacting. Keep any platform-specific navigation data within the adapter or optional driver, not in the panel document.
+- The UI must be able to offer a separate discoverable reveal gesture or control without changing the meaning of an ordinary action click. No final UI gesture is fixed yet.
+
+### Implementation preference
+
+1. Use an application-provided navigation or reveal API where available.
+2. Use semantic accessibility navigation (e.g. Linux AT-SPI) when the application exposes the needed elements.
+3. Consider OS-authorized input simulation only as an explicitly enabled fallback (e.g. X11 XTEST or the Wayland Remote Desktop portal). Do not treat coordinate recording as portable or reliable.
+
+Input simulation must start only in response to an explicit user reveal request, with the necessary desktop permission. Verify each intermediate navigation step, stop on unexpected state or user interruption, and never blindly click a final destination. Do not seize or lock the user's pointer; return control immediately. Restoring the pointer is optional only if it will not dismiss the revealed UI or interfere with the user's input. No global input emulation, additional permissions, or automatic execution are enabled by this design decision.
+
+Technical references: [AT-SPI Action interface](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/iface.Action.html), [XDG Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), and [xdotool](https://github.com/jordansissel/xdotool). These are candidate mechanisms, not selected dependencies.
+
 ## Technology decisions
 
 Python and Tk provide a small, native proof of concept that can be run with stock Linux distro packages. This is not a permanent commitment to Tk. The toolkit is isolated in the UI module. We will evaluate Qt/QML or a web-rendered desktop frontend when the interaction model is better understood.

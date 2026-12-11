@@ -63,5 +63,6 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
 3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
 4. Implement the VS Code adapter as the first external reference integration, using the same API as any third-party adapter.
+5. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
 
 See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).
