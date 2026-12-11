@@ -137,22 +137,34 @@ class UiTests(unittest.TestCase):
         self.assertNotIn(key, self.window.workspace.tabs)
         self.assertIn("panel", self.window.workspace.tabs)
 
-    def test_home_is_not_a_tab_and_is_fully_hidden(self):
+    def test_main_tab_stays_visible_and_reopens_home(self):
         workspace = self.window.workspace
         self.assertEqual(list(workspace.tabs), [])
         self.assertIsNone(workspace.active)
         self.assertEqual(workspace.home.winfo_manager(), "pack")
         self.assertEqual(str(self.root.cget("menu")), "")
-        self.assertEqual(workspace.menu_button.cget("text"), "☰")
+        self.assertEqual(workspace.home_tab.itemcget("label", "text"), "☰")
         self.window.open_catalog()
         self.root.update_idletasks()
         self.assertEqual(workspace.home.winfo_manager(), "")
         self.assertEqual(workspace.active, "catalog:simulator")
         self.assertEqual(workspace.tabs[workspace.active].page.winfo_manager(), "pack")
-        workspace.show_home()
+        self.click_tab(workspace.home_tab, "label")
         self.assertEqual(workspace.home.winfo_manager(), "pack")
         self.assertEqual(workspace.tabs["catalog:simulator"].page.winfo_manager(), "")
         self.assertIn("catalog:simulator", workspace.tabs)
+        from tkinter import ttk
+        self.assertEqual([w.cget("text") for w in self.window.home_menu.winfo_children()
+                          if isinstance(w, ttk.Menubutton)],
+                         ["File", "Panel", "View", "Simulator", "Open tabs"])
+        self.assertEqual(self.window.exit_button.cget("text"), "Exit")
+        self.assertEqual(self.window.exit_button.pack_info()["side"], "bottom")
+        panel_button = next(w for w in workspace.home.winfo_children()
+                            if isinstance(w, ttk.Button) and w.cget("text") == "My panel")
+        panel_button.invoke()
+        self.assertEqual(workspace.active, "panel")
+        self.assertIn("catalog:simulator", workspace.tabs)
+        self.assertEqual(workspace.home.winfo_manager(), "")
 
     def test_all_tabs_close_immediately_and_last_restores_home(self):
         workspace = self.window.workspace
@@ -176,15 +188,13 @@ class UiTests(unittest.TestCase):
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
 
 
-    def test_hamburger_uses_only_icon_width(self):
-        from tkinter import font, ttk
-        button = self.window.workspace.menu_button
-        style = ttk.Style(self.root)
-        glyph_font = font.Font(root=self.root, font=style.lookup("MainMenu.TMenubutton", "font") or "TkDefaultFont")
-        glyph_width = glyph_font.measure(button.cget("text"))
-        self.assertGreaterEqual(button.winfo_reqwidth(), glyph_width)
-        self.assertLessEqual(button.winfo_reqwidth(), glyph_width + 12)
-        self.assertTrue(button.cget("menu"))
+    def test_hamburger_is_square_permanent_tab(self):
+        tab = self.window.workspace.home_tab
+        self.assertEqual(tab.winfo_reqwidth(), tab.winfo_reqheight())
+        self.assertEqual(tab.itemcget("label", "text"), "☰")
+        self.assertEqual(tab.find_withtag("close"), ())
+        self.assertEqual(len(tab.find_all()), 2)
+        self.assertEqual(tab.bind("<Delete>"), "")
 
     def click_tab(self, surface, region):
         self.root.update()

@@ -35,7 +35,7 @@ python3 -m menumenu
 
 Use **☰ → Panel → Edit layout** to customize the panel. The live preview shows the draft layout as you edit; preview buttons never execute actions. Drag the divider to resize the preview area. Save to apply changes, or Cancel to discard them. Use **☰ → Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
 
-The Home page lists applications and personal panels. Open the simulator function catalog by selecting **Simulator**. Each tab completely replaces the Home page and closes immediately via its × button. Return to Home from the hamburger menu (☰) or by closing the last tab. Expand a tree branch with its arrow, or select a label to open a separate tab. The **☰ → View** menu offers wrapping tabs into rows (default) or horizontal scrolling; the choice is remembered in the local preferences file.
+The Home page lists applications and personal panels. Open the simulator function catalog by selecting **Simulator**. Each tab completely replaces the Home page and closes immediately via its × button. Return to Home directly by clicking the permanent square hamburger tab (☰) or by closing the last tab. Home shows the horizontal main menu and an Exit button at the bottom. Expand a tree branch with its arrow, or select a label to open a separate tab. The **☰ → View** menu offers wrapping tabs into rows (default) or horizontal scrolling; the choice is remembered in the local preferences file.
 
 See [Workspace navigation](docs/WORKSPACE.md) for the UI decisions and current scope.
 

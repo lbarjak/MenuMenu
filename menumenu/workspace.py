@@ -10,7 +10,7 @@ from menumenu.tabs import tab_positions
 class TabSurface(tk.Canvas):
     """One drawn tab; the label and close glyph are hit regions, not widgets."""
 
-    def __init__(self, parent, label, select, close):
+    def __init__(self, parent, label, select, close=None):
         self._select, self._close = select, close
         self._active = False
         self._hover = False
@@ -19,17 +19,23 @@ class TabSurface(tk.Canvas):
         self.label_font = font.nametofont("TkDefaultFont", root=parent)
         label_width = max(self.label_font.measure(label), self.label_font.measure("00000000000")) + 16
         close_width = self.label_font.measure("00") + 16
-        self.close_start = label_width
-        self.tab_width = label_width + close_width + 2
         self.tab_height = self.label_font.metrics("linespace") + 14
+        if close is None:
+            self.tab_width = self.tab_height
+            self.close_start = self.tab_width
+            label_width = self.tab_width
+        else:
+            self.close_start = label_width
+            self.tab_width = label_width + close_width + 2
         super().__init__(parent, width=self.tab_width, height=self.tab_height,
                          highlightthickness=0, borderwidth=0, takefocus=True)
         self.outline = self.create_rectangle(0, 0, self.tab_width - 1, self.tab_height - 1,
                                              tags=("surface",))
         self.create_text(label_width / 2, self.tab_height / 2, text=label,
                          font=self.label_font, tags=("label",))
-        self.create_text(label_width + close_width / 2, self.tab_height / 2,
-                         text="×", font=self.label_font, tags=("close",))
+        if close is not None:
+            self.create_text(label_width + close_width / 2, self.tab_height / 2,
+                             text="×", font=self.label_font, tags=("close",))
         self.bind("<Enter>", lambda _: self._set_hover(True))
         self.bind("<Leave>", lambda _: self._set_hover(False))
         self.bind("<FocusIn>", lambda _: self._set_focus(True))
@@ -38,8 +44,9 @@ class TabSurface(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Return>", lambda _: self._select())
         self.bind("<space>", lambda _: self._select())
-        self.bind("<Delete>", lambda _: self._close())
-        self.bind("<Control-w>", lambda _: self._close())
+        if close is not None:
+            self.bind("<Delete>", lambda _: self._close())
+            self.bind("<Control-w>", lambda _: self._close())
         self._paint()
 
     def set_active(self, active):
@@ -98,11 +105,9 @@ class Workspace(ttk.Frame):
         self.active: str | None = None
         bar = ttk.Frame(self)
         bar.pack(fill="x")
-        self.menu_button = ttk.Menubutton(bar, text="☰", style="MainMenu.TMenubutton")
-        self.menu_button.pack(side="left", anchor="n")
-        self.menu = tk.Menu(self.menu_button, tearoff=False)
-        self.menu_button.configure(menu=self.menu)
-        self.tab_menu = tk.Menu(self.menu, tearoff=False)
+        self.home_tab = TabSurface(bar, "☰", self.show_home)
+        self.home_tab.pack(side="left", anchor="n", padx=(0, 4))
+        self.home_tab.set_active(True)
         strip = ttk.Frame(bar)
         strip.pack(side="left", fill="x", expand=True)
         self.canvas = tk.Canvas(strip, height=1, highlightthickness=0, borderwidth=0,
@@ -115,6 +120,7 @@ class Workspace(ttk.Frame):
         self.pages.pack(fill="both", expand=True)
         self.home = ttk.Frame(self.pages)
         self.home.pack(fill="both", expand=True)
+        self.tab_menu = tk.Menu(self.home, tearoff=False)
         self._layout_pending = None
 
     def add(self, key: str, label: str) -> ttk.Frame:
@@ -147,6 +153,7 @@ class Workspace(ttk.Frame):
             self.home.pack_forget()
 
     def update_styles(self):
+        self.home_tab.set_active(self.active is None)
         for key, tab in self.tabs.items():
             tab.container.set_active(key == self.active)
 

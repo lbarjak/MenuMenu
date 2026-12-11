@@ -73,38 +73,40 @@ class PanelWindow:
         self.workspace.show_home()
 
     def _menu(self):
-        menu = self.workspace.menu
-        menu.add_command(label="Home", command=self.workspace.show_home)
-        menu.add_separator()
-        file_menu = tk.Menu(menu, tearoff=False)
+        # The main tab owns a visible, conventional horizontal menu.
+        def add_menu(label, menu):
+            button = ttk.Menubutton(self.home_menu, text=label, menu=menu,
+                                    style="HomeMenu.TMenubutton")
+            button.pack(side="left")
+
+        file_menu = tk.Menu(self.home_menu, tearoff=False)
         file_menu.add_command(label="Open panel...", command=self.open_panel)
         file_menu.add_command(label="Save panel as...", command=self.save_as)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.root.destroy)
-        menu.add_cascade(label="File", menu=file_menu)
-        panel_menu = tk.Menu(menu, tearoff=False)
+        add_menu("File", file_menu)
+        panel_menu = tk.Menu(self.home_menu, tearoff=False)
         panel_menu.add_command(label="Edit layout...", command=self.edit)
-        menu.add_cascade(label="Panel", menu=panel_menu)
-        view_menu = tk.Menu(menu, tearoff=False)
+        add_menu("Panel", panel_menu)
+        view_menu = tk.Menu(self.home_menu, tearoff=False)
         view_menu.add_radiobutton(label="Wrap tabs into rows", variable=self.tab_mode, value="wrap",
                                   command=self.change_tab_mode)
         view_menu.add_radiobutton(label="Scroll tabs horizontally", variable=self.tab_mode, value="scroll",
                                   command=self.change_tab_mode)
-        menu.add_cascade(label="View", menu=view_menu)
-        sim_menu = tk.Menu(menu, tearoff=False)
+        add_menu("View", view_menu)
+        sim_menu = tk.Menu(self.home_menu, tearoff=False)
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
-        menu.add_cascade(label="Simulator", menu=sim_menu)
-        menu.add_cascade(label="Open tabs", menu=self.workspace.tab_menu)
+        add_menu("Simulator", sim_menu)
+        add_menu("Open tabs", self.workspace.tab_menu)
         self.workspace.update_menu()
 
     def _layout(self):
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
-        # The hamburger itself is the indicator; avoid the theme's extra arrow
-        # and default minimum text width.
-        style.configure("MainMenu.TMenubutton", width=0, padding=(2, 6))
-        style.layout("MainMenu.TMenubutton", [
+        # Compact text menus on the main page, without extra arrow icons.
+        style.configure("HomeMenu.TMenubutton", width=0, padding=(8, 4))
+        style.layout("HomeMenu.TMenubutton", [
             ("Menubutton.border", {"sticky": "nswe", "children": [
                 ("Menubutton.padding", {"sticky": "nswe", "children": [
                     ("Menubutton.label", {"sticky": "nswe"})
@@ -115,6 +117,10 @@ class PanelWindow:
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
         self.workspace.pack(fill="both", expand=True)
         home = self.workspace.home
+        self.home_menu = ttk.Frame(home)
+        self.home_menu.pack(fill="x")
+        self.exit_button = ttk.Button(home, text="Exit", command=self.root.destroy)
+        self.exit_button.pack(side="bottom", anchor="w", padx=12, pady=12)
         header = tk.Frame(home, background="#1c1c1c", padx=20, pady=14)
         header.pack(fill="x")
         brand = tk.Frame(header, background="#1c1c1c")
