@@ -4,6 +4,8 @@
 
 MenuMenu is an independent, user-configurable control panel for software applications. Its goal is to make complex software easier to discover, operate, and remember by giving users control over the location of their own controls.
 
+MenuMenu began as a project to make Visual Studio Code easier to navigate through a customizable, discoverable menu system. As the idea evolved, we realized that the same approach could be useful for many other applications as well. This led to the decision to build MenuMenu as an application-independent core, with VS Code as its first external integration.
+
 ## Design principles
 
 - The application defines what can be done. The user defines how.
