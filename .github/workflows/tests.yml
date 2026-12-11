@@ -1,0 +1,39 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate project documentation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for filename in ("README.md", "ACKNOWLEDGMENTS.md", "THIRD_PARTY_NOTICES.md", "LICENSE"):
+              text = Path(filename).read_text(encoding="utf-8")
+              assert text.strip(), f"{filename} is empty"
+              assert not any(line.startswith(("<<<<<<< ", ">>>>>>> ")) or line == "======="
+                             for line in text.splitlines()), f"{filename} contains unresolved merge conflicts"
+          readme = Path("README.md").read_text(encoding="utf-8")
+          assert readme.startswith("# MenuMenu\n"), "Missing project heading"
+          assert "VS Code" in readme[:800], "Missing VS Code project introduction"
+          PY
+      - name: Install system packages
+        if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
+        run: sudo apt-get update && sudo apt-get install -y python3 python3-tk xvfb xauth
+      - name: Check Node.js
+        if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
+        run: node --version
+      - name: Run simulator
+        if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
+        run: python3 -m menumenu --headless-demo
+      - name: Run tests with a virtual display
+        if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
+        run: MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 xvfb-run -a python3 -m unittest discover -s tests -v
