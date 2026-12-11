@@ -289,3 +289,14 @@ class UiTests(unittest.TestCase):
         self.assertIs(workspace.tabs["about"].page, page)
         workspace.close("about")
         self.assertNotIn("about", workspace.tabs)
+
+    def test_home_menu_is_visually_separated_from_content(self):
+        from tkinter import ttk
+        bar = self.window.home_menu
+        color = bar.cget("background")
+        body = ttk.Style(self.root).lookup("TFrame", "background")
+        self.assertNotEqual(self.root.winfo_rgb(color), self.root.winfo_rgb(body))
+        for button in bar.winfo_children():
+            self.assertEqual(button.cget("background"), color)
+        self.assertEqual(self.window.home_menu_separator.cget("height"), 1)
+        self.assertEqual(self.window.home_menu_separator.pack_info()["fill"], "x")

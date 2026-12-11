@@ -79,7 +79,7 @@ class PanelWindow:
         # Classic Tk menubuttons share the native menu grab and switch directly
         # between neighboring menus; independent ttk popup buttons do not.
         def add_menu(label):
-            background = ttk.Style(self.root).lookup("TFrame", "background")
+            background = self.home_menu.cget("background")
             button = tk.Menubutton(self.home_menu, text=label, indicatoron=False,
                                    relief="flat", borderwidth=1, highlightthickness=0,
                                    padx=8, pady=4, background=background,
@@ -108,7 +108,7 @@ class PanelWindow:
         self.about_button = tk.Button(self.home_menu, text="About", command=self.open_about,
                                       relief="flat", borderwidth=1, highlightthickness=0,
                                       padx=8, pady=4, font="TkDefaultFont",
-                                      background=ttk.Style(self.root).lookup("TFrame", "background"))
+                                      background=self.home_menu.cget("background"))
         self.about_button.pack(side="left")
         self.workspace.update_menu()
 
@@ -120,8 +120,10 @@ class PanelWindow:
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
         self.workspace.pack(fill="both", expand=True)
         home = self.workspace.home
-        self.home_menu = ttk.Frame(home)
+        self.home_menu = tk.Frame(home, background="#c6c8ca")
         self.home_menu.pack(fill="x")
+        self.home_menu_separator = tk.Frame(home, height=1, background="#929598")
+        self.home_menu_separator.pack(fill="x")
         self.exit_button = ttk.Button(home, text="Exit", command=self.root.destroy)
         self.exit_button.pack(side="bottom", anchor="w", padx=12, pady=12)
         ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
