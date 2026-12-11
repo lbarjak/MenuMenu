@@ -88,6 +88,10 @@ class VSCodeAdapter:
                         "ready": "Bridge ready — start required",
                         "reloading": "Reloading VS Code...",
                     }.get(bridge_state) if isinstance(bridge_state, str) else None
+                    if "bridge_state" not in response:
+                        # A version-1 legacy bridge can execute its original
+                        # commands but cannot reload or start itself remotely.
+                        label = "Connected — older bridge; reload the VS Code window manually"
                     available.append((endpoint, Snapshot(True, COMMAND_IDS.intersection(enabled), {}, label)))
             except (OSError, ValueError):
                 continue

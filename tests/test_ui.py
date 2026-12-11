@@ -386,7 +386,7 @@ class UiTests(unittest.TestCase):
         window.open_catalog("vscode")
         command_id = "workbench.action.terminal.toggleTerminal"
         expected = next(action.note for action in COMMANDS if action.id == command_id)
-        for node_id in ("group:Terminal", "action:" + command_id):
+        for node_id in ("group:Command%20Palette%20%28Ctrl%2BShift%2BP%29/Terminal", "action:" + command_id):
             window.open_catalog_node(node_id, "vscode")
             page = window.workspace.tabs[window.workspace.active].page
             notes = [child for child in page.winfo_children()
@@ -424,11 +424,19 @@ class UiTests(unittest.TestCase):
                              applications=(Application("Visual Studio Code", adapter),))
         window.open_catalog("vscode")
         reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
-        window.open_catalog_node("group:Bridge", "vscode")
+        palette = "group:Command%20Palette%20%28Ctrl%2BShift%2BP%29"
+        nodes = window.catalog_nodes["vscode"]
+        self.assertEqual([key for key in nodes if key.startswith("group:") and "/" not in key],
+                         [palette, "group:MenuMenu"])
+        self.assertNotIn(start_id, [c.binding for c in nodes[palette][1]])
+        window.open_catalog_node(palette + "/Developer", "vscode")
+        reload_panel, reload_widgets = window.catalog_views[window.workspace.active]
+        self.assertEqual([c.binding for c in reload_panel.groups[0].controls], [reload_id])
+        window.open_catalog_node("group:MenuMenu", "vscode")
         key = window.workspace.active
         panel, widgets = window.catalog_views[key]
-        self.assertEqual([c.binding for c in panel.groups[0].controls], [reload_id, start_id])
-        reload, start = widgets[f"action:{reload_id}"], widgets[f"action:{start_id}"]
+        self.assertEqual([c.binding for c in panel.groups[0].controls], [start_id])
+        reload, start = reload_widgets[f"action:{reload_id}"], widgets[f"action:{start_id}"]
         ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
         active = Snapshot(True, frozenset({reload_id}), {})
         with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \

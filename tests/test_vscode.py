@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from menumenu.adapter import Action
 from menumenu_vscode.adapter import VSCodeAdapter, COMMANDS
@@ -55,11 +56,32 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Start Bridge", notes[RELOAD_WINDOW])
 
     def test_terminal_toggle_has_panel_toggle_as_related_action(self):
-        terminal, panel = [a for a in COMMANDS if a.category == ("Terminal",)]
+        terminal, panel = [a for a in COMMANDS if a.category == ("Command Palette (Ctrl+Shift+P)", "Terminal")]
         self.assertEqual(terminal.id, "workbench.action.terminal.toggleTerminal")
         self.assertEqual(panel.id, TOGGLE_PANEL)
         self.assertEqual(terminal.related_actions, (panel.id,))
         self.assertEqual(panel.label, "Toggle Panel (Ctrl+J)")
+
+    def test_native_commands_are_separate_from_menumenu_commands(self):
+        for action in COMMANDS:
+            root = action.category[0]
+            self.assertEqual(root, "MenuMenu" if action.id.startswith("menumenu.")
+                             else "Command Palette (Ctrl+Shift+P)")
+        reload = next(action for action in COMMANDS if action.id == RELOAD_WINDOW)
+        self.assertEqual(reload.category, ("Command Palette (Ctrl+Shift+P)", "Developer"))
+        self.assertEqual(reload.related_actions, (START_BRIDGE,))
+
+    def test_legacy_bridge_reports_manual_reload(self):
+        adapter = VSCodeAdapter()
+        with patch.object(adapter, "_endpoints", return_value=[Path("/old/bridge.sock")]), \
+             patch.object(adapter, "_request", return_value={
+                 "version": 1, "ok": True, "enabled": [EXPLORER]
+             }):
+            snapshot = adapter.snapshot()
+            self.assertTrue(snapshot.connected)
+            self.assertEqual(snapshot.enabled, frozenset({EXPLORER}))
+            self.assertEqual(snapshot.connection_label,
+                             "Connected — older bridge; reload the VS Code window manually")
 
     def test_untrusted_socket_directory_is_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
