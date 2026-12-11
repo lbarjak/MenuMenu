@@ -1,2 +1,61 @@
 # MenuMenu
-Your applications. Your interface. A customizable control panel for software applications.
+
+**Your applications. Your interface.**
+
+MenuMenu is an independent, user-configurable control panel for software applications. Its goal is to make complex software easier to discover, operate, and remember by giving users control over the location of their own controls.
+
+## Design principles
+
+- The application defines what can be done. The user defines how.
+- A control stays in the same place until the user deliberately changes its layout.
+- Unavailable actions remain visible but disabled.
+- The panel, visual designer, and application adapters are separate concerns.
+- Linux first; no application-specific behavior in the core.
+- No mandatory hand editing of configuration files.
+- All project text, UI labels, documentation, and source comments are in English.
+
+## First milestone: independent desktop prototype
+
+Version 0.1.0 is a **proof of concept**, not a production release. The native window can be moved to a second monitor. It includes a demonstration adapter that exposes three harmless actions and two live status fields. The layout editor can create, rename, delete, reorder, and move groups and controls, change the panel title and column count, and save and reopen declarative panel files.
+
+No VS Code integration is needed to run it. The simulator is deliberately isolated from any real application or shell command.
+
+The initial UI uses the Python standard-library Tk interface. This is a pragmatic, low-dependency experiment; the core is independent of the toolkit, so a future Qt/QML frontend remains possible.
+
+### Try it on Linux
+
+Python 3.10+ and Tk are required for the GUI. On Ubuntu:
+
+```bash
+sudo apt install python3 python3-tk
+git clone https://github.com/lbarjak/MenuMenu.git
+cd MenuMenu
+python3 -m menumenu
+```
+
+Use **Panel → Edit layout** to customize the panel. Use **Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
+
+Layouts are stored at `$XDG_CONFIG_HOME/menumenu/panel.json` (or `~/.config/menumenu/panel.json` when the environment variable is unset). The File menu can open and save alternative layouts.
+
+### Test without a display
+
+```bash
+python3 -m menumenu --headless-demo
+python3 -m unittest discover -s tests -v
+```
+
+Graphical smoke tests skip when no display is available. To run them in a headless Linux environment with Xvfb:
+
+```bash
+sudo apt install xvfb xauth
+xvfb-run -a python3 -m unittest discover -s tests -v
+```
+
+## Next steps
+
+1. Validate usability on a real Linux desktop and second monitor.
+2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
+3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
+4. Implement the VS Code adapter as the first external reference integration, using the same API as any third-party adapter.
+
+See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).

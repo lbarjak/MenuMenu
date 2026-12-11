@@ -1,0 +1,397 @@
+"""Small native Linux proof of concept. The runtime has no UI dependency."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from menumenu.adapter import Catalog
+from menumenu.model import Control, DocumentError, Panel
+from menumenu.runtime import Runtime
+from menumenu.simulator import Simulator, demo_panel
+from menumenu.storage import default_path, load_panel, save_panel
+
+
+class PanelWindow:
+    def __init__(self, root: tk.Tk, panel_path: Path):
+        self.root = root
+        self.path = panel_path
+        self.adapter = Simulator()
+        self.runtime = Runtime(self.adapter)
+        self.panel = demo_panel()
+        self.widgets: dict[str, ttk.Widget] = {}
+        self.root.title("MenuMenu")
+        self.root.geometry("790x540")
+        self.root.minsize(360, 260)
+        self.status = tk.StringVar(value="Ready")
+        self._menu()
+        self._layout()
+        if self.path.exists():
+            try:
+                self.panel = load_panel(self.path)
+            except (OSError, DocumentError) as exc:
+                messagebox.showerror("Panel could not be opened", f"{exc}\n\nThe sample panel will be shown. Your file has not been changed.", parent=root)
+                self.path = default_path().with_name("recovered-panel.json")
+        self.render()
+
+    def _menu(self):
+        menu = tk.Menu(self.root)
+        file_menu = tk.Menu(menu, tearoff=False)
+        file_menu.add_command(label="Open panel...", command=self.open_panel)
+        file_menu.add_command(label="Save panel as...", command=self.save_as)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self.root.destroy)
+        menu.add_cascade(label="File", menu=file_menu)
+        panel_menu = tk.Menu(menu, tearoff=False)
+        panel_menu.add_command(label="Edit layout...", command=self.edit)
+        menu.add_cascade(label="Panel", menu=panel_menu)
+        sim_menu = tk.Menu(menu, tearoff=False)
+        sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
+        menu.add_cascade(label="Simulator", menu=sim_menu)
+        self.root.config(menu=menu)
+
+    def _layout(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure("TButton", padding=(12, 12))
+        style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
+        header = tk.Frame(self.root, background="#1c1c1c", padx=20, pady=14)
+        header.pack(fill="x")
+        brand = tk.Frame(header, background="#1c1c1c")
+        brand.pack(anchor="w")
+        tk.Label(brand, text="Menu", fg="#3989ce", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
+        tk.Label(brand, text="Menu", fg="#ffffff", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
+        tk.Label(header, text="Your applications. Your interface.", fg="#b7b7b7", bg="#1c1c1c",
+                 font=("TkDefaultFont", 11)).pack(anchor="w")
+        toolbar = ttk.Frame(self.root, padding=(12, 8))
+        toolbar.pack(fill="x")
+        self.title = ttk.Label(toolbar, font=("TkDefaultFont", 13, "bold"))
+        self.title.pack(side="left")
+        ttk.Button(toolbar, text="Edit layout", command=self.edit).pack(side="right")
+        self.connection = ttk.Button(toolbar, text="Disconnect", command=self.toggle_connection)
+        self.connection.pack(side="right", padx=(0, 6))
+        body = ttk.Frame(self.root)
+        body.pack(fill="both", expand=True, padx=8)
+        self.canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background="#f0f0f0")
+        vs = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
+        hs = ttk.Scrollbar(body, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        vs.grid(row=0, column=1, sticky="ns")
+        hs.grid(row=1, column=0, sticky="ew")
+        self.grid = ttk.Frame(self.canvas, padding=8)
+        self.grid_window = self.canvas.create_window((0, 0), window=self.grid, anchor="nw")
+        self.grid.bind("<Configure>", self._resize_canvas)
+        self.canvas.bind("<Configure>", self._resize_canvas)
+        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+
+    def _resize_canvas(self, _event=None):
+        width = max(self.canvas.winfo_width(), self.grid.winfo_reqwidth())
+        self.canvas.itemconfigure(self.grid_window, width=width)
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def render(self):
+        """Rebuild only when the user explicitly edits or opens a panel."""
+        self.title.configure(text=self.panel.title)
+        for widget in self.grid.winfo_children():
+            widget.destroy()
+        self.widgets.clear()
+        for col in range(self.panel.columns):
+            self.grid.columnconfigure(col, weight=1, uniform="panel")
+        for col in range(self.panel.columns, 8):
+            self.grid.columnconfigure(col, weight=0, uniform="")
+        for index, group in enumerate(self.panel.groups):
+            frame = ttk.LabelFrame(self.grid, text=group.label, padding=10, style="Section.TLabelframe")
+            frame.grid(row=index // self.panel.columns, column=index % self.panel.columns,
+                       padx=5, pady=5, sticky="nsew")
+            frame.columnconfigure(0, weight=1)
+            for row, control in enumerate(group.controls):
+                if control.kind == "action":
+                    widget = ttk.Button(frame, text=control.label,
+                                        command=lambda cid=control.id: self.invoke(cid))
+                    widget.grid(row=row, column=0, sticky="ew", pady=4)
+                else:
+                    holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
+                    holder.pack_propagate(False)
+                    holder.grid(row=row, column=0, sticky="ew", pady=4)
+                    ttk.Label(holder, text=control.label).pack(anchor="w")
+                    widget = ttk.Label(holder, text="Unavailable", font=("TkDefaultFont", 14, "bold"),
+                                       width=20)
+                    widget.pack(anchor="w")
+                self.widgets[control.id] = widget
+        self.refresh()
+        self._resize_canvas()
+
+    def refresh(self):
+        """Change properties of existing widgets, never their position or identity."""
+        states = self.runtime.display(self.panel)
+        for group in self.panel.groups:
+            for control in group.controls:
+                widget = self.widgets[control.id]
+                state = states[control.id]
+                if control.kind == "action":
+                    widget.state(["!disabled"] if state.enabled else ["disabled"])
+                else:
+                    widget.configure(text=state.value)
+        self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
+
+    def invoke(self, control_id: str):
+        result = self.runtime.invoke(self.panel, control_id)
+        self.status.set(result.message)
+        self.refresh()
+
+    def toggle_connection(self):
+        self.adapter.connected = not self.adapter.connected
+        self.status.set("Simulator connected" if self.adapter.connected else "Simulator disconnected")
+        self.refresh()
+
+    def open_panel(self):
+        path = filedialog.askopenfilename(parent=self.root, title="Open panel", filetypes=[("Panel JSON", "*.json")])
+        if not path:
+            return
+        try:
+            panel = load_panel(Path(path))
+        except (OSError, DocumentError) as exc:
+            messagebox.showerror("Open failed", str(exc), parent=self.root)
+            return
+        self.panel, self.path = panel, Path(path)
+        self.render()
+        self.status.set(f"Opened {self.path.name}")
+
+    def save_as(self):
+        path = filedialog.asksaveasfilename(parent=self.root, title="Save panel as", defaultextension=".json",
+                                          filetypes=[("Panel JSON", "*.json")])
+        if path:
+            try:
+                save_panel(Path(path), self.panel)
+            except (OSError, DocumentError) as exc:
+                messagebox.showerror("Save failed", str(exc), parent=self.root)
+            else:
+                self.path = Path(path)
+                self.status.set(f"Saved {self.path.name}")
+
+    def edit(self):
+        # The designer edits an immutable draft. Cancel leaves the runtime intact.
+        def apply(draft: Panel):
+            try:
+                save_panel(self.path, draft)
+            except (OSError, DocumentError) as exc:
+                messagebox.showerror("Save failed", str(exc), parent=self.root)
+                return False
+            self.panel = draft
+            self.render()
+            self.status.set(f"Layout saved to {self.path.name}")
+            return True
+
+        catalog = self.adapter.catalog()
+        if catalog.adapter_id != self.panel.adapter_id:
+            catalog = Catalog(self.panel.adapter_id, (), ())
+        Designer(self.root, self.panel, catalog, apply)
+
+
+class Designer(tk.Toplevel):
+    """A keyboard-accessible tree editor for groups and controls."""
+
+    def __init__(self, root, panel: Panel, catalog: Catalog, apply):
+        super().__init__(root)
+        self.title("MenuMenu — Edit layout")
+        self.geometry("760x510")
+        self.transient(root)
+        self.grab_set()
+        self.panel, self.catalog, self.apply = panel, catalog, apply
+        top = ttk.Frame(self, padding=10)
+        top.pack(fill="x")
+        ttk.Label(top, text="Panel title").pack(side="left")
+        self.panel_title = tk.StringVar(value=panel.title)
+        ttk.Entry(top, textvariable=self.panel_title).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Label(top, text="Columns").pack(side="left")
+        self.columns = tk.StringVar(value=str(panel.columns))
+        ttk.Spinbox(top, from_=1, to=8, textvariable=self.columns, width=4).pack(side="left")
+        body = ttk.Frame(self, padding=(10, 0, 10, 10))
+        body.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(body, columns=("kind", "binding"), selectmode="browse")
+        self.tree.heading("#0", text="Group / control")
+        self.tree.heading("kind", text="Type")
+        self.tree.heading("binding", text="Binding")
+        self.tree.column("#0", width=205)
+        self.tree.column("kind", width=80, stretch=False)
+        self.tree.column("binding", width=125)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        scroll.pack(side="left", fill="y")
+        self.tree.configure(yscrollcommand=scroll.set)
+        commands = ttk.Frame(body, padding=(8, 0))
+        commands.pack(side="right", fill="y")
+        for text, fn in [
+            ("Add group", self.add_group), ("Add control", self.add_control), ("Edit selected", self.edit_item),
+            ("Move up", lambda: self.move(-1)), ("Move down", lambda: self.move(1)),
+            ("Move to group", self.transfer), ("Remove selected", self.remove),
+        ]:
+            ttk.Button(commands, text=text, command=lambda f=fn: self.guard(f)).pack(fill="x", pady=3)
+        footer = ttk.Frame(self, padding=10)
+        footer.pack(fill="x")
+        ttk.Label(footer, text="Changes are applied only when saved.").pack(side="left")
+        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Save layout", command=lambda: self.guard(self.save)).pack(side="right")
+        self.tree.bind("<Double-1>", lambda _: self.guard(self.edit_item))
+        self.rebuild()
+
+    def guard(self, callback):
+        try:
+            callback()
+        except (DocumentError, ValueError) as exc:
+            messagebox.showerror("Invalid change", str(exc), parent=self)
+        finally:
+            if self.winfo_exists():
+                self.grab_set()
+
+    def rebuild(self, selection=None):
+        current = self.tree.selection()
+        selected = selection or (current[0] if current else None)
+        children = self.tree.get_children()
+        if children:
+            self.tree.delete(*children)
+        for group in self.panel.groups:
+            self.tree.insert("", "end", iid=group.id, text=group.label, values=("Group", ""), open=True)
+            for control in group.controls:
+                self.tree.insert(group.id, "end", iid=control.id, text=control.label,
+                                 values=(control.kind.title(), control.binding))
+        if selected and self.tree.exists(selected):
+            self.tree.selection_set(selected)
+            self.tree.see(selected)
+
+    def selected(self):
+        items = self.tree.selection()
+        if not items:
+            raise DocumentError("Select a group or control first.")
+        item = items[0]
+        parent = self.tree.parent(item)
+        return (parent or item), (item if parent else None)
+
+    def add_group(self):
+        label = simpledialog.askstring("Add group", "Group name:", parent=self)
+        if label is not None:
+            self.panel = self.panel.add_group(label)
+            self.rebuild(self.panel.groups[-1].id)
+
+    def add_control(self):
+        group_id, _ = self.selected()
+        dialog = ControlDialog(self, self.catalog)
+        if dialog.result:
+            label, kind, binding = dialog.result
+            self.panel = self.panel.add_control(group_id, label, kind, binding)
+            self.rebuild(self.panel.group(group_id).controls[-1].id)
+
+    def edit_item(self):
+        group_id, control_id = self.selected()
+        group = self.panel.group(group_id)
+        if control_id is None:
+            label = simpledialog.askstring("Edit group", "Group name:", initialvalue=group.label, parent=self)
+            if label is not None:
+                self.panel = self.panel.replace_group(replace(group, label=label))
+        else:
+            control = next(c for c in group.controls if c.id == control_id)
+            dialog = ControlDialog(self, self.catalog, control)
+            if dialog.result:
+                label, kind, binding = dialog.result
+                self.panel = self.panel.edit_control(group_id, replace(control, label=label, kind=kind, binding=binding))
+        self.rebuild()
+
+    def move(self, offset):
+        group_id, control_id = self.selected()
+        self.panel = (self.panel.move_control(group_id, control_id, offset) if control_id else
+                      self.panel.move_group(group_id, offset))
+        self.rebuild()
+
+    def transfer(self):
+        group_id, control_id = self.selected()
+        if not control_id:
+            raise DocumentError("Select a control to move.")
+        choices = [g for g in self.panel.groups if g.id != group_id]
+        if not choices:
+            raise DocumentError("Create another group first.")
+        dialog = ChoiceDialog(self, [(g.id, g.label) for g in choices])
+        if dialog.result:
+            self.panel = self.panel.transfer_control(group_id, control_id, dialog.result)
+            self.rebuild(control_id)
+
+    def remove(self):
+        group_id, control_id = self.selected()
+        if not messagebox.askyesno("Remove selected", "Remove this item and any controls inside it?", parent=self):
+            return
+        self.panel = (self.panel.remove_control(group_id, control_id) if control_id else self.panel.remove_group(group_id))
+        self.rebuild()
+
+    def save(self):
+        draft = replace(self.panel, title=self.panel_title.get(), columns=int(self.columns.get())).validated()
+        if self.apply(draft):
+            self.destroy()
+
+
+class ChoiceDialog(simpledialog.Dialog):
+    def __init__(self, parent, options):
+        self.options = options
+        super().__init__(parent, "Move to group")
+
+    def body(self, master):
+        self.choices = ttk.Combobox(master, state="readonly",
+                                    values=[f"{label} ({key[:8]})" for key, label in self.options], width=34)
+        self.choices.pack(padx=10, pady=10)
+        self.choices.current(0)
+        return self.choices
+
+    def apply(self):
+        self.result = self.options[self.choices.current()][0]
+
+
+class ControlDialog(simpledialog.Dialog):
+    def __init__(self, parent, catalog: Catalog, control: Control | None = None):
+        self.catalog, self.control = catalog, control
+        super().__init__(parent, "Configure control")
+
+    def body(self, master):
+        self.label = tk.StringVar(value=self.control.label if self.control else "")
+        self.kind = tk.StringVar(value=self.control.kind if self.control else "action")
+        ttk.Label(master, text="Display label").grid(row=0, column=0, sticky="w", pady=4)
+        entry = ttk.Entry(master, textvariable=self.label, width=37)
+        entry.grid(row=0, column=1, pady=4)
+        ttk.Label(master, text="Type").grid(row=1, column=0, sticky="w")
+        kind = ttk.Combobox(master, textvariable=self.kind, state="readonly", values=("action", "indicator"))
+        kind.grid(row=1, column=1, sticky="ew", pady=4)
+        kind.bind("<<ComboboxSelected>>", self.update_bindings)
+        ttk.Label(master, text="Application binding").grid(row=2, column=0, sticky="w")
+        self.binding_choice = ttk.Combobox(master, state="readonly", width=37)
+        self.binding_choice.grid(row=2, column=1, pady=4)
+        self.update_bindings(initial=True)
+        return entry
+
+    def update_bindings(self, _event=None, initial=False):
+        items = self.catalog.actions if self.kind.get() == "action" else self.catalog.state_fields
+        self.bindings = [(a.id, a.label) for a in items]
+        if initial and self.control and self.control.binding not in {i[0] for i in self.bindings}:
+            self.bindings.append((self.control.binding, "Unavailable binding"))
+        self.binding_choice.configure(values=[f"{label} ({key})" for key, label in self.bindings])
+        if self.bindings:
+            index = next((i for i, item in enumerate(self.bindings) if initial and self.control and item[0] == self.control.binding), 0)
+            self.binding_choice.current(index)
+        else:
+            self.binding_choice.set("")
+
+    def validate(self):
+        if not self.label.get().strip() or self.binding_choice.current() < 0:
+            messagebox.showwarning("Incomplete control", "Enter a label and select a binding.", parent=self)
+            return False
+        return True
+
+    def apply(self):
+        self.result = (self.label.get(), self.kind.get(), self.bindings[self.binding_choice.current()][0])
+
+
+def launch(panel_path: Path | None = None):
+    root = tk.Tk()
+    PanelWindow(root, panel_path or default_path())
+    root.mainloop()
