@@ -102,7 +102,16 @@ class PanelWindow:
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
         style.configure("Tab.TButton", padding=(8, 6))
-        style.configure("MainMenu.TMenubutton", padding=(8, 6))
+        # The hamburger itself is the indicator; avoid the theme's extra arrow
+        # and default minimum text width.
+        style.configure("MainMenu.TMenubutton", width=0, padding=(2, 6))
+        style.layout("MainMenu.TMenubutton", [
+            ("Menubutton.border", {"sticky": "nswe", "children": [
+                ("Menubutton.padding", {"sticky": "nswe", "children": [
+                    ("Menubutton.label", {"sticky": "nswe"})
+                ]})
+            ]})
+        ])
         style.configure("ActiveTab.TButton", padding=(8, 6), background="#b7d8f3")
         style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)

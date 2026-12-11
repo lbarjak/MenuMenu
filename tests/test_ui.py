@@ -174,3 +174,14 @@ class UiTests(unittest.TestCase):
         self.window.toggle_connection()
         self.window.open_personal_panel()
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
+
+
+    def test_hamburger_uses_only_icon_width(self):
+        from tkinter import font, ttk
+        button = self.window.workspace.menu_button
+        style = ttk.Style(self.root)
+        glyph_font = font.Font(root=self.root, font=style.lookup("MainMenu.TMenubutton", "font") or "TkDefaultFont")
+        glyph_width = glyph_font.measure(button.cget("text"))
+        self.assertGreaterEqual(button.winfo_reqwidth(), glyph_width)
+        self.assertLessEqual(button.winfo_reqwidth(), glyph_width + 12)
+        self.assertTrue(button.cget("menu"))
