@@ -120,7 +120,7 @@ class Workspace(ttk.Frame):
         self.pages.pack(fill="both", expand=True)
         self.home = ttk.Frame(self.pages)
         self.home.pack(fill="both", expand=True)
-        self.tab_menu = tk.Menu(self.home, tearoff=False)
+        self.tab_menu: tk.Menu | None = None
         self._layout_pending = None
 
     def add(self, key: str, label: str) -> ttk.Frame:
@@ -187,6 +187,8 @@ class Workspace(ttk.Frame):
         self.schedule_reflow()
 
     def update_menu(self):
+        if self.tab_menu is None:
+            return
         self.tab_menu.delete(0, "end")
         if not self.tabs:
             self.tab_menu.add_command(label="No open tabs", state="disabled")

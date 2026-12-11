@@ -155,7 +155,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("catalog:simulator", workspace.tabs)
         from tkinter import ttk
         self.assertEqual([w.cget("text") for w in self.window.home_menu.winfo_children()
-                          if isinstance(w, ttk.Menubutton)],
+                          if isinstance(w, tk.Menubutton)],
                          ["File", "Panel", "View", "Simulator", "Open tabs"])
         self.assertEqual(self.window.exit_button.cget("text"), "Exit")
         self.assertEqual(self.window.exit_button.pack_info()["side"], "bottom")
@@ -224,3 +224,43 @@ class UiTests(unittest.TestCase):
         self.click_tab(tab, "close")
         self.assertNotIn("panel", workspace.tabs)
         self.assertEqual(workspace.active, "catalog:simulator")
+
+    def test_main_menu_switches_in_one_click(self):
+        self.root.update()
+        file_button, panel_button, view_button, *_ = self.window.home_menu.winfo_children()
+        file_menu = file_button.nametowidget(file_button.cget("menu"))
+        panel_menu = panel_button.nametowidget(panel_button.cget("menu"))
+        view_menu = view_button.nametowidget(view_button.cget("menu"))
+
+        def point(button):
+            return (button.winfo_rootx() + button.winfo_width() // 2,
+                    button.winfo_rooty() + button.winfo_height() // 2)
+
+        def event(widget, sequence, where):
+            x, y = point(where)
+            widget.event_generate(sequence, x=x-widget.winfo_rootx(), y=y-widget.winfo_rooty(),
+                                  rootx=x, rooty=y)
+
+        event(file_button, "<Enter>", file_button)
+        event(file_button, "<ButtonPress-1>", file_button)
+        event(file_button, "<ButtonRelease-1>", file_button)
+        self.root.update()
+        try:
+            self.assertTrue(file_menu.winfo_ismapped())
+            current = file_button
+            for target, old_menu, new_menu in (
+                (panel_button, file_menu, panel_menu),
+                (view_button, panel_menu, view_menu),
+            ):
+                # While the old menubutton holds the menu grab, pointer events
+                # arrive there even when the pointer is over the next button.
+                event(current, "<Leave>", target)
+                event(current, "<Motion>", target)
+                event(current, "<ButtonPress-1>", target)
+                event(target, "<ButtonRelease-1>", target)
+                self.root.update()
+                self.assertFalse(old_menu.winfo_ismapped())
+                self.assertTrue(new_menu.winfo_ismapped())
+                current = target
+        finally:
+            self.root.tk.call("tk::MenuUnpost", "")

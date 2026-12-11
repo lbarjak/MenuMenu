@@ -6,7 +6,7 @@
 - **Wrap into rows** is the default overflow behavior. **Scroll horizontally** is an explicit user preference, stored separately from panel documents.
 - Rows retain source order; selecting a tab does not rotate rows.
 - A permanent square hamburger tab anchors the left side of the tab strip and selects Home directly. It has no close glyph.
-- Home contains a horizontal File, Panel, View, Simulator and Open tabs menu, application and panel launchers, and an Exit button at the bottom. Other tabs replace Home completely but clicking the hamburger tab always returns to it without closing them.
+- Home contains a horizontal File, Panel, View, Simulator and Open tabs menu, application and panel launchers, and an Exit button at the bottom. Other tabs replace Home completely but clicking the hamburger tab always returns to it without closing them. The horizontal menu switches directly between adjacent menus on a single click.
 - Every application and panel tab has an adjacent close region (×), drawn on the same surface as the label. Closing is immediate, without confirmation, and does not delete saved layouts or execute actions. Closing the active tab selects its neighbor, or shows Home when no tabs remain.
 - Applications, their extensions, and catalog items have stable, namespaced identities.
 - A tree's disclosure arrow expands or collapses a branch. Selecting its text opens the corresponding view in a tab; it does not execute an action. Opening an already-open item selects the original tab.

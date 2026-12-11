@@ -73,46 +73,40 @@ class PanelWindow:
         self.workspace.show_home()
 
     def _menu(self):
-        # The main tab owns a visible, conventional horizontal menu.
-        def add_menu(label, menu):
-            button = ttk.Menubutton(self.home_menu, text=label, menu=menu,
-                                    style="HomeMenu.TMenubutton")
+        # Classic Tk menubuttons share the native menu grab and switch directly
+        # between neighboring menus; independent ttk popup buttons do not.
+        def add_menu(label):
+            background = ttk.Style(self.root).lookup("TFrame", "background")
+            button = tk.Menubutton(self.home_menu, text=label, indicatoron=False,
+                                   relief="flat", borderwidth=1, highlightthickness=0,
+                                   padx=8, pady=4, background=background,
+                                   font="TkDefaultFont", takefocus=True)
+            menu = tk.Menu(button, tearoff=False)
+            button.configure(menu=menu)
             button.pack(side="left")
+            return menu
 
-        file_menu = tk.Menu(self.home_menu, tearoff=False)
+        file_menu = add_menu("File")
         file_menu.add_command(label="Open panel...", command=self.open_panel)
         file_menu.add_command(label="Save panel as...", command=self.save_as)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.root.destroy)
-        add_menu("File", file_menu)
-        panel_menu = tk.Menu(self.home_menu, tearoff=False)
+        panel_menu = add_menu("Panel")
         panel_menu.add_command(label="Edit layout...", command=self.edit)
-        add_menu("Panel", panel_menu)
-        view_menu = tk.Menu(self.home_menu, tearoff=False)
+        view_menu = add_menu("View")
         view_menu.add_radiobutton(label="Wrap tabs into rows", variable=self.tab_mode, value="wrap",
                                   command=self.change_tab_mode)
         view_menu.add_radiobutton(label="Scroll tabs horizontally", variable=self.tab_mode, value="scroll",
                                   command=self.change_tab_mode)
-        add_menu("View", view_menu)
-        sim_menu = tk.Menu(self.home_menu, tearoff=False)
+        sim_menu = add_menu("Simulator")
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
-        add_menu("Simulator", sim_menu)
-        add_menu("Open tabs", self.workspace.tab_menu)
+        self.workspace.tab_menu = add_menu("Open tabs")
         self.workspace.update_menu()
 
     def _layout(self):
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TButton", padding=(12, 12))
-        # Compact text menus on the main page, without extra arrow icons.
-        style.configure("HomeMenu.TMenubutton", width=0, padding=(8, 4))
-        style.layout("HomeMenu.TMenubutton", [
-            ("Menubutton.border", {"sticky": "nswe", "children": [
-                ("Menubutton.padding", {"sticky": "nswe", "children": [
-                    ("Menubutton.label", {"sticky": "nswe"})
-                ]})
-            ]})
-        ])
         style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
         self.workspace.pack(fill="both", expand=True)
