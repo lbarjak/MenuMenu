@@ -11,6 +11,7 @@ class Action:
     id: str
     label: str
     description: str = ""
+    category: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,3 +44,12 @@ class Adapter(Protocol):
     def catalog(self) -> Catalog: ...
     def snapshot(self) -> Snapshot: ...
     def invoke(self, action_id: str) -> Result: ...
+
+
+@dataclass(frozen=True)
+class Application:
+    """An explicitly registered adapter and its presentation metadata."""
+
+    name: str
+    adapter: Adapter
+    help_text: str = ""

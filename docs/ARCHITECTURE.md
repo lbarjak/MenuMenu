@@ -7,13 +7,14 @@ MenuMenu is a software HMI: the controlled application owns capabilities and sta
 | Component | Responsibility |
 | --- | --- |
 | `menumenu.model` | Immutable, versioned panel document and layout editing |
-| `menumenu.adapter` | Application-neutral catalog, status snapshot, action invocation contract |
+| `menumenu.adapter` | Application-neutral catalog, status snapshot, action invocation and application registration |
+| `menumenu_vscode` | Optional sibling package with an external VS Code reference adapter and extension |
 | `menumenu.runtime` | Bind controls to the adapter; determine availability and display values |
 | `menumenu.storage` | Validate and atomically save declarative JSON |
 | `menumenu.ui` | Native desktop panel and visual tree editor |
 | `menumenu.simulator` | Reference fake application, not a special case in the model or runtime |
 
-The simulator is currently in-process. The GUI composition root instantiates it; the data model and runtime do not import it. The external adapter transport and plugin discovery have not yet been implemented. No network listeners, shell command execution, or global input emulation are included.
+The simulator is currently in-process. The GUI composition root instantiates it; the data model and runtime do not import it. The first external integration is registered in the entry point via the application-neutral adapter contract. Its experimental Unix-socket transport is confined to the sibling package; production adapter transport and plugin discovery remain deferred. No network listeners, arbitrary shell commands, or global input emulation are included.
 
 ## Panel document
 
@@ -27,7 +28,7 @@ An unavailable, disconnected, or unknown adapter binding remains in the document
 
 An adapter supplies:
 
-- A catalog containing stable action IDs with human-readable labels and descriptions, and stable state-field IDs.
+- A catalog containing stable action IDs with human-readable labels, descriptions, and optional hierarchical categories, and stable state-field IDs.
 - A snapshot containing a connection flag, currently enabled action IDs, and field values.
 - An invocation result indicating success/failure and a human-readable message.
 

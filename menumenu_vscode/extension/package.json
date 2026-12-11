@@ -1,0 +1,18 @@
+{
+  "name": "menumenu-bridge",
+  "displayName": "MenuMenu Bridge",
+  "publisher": "menumenu",
+  "version": "0.1.0",
+  "description": "Local proof-of-concept bridge for MenuMenu on Linux.",
+  "license": "MIT",
+  "engines": {"vscode": "^1.74.0"},
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {"command": "menumenu.startBridge", "title": "MenuMenu: Start Bridge"},
+      {"command": "menumenu.stopBridge", "title": "MenuMenu: Stop Bridge"}
+    ]
+  }
+}

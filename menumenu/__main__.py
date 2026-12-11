@@ -24,7 +24,11 @@ def main():
                 return 1
         return 0
     from menumenu.ui import launch
-    launch(args.panel)
+    from menumenu.adapter import Application
+    from menumenu_vscode.adapter import VSCodeAdapter
+    applications = (Application("Visual Studio Code", VSCodeAdapter(),
+                                "Start MenuMenu: Start Bridge in the VS Code window. See the integration README."),)
+    launch(args.panel, applications)
     return 0
 
 

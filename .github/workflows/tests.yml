@@ -14,7 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y python3 python3-tk xvfb xauth
+      - name: Check Node.js
+        run: node --version
       - name: Run simulator
         run: python3 -m menumenu --headless-demo
       - name: Run tests with a virtual display
-        run: MENUMENU_REQUIRE_DISPLAY=1 xvfb-run -a python3 -m unittest discover -s tests -v
+        run: MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 xvfb-run -a python3 -m unittest discover -s tests -v

@@ -1,0 +1,17 @@
+[
+  {"id":"workbench.action.files.newUntitledFile","label":"New Untitled File","category":["File"]},
+  {"id":"workbench.view.explorer","label":"Explorer","category":["View","Sidebar"]},
+  {"id":"workbench.view.search","label":"Search","category":["View","Sidebar"]},
+  {"id":"workbench.view.scm","label":"Source Control","category":["View","Sidebar"]},
+  {"id":"workbench.view.debug","label":"Run and Debug","category":["View","Sidebar"]},
+  {"id":"workbench.view.extensions","label":"Extensions","category":["View","Sidebar"]},
+  {"id":"workbench.action.toggleSidebarVisibility","label":"Toggle Sidebar","category":["View","Appearance"]},
+  {"id":"workbench.action.toggleZenMode","label":"Toggle Zen Mode","category":["View","Appearance"]},
+  {"id":"workbench.action.zoomIn","label":"Zoom In","category":["View","Appearance"]},
+  {"id":"workbench.action.zoomOut","label":"Zoom Out","category":["View","Appearance"]},
+  {"id":"workbench.action.zoomReset","label":"Reset Zoom","category":["View","Appearance"]},
+  {"id":"workbench.action.terminal.toggleTerminal","label":"Toggle Integrated Terminal","category":["Terminal"]},
+  {"id":"workbench.action.openSettings","label":"Settings","category":["Preferences"]},
+  {"id":"workbench.action.openGlobalKeybindings","label":"Keyboard Shortcuts","category":["Preferences"]},
+  {"id":"workbench.action.selectTheme","label":"Color Theme","category":["Preferences"]}
+]

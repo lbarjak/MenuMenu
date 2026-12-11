@@ -300,3 +300,50 @@ class UiTests(unittest.TestCase):
             self.assertEqual(button.cget("background"), color)
         self.assertEqual(self.window.home_menu_separator.cget("height"), 1)
         self.assertEqual(self.window.home_menu_separator.pack_info()["fill"], "x")
+
+    def test_external_application_uses_namespaced_catalog_and_runtime(self):
+        from menumenu.adapter import Application, Action, Catalog, Snapshot, Result
+        from tkinter import ttk
+
+        class External:
+            connected = False
+            invoked = []
+
+            def catalog(self):
+                return Catalog("external", (Action("start", "Start", category=("View", "Sidebar")),), ())
+
+            def snapshot(self):
+                return Snapshot(self.connected, frozenset({"start"}) if self.connected else frozenset(), {})
+
+            def invoke(self, action_id):
+                self.invoked.append(action_id)
+                return Result(True, "Executed")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = External()
+        window = PanelWindow(root, Path(self.temp.name) / "other.json",
+                             Path(self.temp.name) / "other-preferences.json",
+                             applications=(Application("Example application", adapter),))
+        button = next(w for w in window.workspace.home.winfo_children()
+                      if isinstance(w, ttk.Button) and w.cget("text") == "Example application")
+        button.invoke()
+        self.assertEqual(window.workspace.active, "catalog:external")
+        window.open_catalog_node("group:View/Sidebar", "external")
+        group = "catalog:external:group:View/Sidebar"
+        self.assertIn(group, window.workspace.tabs)
+        window.open_catalog_node("action:start", "external")
+        key = "catalog:external:action:start"
+        widget = window.catalog_views[key][1]["action:start"]
+        self.assertTrue(widget.instate(["disabled"]))
+        self.assertEqual(adapter.invoked, [])
+        adapter.connected = True
+        window.refresh()
+        self.assertFalse(widget.instate(["disabled"]))
+        widget.invoke()
+        self.assertEqual(adapter.invoked, ["start"])
+        self.assertEqual(window.adapter.phase, "Idle")
+        window.open_catalog()
+        window.open_catalog_node("action:start")
+        self.assertIn("catalog:simulator:action:start", window.workspace.tabs)
+        self.assertIn(key, window.workspace.tabs)

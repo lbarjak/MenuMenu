@@ -17,4 +17,4 @@
 
 The simulator provides a demonstrator for the catalog. Home exposes the simulator and the existing personal panel. Its catalog groups actions and state fields and opens a control panel for either a group or a leaf. State updates propagate across open panels. Closing a tab does not delete a panel or change application state.
 
-Tab ordering, pinning and session restoration, richer adapter-provided hierarchies, and a production adapter protocol are follow-up work. The initial renderer remains Tkinter.
+The VS Code reference module registers a second application under Applications through the generic composition root. Its categories can have multiple levels, and its tabs are namespaced by adapter ID. It is usable without changing simulator tabs. Individual add-on catalogs, multi-application personal panels, tab ordering, pinning and session restoration, and a production adapter protocol are follow-up work. The initial renderer remains Tkinter.

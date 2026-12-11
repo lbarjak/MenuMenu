@@ -57,12 +57,16 @@ sudo apt install xvfb xauth
 xvfb-run -a python3 -m unittest discover -s tests -v
 ```
 
+## First external integration: VS Code
+
+The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 15 built-in commands. Start the extension bridge explicitly in a VS Code development host, then open **Visual Studio Code** under **Applications**. The simulator remains independent and works without VS Code.
+
 ## Next steps
 
 1. Validate usability on a real Linux desktop and second monitor.
 2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
 3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
-4. Implement the VS Code adapter as the first external reference integration, using the same API as any third-party adapter.
+4. Validate and expand the VS Code reference integration; discover installed extensions and their capabilities through the same adapter API as third-party integrations.
 5. Plan a skinnable presentation layer with user-selectable, shareable declarative themes.
 6. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
 

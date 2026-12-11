@@ -7,7 +7,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Catalog
+from menumenu.adapter import Application, Catalog
 from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
@@ -49,7 +49,8 @@ def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
 
 
 class PanelWindow:
-    def __init__(self, root: tk.Tk, panel_path: Path, settings_path: Path | None = None):
+    def __init__(self, root: tk.Tk, panel_path: Path, settings_path: Path | None = None,
+                 applications: tuple[Application, ...] = ()):
         self.root = root
         self.path = panel_path
         self.settings_path = settings_path or default_path().with_name("preferences.json")
@@ -59,6 +60,15 @@ class PanelWindow:
         self.catalog_views = {}
         self.adapter = Simulator()
         self.runtime = Runtime(self.adapter)
+        registered = (Application("Simulator", self.adapter), *applications)
+        self.applications = {app.adapter.catalog().adapter_id: app for app in registered}
+        if len(self.applications) != len(registered):
+            raise ValueError("Duplicate application adapter IDs.")
+        self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
+        self.catalog_nodes = {}
+        self.catalog_status = {}
+        self._poll = None
+        self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.panel = demo_panel()
         self.widgets: dict[str, ttk.Widget] = {}
         self.root.title("MenuMenu")
@@ -74,6 +84,8 @@ class PanelWindow:
                 messagebox.showerror("Panel could not be opened", f"{exc}\n\nThe sample panel will be shown. Your file has not been changed.", parent=root)
                 self.path = default_path().with_name("recovered-panel.json")
         self.workspace.show_home()
+        if applications:
+            self._poll = self.root.after(1000, self._poll_catalogs)
 
     def _menu(self):
         # Classic Tk menubuttons share the native menu grab and switch directly
@@ -127,7 +139,9 @@ class PanelWindow:
         self.exit_button = ttk.Button(home, text="Exit", command=self.root.destroy)
         self.exit_button.pack(side="bottom", anchor="w", padx=12, pady=12)
         ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
-        ttk.Button(home, text="Simulator", command=self.open_catalog).pack(anchor="w", padx=12)
+        for adapter_id, app in self.applications.items():
+            ttk.Button(home, text=app.name, command=lambda aid=adapter_id: self.open_catalog(aid)).pack(
+                anchor="w", padx=12, pady=(0, 3))
         ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
         ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
         ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
@@ -172,8 +186,19 @@ class PanelWindow:
         if event.widget is self.root:
             self.theme.stop()
 
+    def _stop_poll_on_exit(self, event):
+        if event.widget is self.root and self._poll is not None:
+            self.root.after_cancel(self._poll)
+            self._poll = None
+
+    def _poll_catalogs(self):
+        self._poll = None
+        self.refresh()
+        self._poll = self.root.after(1000, self._poll_catalogs)
+
     def _tab_closed(self, key):
         self.catalog_views.pop(key, None)
+        self.catalog_status.pop(key, None)
         if key == "about":
             self.theme.stop()
         if key == "panel":
@@ -215,55 +240,100 @@ class PanelWindow:
         except OSError as exc:
             self.status.set(f"Tab preference could not be saved: {exc}")
 
-    def open_catalog(self):
-        key = "catalog:simulator"
+    def open_catalog(self, adapter_id: str = "simulator"):
+        key = f"catalog:{adapter_id}"
         if key in self.workspace.tabs:
             self.workspace.select(key)
             return
-        page = self.workspace.add(key, "Simulator")
-        ttk.Label(page, text="Simulator — available functions",
+        app = self.applications[adapter_id]
+        page = self.workspace.add(key, app.name)
+        ttk.Label(page, text=f"{app.name} — available functions",
                   font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        if app.help_text:
+            ttk.Label(page, text=app.help_text, wraplength=650).pack(anchor="w", padx=12)
+        status = ttk.Label(page)
+        status.pack(anchor="w", padx=12)
+        self.catalog_status[key] = (adapter_id, status)
         ttk.Label(page, text="Expand with the arrow; select a label to open its panel.").pack(anchor="w", padx=12)
-        tree = ttk.Treeview(page, show="tree", selectmode="browse")
-        tree.pack(fill="both", expand=True, padx=12, pady=8)
-        catalog = self.adapter.catalog()
-        self.catalog_nodes = {}
+        body = ttk.Frame(page, padding=(12, 8))
+        body.pack(fill="both", expand=True)
+        tree = ttk.Treeview(body, show="tree", selectmode="browse")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        catalog = app.adapter.catalog()
+        nodes = {}
+        self.catalog_nodes[adapter_id] = nodes
+        # Namespace category paths independently of action IDs. A group view
+        # contains all descendant actions, in catalog order.
+        from urllib.parse import quote
         for group_key, label, kind, entries in (
             ("actions", "Actions", "action", catalog.actions),
             ("indicators", "Indicators", "indicator", catalog.state_fields),
         ):
-            tree.insert("", "end", iid=group_key, text=label, open=False)
-            controls = tuple(Control(f"{kind}:{e.id}", e.label, kind, e.id) for e in entries)
-            self.catalog_nodes[group_key] = (label, controls)
-            for control in controls:
-                tree.insert(group_key, "end", iid=control.id, text=control.label)
-                self.catalog_nodes[control.id] = (control.label, (control,))
+            for entry in entries:
+                control = Control(f"{kind}:{entry.id}", entry.label, kind, entry.id)
+                category = getattr(entry, "category", ())
+                path = category or (label,)
+                parent = ""
+                for depth, part in enumerate(path):
+                    group_id = (group_key if not category else
+                                "group:" + "/".join(quote(item, safe="") for item in path[:depth + 1]))
+                    if group_id not in nodes:
+                        tree.insert(parent, "end", iid=group_id, text=part, open=False)
+                        nodes[group_id] = (part, ())
+                    group_label, controls = nodes[group_id]
+                    nodes[group_id] = (group_label, controls + (control,))
+                    parent = group_id
+                tree.insert(parent, "end", iid=control.id, text=control.label)
+                nodes[control.id] = (control.label, (control,))
 
         def click(event):
             item = tree.identify_row(event.y)
             element = tree.identify_element(event.x, event.y)
             if item and "text" in element:
-                self.open_catalog_node(item)
+                self.open_catalog_node(item, adapter_id)
 
         tree.bind("<ButtonRelease-1>", click)
-        tree.bind("<Return>", lambda _: self.open_catalog_node(tree.selection()[0]) if tree.selection() else None)
+        tree.bind("<Return>", lambda _: self.open_catalog_node(tree.selection()[0], adapter_id)
+                  if tree.selection() else None)
+        self.refresh()
 
-    def open_catalog_node(self, node_id: str):
-        if node_id not in self.catalog_nodes:
+    def open_catalog_node(self, node_id: str, adapter_id: str = "simulator"):
+        nodes = self.catalog_nodes.get(adapter_id, {})
+        if node_id not in nodes:
             return
-        key = f"catalog:simulator:{node_id}"
+        key = f"catalog:{adapter_id}:{node_id}"
         if key in self.workspace.tabs:
             self.workspace.select(key)
             return
-        label, controls = self.catalog_nodes[node_id]
-        panel = Panel(label, self.adapter.catalog().adapter_id, 1, (Group("catalog-group", label, controls),)).validated()
+        app = self.applications[adapter_id]
+        runtime = self.runtimes[adapter_id]
+        label, controls = nodes[node_id]
+        # Split large categories into child views in a future milestone; the
+        # prototype's catalogs fit the current panel schema.
+        panel = Panel(label, adapter_id, 1, (Group("catalog-group", label, controls),)).validated()
         page = self.workspace.add(key, label)
-        ttk.Label(page, text=f"Simulator / {label}", padding=12,
+        ttk.Label(page, text=f"{app.name} / {label}", padding=12,
                   font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
-        area = ttk.Frame(page, padding=8)
-        area.pack(fill="both", expand=True)
+        status = ttk.Label(page, padding=(12, 0))
+        status.pack(anchor="w")
+        self.catalog_status[key] = (adapter_id, status)
+        body = ttk.Frame(page, padding=8)
+        body.pack(fill="both", expand=True)
+        canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        area = ttk.Frame(canvas)
+        frame_id = canvas.create_window((0, 0), anchor="nw", window=area)
+        area.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(frame_id, width=event.width))
+
         def invoke(control_id):
-            self.status.set(self.runtime.invoke(panel, control_id).message)
+            self.status.set(runtime.invoke(panel, control_id).message)
             self.refresh()
         widgets = render_controls(area, panel, invoke)
         self.catalog_views[key] = (panel, widgets)
@@ -296,11 +366,14 @@ class PanelWindow:
                     else:
                         widget.configure(text=state.value)
             self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
+        for adapter_id, status in self.catalog_status.values():
+            connected = self.applications[adapter_id].adapter.snapshot().connected
+            status.configure(text="Connected" if connected else "Disconnected")
         for key, (panel, widgets) in list(self.catalog_views.items()):
             if key not in self.workspace.tabs:
                 del self.catalog_views[key]
                 continue
-            states = self.runtime.display(panel)
+            states = self.runtimes[panel.adapter_id].display(panel)
             for group in panel.groups:
                 for control in group.controls:
                     widget = widgets[control.id]
@@ -616,9 +689,9 @@ class ControlDialog(simpledialog.Dialog):
         self.result = (self.label.get(), self.kind.get(), self.bindings[self.binding_choice.current()][0])
 
 
-def launch(panel_path: Path | None = None):
+def launch(panel_path: Path | None = None, applications: tuple[Application, ...] = ()):
     root = tk.Tk()
-    window = PanelWindow(root, panel_path or default_path())
+    window = PanelWindow(root, panel_path or default_path(), applications=applications)
     if panel_path is not None:
         window.open_personal_panel()
     root.mainloop()
