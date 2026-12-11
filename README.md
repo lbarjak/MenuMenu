@@ -39,6 +39,8 @@ The Home page lists applications and personal panels. Open the simulator functio
 
 See [Workspace navigation](docs/WORKSPACE.md) for the UI decisions and current scope.
 
+**About** contains the MenuMenu logo and an optional red theme button. On first use, select your own MP3; MenuMenu stores a local copy as `menu-menu.mp3` in its configuration directory. Play or stop it by clicking the red dot. Install `ffmpeg` (ffplay) or `mpv` if neither player is available. No recording is included in the repository.
+
 Layouts are stored at `$XDG_CONFIG_HOME/menumenu/panel.json` (or `~/.config/menumenu/panel.json` when the environment variable is unset). The **☰ → File** menu can open and save alternative layouts.
 
 ### Test without a display

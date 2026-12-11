@@ -13,6 +13,7 @@ from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import default_path, load_panel, save_panel, load_tab_mode, save_tab_mode
 from menumenu.workspace import Workspace
+from menumenu.theme import ThemePlayer
 
 
 def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
@@ -52,6 +53,8 @@ class PanelWindow:
         self.root = root
         self.path = panel_path
         self.settings_path = settings_path or default_path().with_name("preferences.json")
+        self.theme = ThemePlayer(self.settings_path.with_name("menu-menu.mp3"))
+        self.root.bind("<Destroy>", self._stop_theme_on_exit, add="+")
         self.tab_mode = tk.StringVar(value=load_tab_mode(self.settings_path))
         self.catalog_views = {}
         self.adapter = Simulator()
@@ -101,6 +104,12 @@ class PanelWindow:
         sim_menu = add_menu("Simulator")
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
         self.workspace.tab_menu = add_menu("Open tabs")
+        # About is a direct navigation item, not a second-level dialog.
+        self.about_button = tk.Button(self.home_menu, text="About", command=self.open_about,
+                                      relief="flat", borderwidth=1, highlightthickness=0,
+                                      padx=8, pady=4, font="TkDefaultFont",
+                                      background=ttk.Style(self.root).lookup("TFrame", "background"))
+        self.about_button.pack(side="left")
         self.workspace.update_menu()
 
     def _layout(self):
@@ -115,7 +124,18 @@ class PanelWindow:
         self.home_menu.pack(fill="x")
         self.exit_button = ttk.Button(home, text="Exit", command=self.root.destroy)
         self.exit_button.pack(side="bottom", anchor="w", padx=12, pady=12)
-        header = tk.Frame(home, background="#1c1c1c", padx=20, pady=14)
+        ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        ttk.Button(home, text="Simulator", command=self.open_catalog).pack(anchor="w", padx=12)
+        ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
+        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+
+    def open_about(self):
+        if "about" in self.workspace.tabs:
+            self.workspace.select("about")
+            return
+        page = self.workspace.add("about", "About")
+        header = tk.Frame(page, background="#1c1c1c", padx=20, pady=14)
         header.pack(fill="x")
         brand = tk.Frame(header, background="#1c1c1c")
         brand.pack(anchor="w")
@@ -123,14 +143,37 @@ class PanelWindow:
         tk.Label(brand, text="Menu", fg="#ffffff", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
         tk.Label(header, text="Your applications. Your interface.", fg="#b7b7b7", bg="#1c1c1c",
                  font=("TkDefaultFont", 11)).pack(anchor="w")
-        ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
-        ttk.Button(home, text="Simulator", command=self.open_catalog).pack(anchor="w", padx=12)
-        ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
-        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
-        ttk.Label(self.root, textvariable=self.status, padding=(12, 8), wraplength=700).pack(fill="x")
+        self.theme_button = tk.Button(page, text="●", foreground="#d32f2f", activeforeground="#d32f2f",
+                                      font=("TkDefaultFont", 24), relief="flat", borderwidth=0,
+                                      background=ttk.Style(self.root).lookup("TFrame", "background"),
+                                      command=self.play_theme)
+        self.theme_button.pack(anchor="w", padx=20, pady=12)
+
+    def play_theme(self):
+        if self.theme.playing:
+            self.theme.stop()
+            self.status.set("Theme stopped")
+            return
+        try:
+            if not self.theme.path.is_file():
+                path = filedialog.askopenfilename(parent=self.root, title="Choose the MenuMenu theme",
+                                                  filetypes=[("MP3 audio", "*.mp3")])
+                if not path:
+                    return
+                self.theme.install(Path(path))
+            self.theme.play()
+            self.status.set("Playing MenuMenu theme")
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("Theme playback", str(exc), parent=self.root)
+
+    def _stop_theme_on_exit(self, event):
+        if event.widget is self.root:
+            self.theme.stop()
 
     def _tab_closed(self, key):
         self.catalog_views.pop(key, None)
+        if key == "about":
+            self.theme.stop()
         if key == "panel":
             self.widgets.clear()
 

@@ -264,3 +264,28 @@ class UiTests(unittest.TestCase):
                 current = target
         finally:
             self.root.tk.call("tk::MenuUnpost", "")
+
+    def test_about_tab_and_red_dot(self):
+        from unittest.mock import patch
+        workspace = self.window.workspace
+        self.window.about_button.invoke()
+        self.assertEqual(workspace.active, "about")
+        page = workspace.tabs["about"].page
+        self.assertEqual(self.window.theme_button.cget("foreground"), "#d32f2f")
+        self.assertEqual(self.window.theme_button.cget("text"), "●")
+        source = Path(self.temp.name) / "source.mp3"
+        source.write_bytes(b"test fixture")
+        with patch("menumenu.ui.filedialog.askopenfilename", return_value=str(source)) as choose, \
+             patch.object(self.window.theme, "play") as play:
+            self.window.theme_button.invoke()
+            choose.assert_called_once()
+            play.assert_called_once()
+            self.window.theme_button.invoke()
+            choose.assert_called_once()
+            self.assertEqual(play.call_count, 2)
+        self.assertEqual(self.window.theme.path.read_bytes(), source.read_bytes())
+        workspace.show_home()
+        self.window.about_button.invoke()
+        self.assertIs(workspace.tabs["about"].page, page)
+        workspace.close("about")
+        self.assertNotIn("about", workspace.tabs)
