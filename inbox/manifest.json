@@ -2,47 +2,6 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [
-    {
-      "id": "TASK-064",
-      "repository": "MenuMenu",
-      "ref": "task/064-orchestrator-handoff",
-      "path": "tasks/TASK-064.md",
-      "commit": "347fdb46eb45e703601f73572268bb26e5dcd1dc",
-      "content_sha256": "39fbc2928b9ff25db4e782dd77c28e071faacd47ceda6efe2a0d5d955c622f71",
-      "capability_class": "host_implementation",
-      "bounds": {
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384
-      },
-      "author": "owner",
-      "actor": "chatgpt",
-      "created_utc": "2026-12-18T20:18:30Z",
-      "expires_utc": "2026-12-18T21:18:30Z",
-      "approval": {
-        "schema": "git_inbox_approval_v1",
-        "approval_id": "appr-20261218-task-064",
-        "decision": "approved",
-        "task_id": "TASK-064",
-        "repository": "MenuMenu",
-        "ref": "task/064-orchestrator-handoff",
-        "path": "tasks/TASK-064.md",
-        "commit": "347fdb46eb45e703601f73572268bb26e5dcd1dc",
-        "content_sha256": "39fbc2928b9ff25db4e782dd77c28e071faacd47ceda6efe2a0d5d955c622f71",
-        "capability_class": "host_implementation",
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384,
-        "approved_effects": [
-          "analysis_readonly",
-          "host_build",
-          "report_push"
-        ],
-        "scope": "Use existing authorized mailbox cutover to AO; preserve current verified notification target. Report and ack before switch. No source, protected trust or permission edits.",
-        "owner_decision": "Owner authorized continuing mandatory communication repair without manual relays.",
-        "recorded_utc": "2026-12-18T20:18:30Z",
-        "expires_utc": "2026-12-18T21:18:30Z"
-      }
-    }
-  ],
+  "pending": [],
   "control": null
 }
