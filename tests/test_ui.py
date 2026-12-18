@@ -220,7 +220,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(tab.itemcget(tab.outline, "fill"), before)
         self.click_tab(tab, "label")
         self.assertEqual(workspace.active, "panel")
-        self.assertEqual(tab.itemcget(tab.outline, "fill"), "#b7d8f3")
+        from menumenu.skins import get_skin
+        self.assertEqual(tab.itemcget(tab.outline, "fill"), get_skin("dark").accent)
         self.click_tab(tab, "close")
         self.assertNotIn("panel", workspace.tabs)
         self.assertEqual(workspace.active, "catalog:simulator")

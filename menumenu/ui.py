@@ -11,9 +11,11 @@ from menumenu.adapter import Application, Catalog
 from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
-from menumenu.storage import default_path, load_panel, save_panel, save_new_panel, load_tab_mode, save_tab_mode
+from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
+                              load_tab_mode, save_tab_mode, load_skin_id, save_skin_id)
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
+from menumenu import skins
 
 
 def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
@@ -57,6 +59,8 @@ class PanelWindow:
         self.theme = ThemePlayer(self.settings_path.with_name("menu-menu.mp3"))
         self.root.bind("<Destroy>", self._stop_theme_on_exit, add="+")
         self.tab_mode = tk.StringVar(value=load_tab_mode(self.settings_path))
+        self.skin_id = tk.StringVar(value=load_skin_id(self.settings_path))
+        self.palette = skins.get_skin(self.skin_id.get())
         self.catalog_views = {}
         self.adapter = Simulator()
         self.runtime = Runtime(self.adapter)
@@ -67,6 +71,7 @@ class PanelWindow:
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
         self.catalog_nodes = {}
         self.catalog_status = {}
+        self.catalog_canvases = {}
         self._poll = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.panel = demo_panel()
@@ -77,6 +82,7 @@ class PanelWindow:
         self.status = tk.StringVar(value="Ready")
         self._layout()
         self._menu()
+        self._apply_skin_visuals()
         if self.path.exists():
             try:
                 self.panel = load_panel(self.path)
@@ -114,6 +120,12 @@ class PanelWindow:
                                   command=self.change_tab_mode)
         view_menu.add_radiobutton(label="Scroll tabs horizontally", variable=self.tab_mode, value="scroll",
                                   command=self.change_tab_mode)
+        view_menu.add_separator()
+        skin_menu = tk.Menu(view_menu, tearoff=False)
+        view_menu.add_cascade(label="Visual skin", menu=skin_menu)
+        for key, skin in skins.SKINS.items():
+            skin_menu.add_radiobutton(label=skin.name, variable=self.skin_id, value=key,
+                                      command=self.change_skin)
         sim_menu = add_menu("Simulator")
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
         self.workspace.tab_menu = add_menu("Open tabs")
@@ -126,39 +138,77 @@ class PanelWindow:
         self.workspace.update_menu()
 
     def _layout(self):
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure("TButton", padding=(12, 12))
-        style.configure("Section.TLabelframe.Label", font=("TkDefaultFont", 11, "bold"))
+        self.palette = skins.configure(self.root, self.skin_id.get())
         self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
         self.workspace.pack(fill="both", expand=True)
         home = self.workspace.home
-        self.home_menu = tk.Frame(home, background="#c6c8ca")
+        self.home_menu = tk.Frame(home, background=self.palette.surface_alt)
         self.home_menu.pack(fill="x")
-        self.home_menu_separator = tk.Frame(home, height=1, background="#929598")
+        self.home_menu_separator = tk.Frame(home, height=1, background=self.palette.border)
         self.home_menu_separator.pack(fill="x")
         self.exit_button = ttk.Button(home, text="Exit", command=self.root.destroy)
-        self.exit_button.pack(side="bottom", anchor="w", padx=12, pady=12)
-        ttk.Label(home, text="Applications", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
+        self.exit_button.pack(side="bottom", anchor="w", padx=16, pady=12)
+        ttk.Label(home, text="Applications", style="HomeTitle.TLabel",
+                  padding=(16, 14, 12, 6)).pack(anchor="w")
         for adapter_id, app in self.applications.items():
             ttk.Button(home, text=app.name, command=lambda aid=adapter_id: self.open_catalog(aid)).pack(
-                anchor="w", padx=12, pady=(0, 3))
-        ttk.Label(home, text="Personal panels", font=("TkDefaultFont", 14, "bold"), padding=12).pack(anchor="w")
-        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=12)
-        status_frame = ttk.Frame(self.root, padding=(12, 8))
+                anchor="w", padx=16, pady=(0, 4))
+        ttk.Label(home, text="Personal panels", style="HomeTitle.TLabel",
+                  padding=(16, 12, 12, 6)).pack(anchor="w")
+        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=16)
+        status_frame = ttk.Frame(self.root, padding=(14, 8))
         status_frame.pack(fill="x")
-        background = style.lookup("TFrame", "background")
         self.status_entry = tk.Entry(status_frame, textvariable=self.status, state="readonly",
-                                     readonlybackground=background, foreground=style.lookup("TLabel", "foreground"),
                                      relief="flat", borderwidth=0, highlightthickness=1,
-                                     highlightbackground=background, highlightcolor="#3989ce",
-                                     font="TkDefaultFont", exportselection=False, takefocus=True)
+                                     exportselection=False, takefocus=True)
+        skins.style_status_entry(self.status_entry, self.palette)
         self.status_entry.pack(fill="x")
         self.status_menu = tk.Menu(self.status_entry, tearoff=False)
         self.status_menu.add_command(label="Copy status", command=self.copy_status)
         self.status_entry.bind("<Control-c>", self._copy_status_selection)
         self.status_entry.bind("<Control-a>", self._select_status)
         self.status_entry.bind("<Button-3>", self._status_popup)
+
+    def _apply_skin_visuals(self):
+        self.palette = skins.configure(self.root, self.skin_id.get())
+        self.root._menumenu_skin = self.palette
+        if hasattr(self, "canvas"):
+            self.canvas.configure(background=self.palette.bg)
+        for canvas in getattr(self, "catalog_canvases", {}).values():
+            if canvas.winfo_exists():
+                canvas.configure(background=self.palette.bg)
+        designer = getattr(self, "designer", None)
+        if designer is not None and designer.winfo_exists():
+            designer.palette = self.palette
+            designer.preview_canvas.configure(background=self.palette.bg)
+        if hasattr(self, "home_menu"):
+            self.home_menu.configure(background=self.palette.surface_alt)
+            self.home_menu_separator.configure(background=self.palette.border)
+            self.about_button.configure(background=self.palette.surface_alt, foreground=self.palette.fg,
+                                        activebackground=self.palette.select, activeforeground=self.palette.fg)
+            for child in self.home_menu.winfo_children():
+                if isinstance(child, tk.Menubutton):
+                    child.configure(background=self.palette.surface_alt, foreground=self.palette.fg,
+                                    activebackground=self.palette.select, activeforeground=self.palette.fg)
+                    menu_name = child.cget("menu")
+                    if menu_name:
+                        skins.style_menu(self.root.nametowidget(menu_name), self.palette)
+        if hasattr(self, "status_entry"):
+            skins.style_status_entry(self.status_entry, self.palette)
+        if hasattr(self, "status_menu"):
+            skins.style_menu(self.status_menu, self.palette)
+        if hasattr(self, "workspace"):
+            self.workspace.apply_skin(self.palette)
+        if hasattr(self, "theme_button") and self.theme_button.winfo_exists():
+            self.theme_button.configure(background=self.palette.bg, activebackground=self.palette.bg)
+
+    def change_skin(self):
+        self._apply_skin_visuals()
+        try:
+            save_skin_id(self.settings_path, self.skin_id.get())
+        except OSError:
+            pass
+        self.status.set(f"Visual skin: {self.palette.name}")
 
     def copy_status(self):
         """Copy the whole current status, including any off-screen text."""
@@ -190,18 +240,20 @@ class PanelWindow:
             self.workspace.select("about")
             return
         page = self.workspace.add("about", "About")
-        header = tk.Frame(page, background="#1c1c1c", padx=20, pady=14)
+        header = tk.Frame(page, background=self.palette.surface_alt, padx=24, pady=18)
         header.pack(fill="x")
-        brand = tk.Frame(header, background="#1c1c1c")
+        brand = tk.Frame(header, background=self.palette.surface_alt)
         brand.pack(anchor="w")
-        tk.Label(brand, text="Menu", fg="#3989ce", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
-        tk.Label(brand, text="Menu", fg="#ffffff", bg="#1c1c1c", font=("TkDefaultFont", 26, "bold")).pack(side="left")
-        tk.Label(header, text="Your applications. Your interface.", fg="#b7b7b7", bg="#1c1c1c",
-                 font=("TkDefaultFont", 11)).pack(anchor="w")
-        self.theme_button = tk.Button(page, text="●", foreground="#d32f2f", activeforeground="#d32f2f",
+        tk.Label(brand, text="Menu", fg=self.palette.accent, bg=self.palette.surface_alt,
+                 font=("TkDefaultFont", 26, "bold")).pack(side="left")
+        tk.Label(brand, text="Menu", fg=self.palette.fg, bg=self.palette.surface_alt,
+                 font=("TkDefaultFont", 26, "bold")).pack(side="left")
+        tk.Label(header, text="Your applications. Your interface.", fg=self.palette.muted,
+                 bg=self.palette.surface_alt, font=("TkDefaultFont", 11)).pack(anchor="w")
+        self.theme_button = tk.Button(page, text="●", foreground="#d32f2f",
+                                      activeforeground="#d32f2f",
                                       font=("TkDefaultFont", 24), relief="flat", borderwidth=0,
-                                      background=ttk.Style(self.root).lookup("TFrame", "background"),
-                                      command=self.play_theme)
+                                      background=self.palette.bg, command=self.play_theme)
         self.theme_button.pack(anchor="w", padx=20, pady=12)
 
     def play_theme(self):
@@ -257,7 +309,7 @@ class PanelWindow:
         self.connection.pack(side="right", padx=(0, 6))
         body = ttk.Frame(panel_page)
         body.pack(fill="both", expand=True, padx=8)
-        self.canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background="#f0f0f0")
+        self.canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
         vs = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
         hs = ttk.Scrollbar(body, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
@@ -382,7 +434,8 @@ class PanelWindow:
                 wraplength=max(100, event.width - 24)), add="+")
         body = ttk.Frame(page, padding=8)
         body.pack(fill="both", expand=True)
-        canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0)
+        canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
+        self.catalog_canvases[key] = canvas
         scroll = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side="left", fill="both", expand=True)
@@ -622,7 +675,9 @@ class Designer(tk.Toplevel):
         viewport.pack(fill="both", expand=True)
         viewport.rowconfigure(0, weight=1)
         viewport.columnconfigure(0, weight=1)
-        self.preview_canvas = tk.Canvas(viewport, highlightthickness=0, borderwidth=0, background="#f0f0f0")
+        self.palette = getattr(root, "_menumenu_skin", skins.get_skin("dark"))
+        self.preview_canvas = tk.Canvas(viewport, highlightthickness=0, borderwidth=0,
+                                        background=self.palette.bg)
         vs = ttk.Scrollbar(viewport, orient="vertical", command=self.preview_canvas.yview)
         hs = ttk.Scrollbar(viewport, orient="horizontal", command=self.preview_canvas.xview)
         self.preview_canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)

@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import font, ttk
 
 from menumenu.tabs import tab_positions
+from menumenu.skins import DARK, Palette
 
 
 class TabSurface(tk.Canvas):
@@ -16,6 +17,7 @@ class TabSurface(tk.Canvas):
         self._hover = False
         self._focused = False
         self._pressed_region = None
+        self._skin = DARK
         self.label_font = font.nametofont("TkDefaultFont", root=parent)
         label_width = max(self.label_font.measure(label), self.label_font.measure("00000000000")) + 16
         close_width = self.label_font.measure("00") + 16
@@ -61,11 +63,20 @@ class TabSurface(tk.Canvas):
         self._focused = focused
         self._paint()
 
+    def apply_skin(self, skin: Palette):
+        self._skin = skin
+        self.itemconfigure("label", fill=skin.accent_fg if self._active else skin.fg)
+        self.itemconfigure("close", fill=skin.accent_fg if self._active else skin.muted)
+        self._paint()
+
     def _paint(self):
-        fill = "#b7d8f3" if self._active else "#eeebe7" if self._hover else "#dcdad5"
-        outline = "#3989ce" if self._focused else "#9e9a91"
+        skin = self._skin
+        fill = skin.accent if self._active else skin.hover if self._hover else skin.surface_alt
+        outline = skin.accent if self._focused else skin.border
         self.itemconfigure(self.outline, fill=fill, outline=outline)
-        self.configure(background=fill)
+        self.itemconfigure("label", fill=skin.accent_fg if self._active else skin.fg)
+        self.itemconfigure("close", fill=skin.accent_fg if self._active else skin.muted)
+        self.configure(background=fill, highlightbackground=skin.bg)
 
     def _hit(self, x, y):
         if not (0 <= x < self.tab_width and 0 <= y < self.tab_height):
@@ -156,6 +167,12 @@ class Workspace(ttk.Frame):
         self.home_tab.set_active(self.active is None)
         for key, tab in self.tabs.items():
             tab.container.set_active(key == self.active)
+
+    def apply_skin(self, skin: Palette):
+        self.canvas.configure(background=skin.surface_alt)
+        self.home_tab.apply_skin(skin)
+        for key, tab in self.tabs.items():
+            tab.container.apply_skin(skin)
 
     def show_home(self):
         self.hide_current_page()
