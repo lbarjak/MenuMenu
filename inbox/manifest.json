@@ -2,47 +2,6 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [
-    {
-      "id": "TASK-061",
-      "repository": "MenuMenu",
-      "ref": "task/061-menumenu-baseline",
-      "path": "tasks/TASK-061.md",
-      "commit": "041bdd6151540e7899f6d20bd67cd3a7125d6feb",
-      "content_sha256": "09ec1cc0f1e7e8da8c1705c7dbc9fa943a232cced9d58223b669fd242f0ddee2",
-      "capability_class": "host_implementation",
-      "bounds": {
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384
-      },
-      "author": "owner",
-      "actor": "chatgpt",
-      "created_utc": "2026-12-18T18:48:49Z",
-      "expires_utc": "2026-12-18T19:48:49Z",
-      "approval": {
-        "schema": "git_inbox_approval_v1",
-        "approval_id": "appr-20261218-task-061",
-        "decision": "approved",
-        "task_id": "TASK-061",
-        "repository": "MenuMenu",
-        "ref": "task/061-menumenu-baseline",
-        "path": "tasks/TASK-061.md",
-        "commit": "041bdd6151540e7899f6d20bd67cd3a7125d6feb",
-        "content_sha256": "09ec1cc0f1e7e8da8c1705c7dbc9fa943a232cced9d58223b669fd242f0ddee2",
-        "capability_class": "host_implementation",
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384,
-        "approved_effects": [
-          "analysis_readonly",
-          "host_build",
-          "report_push"
-        ],
-        "scope": "Inspect MenuMenu checkout, run existing isolated tests on pinned prototype, and publish one sanitized baseline report. No source or local trust changes.",
-        "owner_decision": "Owner authorized routine low-risk development work.",
-        "recorded_utc": "2026-12-18T18:48:49Z",
-        "expires_utc": "2026-12-18T19:48:49Z"
-      }
-    }
-  ],
+  "pending": [],
   "control": null
 }
