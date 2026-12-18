@@ -37,7 +37,7 @@
           "host_build",
           "report_push"
         ],
-        "scope": "Recovery handoff: TASK-062 execution is already completed and report is published at b5bbd709bfa7a4068b2d096a5e26d025cb10f17c. Verify report and exact assignment ancestry, reuse existing result without repeating installation/tests or editing it, complete normal verified ack/outbox and resume watcher. No privileged operations or workspace changes.",
+        "scope": "Recovery only: verify existing TASK-062 report b5bbd709bfa7a4068b2d096a5e26d025cb10f17c and assignment ancestry. Do not rerun tests or install packages. Complete claim, verified ack and outbox; resume watcher.",
         "owner_decision": "Owner approved TASK-062; complete missing inbox handoff and notification.",
         "recorded_utc": "2026-12-18T20:02:41Z",
         "expires_utc": "2026-12-18T21:02:41Z"
