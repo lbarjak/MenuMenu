@@ -2,47 +2,6 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [
-    {
-      "id": "TASK-062",
-      "repository": "MenuMenu",
-      "ref": "task/062-graphical-test-baseline",
-      "path": "tasks/TASK-062.md",
-      "commit": "5ef03c7c8ef78c08c7e3994790e3d2248f6a44fe",
-      "content_sha256": "8d87503936307f71f834aa4a67b5fe9ffae785d0102de57a33785fb58d928ee1",
-      "capability_class": "host_implementation",
-      "bounds": {
-        "max_runtime_seconds": 900,
-        "max_output_bytes": 16384
-      },
-      "author": "owner",
-      "actor": "chatgpt",
-      "created_utc": "2026-12-18T20:02:41Z",
-      "expires_utc": "2026-12-18T21:02:41Z",
-      "approval": {
-        "schema": "git_inbox_approval_v1",
-        "approval_id": "appr-20261218-task-062",
-        "decision": "approved",
-        "task_id": "TASK-062",
-        "repository": "MenuMenu",
-        "ref": "task/062-graphical-test-baseline",
-        "path": "tasks/TASK-062.md",
-        "commit": "5ef03c7c8ef78c08c7e3994790e3d2248f6a44fe",
-        "content_sha256": "8d87503936307f71f834aa4a67b5fe9ffae785d0102de57a33785fb58d928ee1",
-        "capability_class": "host_implementation",
-        "max_runtime_seconds": 900,
-        "max_output_bytes": 16384,
-        "approved_effects": [
-          "analysis_readonly",
-          "host_build",
-          "report_push"
-        ],
-        "scope": "Recovery only: verify existing TASK-062 report b5bbd709bfa7a4068b2d096a5e26d025cb10f17c and assignment ancestry. Do not rerun tests or install packages. Complete claim, verified ack and outbox; resume watcher.",
-        "owner_decision": "Owner approved TASK-062; complete missing inbox handoff and notification.",
-        "recorded_utc": "2026-12-18T20:02:41Z",
-        "expires_utc": "2026-12-18T21:02:41Z"
-      }
-    }
-  ],
+  "pending": [],
   "control": null
 }
