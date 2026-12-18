@@ -2,47 +2,6 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [
-    {
-      "id": "TASK-070",
-      "repository": "MenuMenu",
-      "ref": "task/070-owner-panel-preview",
-      "path": "tasks/TASK-070.md",
-      "commit": "317b73773997befdaba991c0c2f7e7bd25fe35a3",
-      "content_sha256": "d00d328a6e56282a5acad30a12869489704c1fa4b5651711f588c1e20f32f8f6",
-      "capability_class": "host_implementation",
-      "bounds": {
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384
-      },
-      "author": "owner",
-      "actor": "chatgpt",
-      "created_utc": "2026-12-18T20:49:40Z",
-      "expires_utc": "2026-12-18T21:49:40Z",
-      "approval": {
-        "schema": "git_inbox_approval_v1",
-        "approval_id": "appr-20261218-task-070",
-        "decision": "approved",
-        "task_id": "TASK-070",
-        "repository": "MenuMenu",
-        "ref": "task/070-owner-panel-preview",
-        "path": "tasks/TASK-070.md",
-        "commit": "317b73773997befdaba991c0c2f7e7bd25fe35a3",
-        "content_sha256": "d00d328a6e56282a5acad30a12869489704c1fa4b5651711f588c1e20f32f8f6",
-        "capability_class": "host_implementation",
-        "max_runtime_seconds": 600,
-        "max_output_bytes": 16384,
-        "approved_effects": [
-          "analysis_readonly",
-          "host_build",
-          "report_push"
-        ],
-        "scope": "Open tested MenuMenu GUI for owner on existing isolated test host and saved panel. Keep normal VS Code, user files and settings untouched. No source, trust or privilege edits.",
-        "owner_decision": "Owner authorized MenuMenu development and prepared separate VS Code test workspace.",
-        "recorded_utc": "2026-12-18T20:49:40Z",
-        "expires_utc": "2026-12-18T21:49:40Z"
-      }
-    }
-  ],
+  "pending": [],
   "control": null
 }
