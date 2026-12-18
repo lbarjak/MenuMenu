@@ -2,6 +2,48 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [],
+  "pending": [
+    {
+      "id": "TASK-071",
+      "repository": "MenuMenu",
+      "ref": "task/071-skins-readme",
+      "path": "tasks/TASK-071.md",
+      "commit": "c04e931964a6e0095d9457e3d3b3fe7db4eb294d",
+      "content_sha256": "07428609110404ada6dd3652e9c0e60fef27199302f0fd773cb17cb4a9211f55",
+      "capability_class": "host_implementation",
+      "bounds": {
+        "max_runtime_seconds": 1200,
+        "max_output_bytes": 16384
+      },
+      "author": "owner",
+      "actor": "chatgpt",
+      "created_utc": "2026-12-18T23:25:38Z",
+      "expires_utc": "2026-12-19T00:25:38Z",
+      "approval": {
+        "schema": "git_inbox_approval_v1",
+        "approval_id": "appr-20261219-task-071",
+        "decision": "approved",
+        "task_id": "TASK-071",
+        "repository": "MenuMenu",
+        "ref": "task/071-skins-readme",
+        "path": "tasks/TASK-071.md",
+        "commit": "c04e931964a6e0095d9457e3d3b3fe7db4eb294d",
+        "content_sha256": "07428609110404ada6dd3652e9c0e60fef27199302f0fd773cb17cb4a9211f55",
+        "capability_class": "host_implementation",
+        "max_runtime_seconds": 1200,
+        "max_output_bytes": 16384,
+        "approved_effects": [
+          "analysis_readonly",
+          "host_build",
+          "project_source_edit",
+          "report_push"
+        ],
+        "scope": "Visual skins, actual sanitized README hero PNG, tests and docs branches. Preserve live windows, main, prototype, user config, trust and other projects; no root.",
+        "owner_decision": "Owner explicitly requested visual skins early and a beautiful image at the start of README.",
+        "recorded_utc": "2026-12-18T23:25:38Z",
+        "expires_utc": "2026-12-19T00:25:38Z"
+      }
+    }
+  ],
   "control": null
 }
