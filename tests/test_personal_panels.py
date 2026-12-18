@@ -10,7 +10,7 @@ from unittest.mock import patch
 from menumenu.adapter import Action, Application, Catalog, Result, Snapshot, StateField
 from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
-from menumenu.storage import load_panel, save_panel
+from menumenu.storage import load_panel, save_new_panel, save_panel
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -83,6 +83,17 @@ class PersonalPanelStorageRuntimeTests(unittest.TestCase):
         mismatch = Runtime(VSCodeAdapter(self.root / "runtime")).display(panel)
         self.assertFalse(mismatch["do"].enabled)
         self.assertEqual(mismatch["do"].reason, "Adapter mismatch")
+
+    def test_save_new_panel_never_replaces_existing_target(self):
+        panel = Panel("New", "vscode", 1, ()).validated()
+        target = self.root / "new-panel.json"
+        save_new_panel(target, panel)
+        self.assertEqual(load_panel(target), panel)
+        other = Panel("Replacement", "vscode", 1, ()).validated()
+        with self.assertRaises(FileExistsError):
+            save_new_panel(target, other)
+        self.assertEqual(load_panel(target), panel)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["new-panel.json"])
 
     def test_vscode_offline_actions_and_unknown_actions_not_invokable(self):
         adapter = VSCodeAdapter(self.root / "runtime")
@@ -165,6 +176,65 @@ class PersonalPanelGuiTests(unittest.TestCase):
         second_root.update_idletasks()
         self.assertEqual(reopened.panel, saved)
         self.assertEqual(reopened.title.cget("text"), "My VS Code panel (vscode)")
+
+    def test_two_distinct_panels_same_adapter_collision_and_explicit_overwrite(self):
+        target = self.dir / "existing.json"
+        original = Panel("Existing", "vscode", 1, ()).validated()
+        save_panel(target, original)
+        editor = self.window.new_panel("vscode", path=target)
+        editor.panel_title.set("Draft kept")
+        with patch("menumenu.ui.messagebox.askyesno", return_value=False):
+            editor.save()
+        self.assertTrue(editor.winfo_exists())
+        self.assertEqual(load_panel(target), original)
+        with patch("menumenu.ui.messagebox.askyesno", return_value=True):
+            editor.save()
+        self.assertFalse(editor.winfo_exists())
+        self.assertEqual(load_panel(target).title, "Draft kept")
+        failed_target = self.dir / "failure.json"
+        failed = self.window.new_panel("vscode", path=failed_target)
+        with patch("menumenu.ui.save_new_panel", side_effect=OSError("disk full")), \
+                patch("menumenu.ui.messagebox.showerror") as error:
+            failed.save()
+        self.assertTrue(failed.winfo_exists())
+        self.assertTrue(error.called)
+        self.assertFalse(failed_target.exists())
+        failed.destroy()
+
+    def test_collision_safe_defaults_create_two_panels_and_reopen_each(self):
+        config = self.dir / "config"
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}):
+            first = self.window.new_panel("vscode")
+            first.panel_title.set("First panel")
+            first.save()
+            self.assertEqual(self.window.path, config / "menumenu" / "vscode-personal.json")
+            second = self.window.new_panel("vscode")
+            second.panel_title.set("Second panel")
+            second.save()
+            self.assertEqual(self.window.path, config / "menumenu" / "vscode-personal-2.json")
+            saved = [config / "menumenu" / "vscode-personal.json",
+                     config / "menumenu" / "vscode-personal-2.json"]
+            self.assertEqual([load_panel(p).title for p in saved], ["First panel", "Second panel"])
+            self.assertNotEqual(saved[0].read_bytes(), saved[1].read_bytes())
+            reopened = PanelWindow(self.root, saved[0], self.dir / "prefs-first.json",
+                                   applications=(self.application,))
+            reopened.open_personal_panel()
+            self.assertEqual(reopened.panel.title, "First panel")
+            second_root = tk.Tk()
+            self.addCleanup(second_root.destroy)
+            reopened_second = PanelWindow(second_root, saved[1], self.dir / "prefs-second.json",
+                                          applications=(self.application,))
+            reopened_second.open_personal_panel()
+            self.assertEqual(reopened_second.panel.title, "Second panel")
+        existing = self.window.new_panel("vscode", path=self.dir / "existing-edit.json")
+        existing.panel_title.set("Before edit")
+        existing.save()
+        reopened = PanelWindow(self.root, self.dir / "existing-edit.json", self.dir / "prefs4.json",
+                               applications=(self.application,))
+        edit = reopened.edit()
+        edit.panel_title.set("After edit")
+        edit.save()
+        self.assertEqual(load_panel(self.dir / "existing-edit.json").title, "After edit")
 
     def test_new_panel_cancel_leaves_no_file_and_simulator_stays_working(self):
         target = self.dir / "cancelled.json"

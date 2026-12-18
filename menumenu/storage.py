@@ -34,6 +34,28 @@ def save_panel(path: Path, panel: Panel) -> None:
     _atomic_write(path, data)
 
 
+def save_new_panel(path: Path, panel: Panel) -> None:
+    """Atomically create a new panel file; never replace an existing path (race-safe)."""
+    data = json.dumps(panel.validated().to_dict(), indent=2, ensure_ascii=False) + "\n"
+    if len(data.encode("utf-8")) > MAX_BYTES:
+        raise DocumentError("Panel file is too large.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            name = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(name, path)
+    finally:
+        if name is not None:
+            try:
+                name.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def _atomic_write(path: Path, data: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     name = None

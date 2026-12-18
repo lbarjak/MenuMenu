@@ -11,7 +11,7 @@ from menumenu.adapter import Application, Catalog
 from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
-from menumenu.storage import default_path, load_panel, save_panel, load_tab_mode, save_tab_mode
+from menumenu.storage import default_path, load_panel, save_panel, save_new_panel, load_tab_mode, save_tab_mode
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
 
@@ -420,6 +420,16 @@ class PanelWindow:
         application = self.applications.get(self.panel.adapter_id)
         return application.adapter.catalog() if application else Catalog(self.panel.adapter_id, (), ())
 
+    def _next_panel_path(self, adapter_id: str) -> Path:
+        base = default_path().with_name(f"{adapter_id}-personal.json")
+        if not base.exists():
+            return base
+        for index in range(2, 1000):
+            candidate = base.with_name(f"{adapter_id}-personal-{index}.json")
+            if not candidate.exists():
+                return candidate
+        raise DocumentError("No free personal panel filename available.")
+
     def new_panel(self, adapter_id: str | None = None, path: Path | None = None):
         """Create a personal panel for a registered adapter without hand-editing JSON."""
         if adapter_id is None:
@@ -431,17 +441,30 @@ class PanelWindow:
         if adapter_id not in self.applications:
             raise DocumentError("Select a registered adapter first.")
         application = self.applications[adapter_id]
-        target = path or default_path().with_name(f"{adapter_id}-personal.json")
+        choose_path = path is None
+        target = path or self._next_panel_path(adapter_id)
         draft = Panel(title=f"{application.name} panel", adapter_id=adapter_id, columns=2,
                       groups=(Group("actions", "Actions", ()),)).validated()
 
         def apply(panel: Panel):
+            candidate = target
+            if choose_path and candidate.exists():
+                candidate = self._next_panel_path(adapter_id)
             try:
-                save_panel(target, panel)
+                if candidate.exists():
+                    replace_ok = messagebox.askyesno(
+                        "Replace existing panel?",
+                        f"{candidate.name} already exists. Replace its contents?",
+                        parent=self.root)
+                    if not replace_ok:
+                        return False
+                    save_panel(candidate, panel)
+                else:
+                    save_new_panel(candidate, panel)
             except (OSError, DocumentError) as exc:
-                messagebox.showerror("Save failed", str(exc), parent=self.root)
+                messagebox.showerror("Save failed", f"{exc}\n\nYour draft remains open.", parent=self.root)
                 return False
-            self.panel, self.path = panel, target
+            self.panel, self.path = panel, candidate
             if "panel" in self.workspace.tabs:
                 self.render()
             self.open_personal_panel()

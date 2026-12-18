@@ -33,6 +33,11 @@ designer binds controls only to declared catalog entries.
 
 ## Storage
 
-`File → New personal panel…` defaults to a per-adapter file under the MenuMenu config directory
-(`$XDG_CONFIG_HOME/menumenu/`), while `Save panel as…` lets the user choose another `.json`
-path. Existing simulator panels, preferences, catalog exploration and tabs are preserved.
+`File → New personal panel…` saves to a collision-safe per-adapter file under the MenuMenu
+config directory (`$XDG_CONFIG_HOME/menumenu/`, for example `vscode-personal.json`, then
+`vscode-personal-2.json`), while `Save panel as…` lets the user choose another `.json` path.
+New-panel saves never silently replace an existing file, including on a first-write race; an
+explicit **Replace existing panel?** confirmation is required before overwriting an existing
+path, and Cancel or a failed save keeps the designer open with the draft intact. Existing
+saved panels still open and edit normally. Existing simulator panels, preferences, catalog
+exploration and tabs are preserved.
