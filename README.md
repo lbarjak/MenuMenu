@@ -35,7 +35,7 @@ cd MenuMenu
 python3 -m menumenu
 ```
 
-Use **☰ → Panel → Edit layout** to customize the panel. The live preview shows the draft layout as you edit; preview buttons never execute actions. Drag the divider to resize the preview area. Save to apply changes, or Cancel to discard them. Use **☰ → Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions.
+Use **☰ → Panel → Edit layout** to customize the panel. The live preview shows the draft layout as you edit; preview buttons never execute actions. Drag the divider to resize the preview area. Save to apply changes, or Cancel to discard them. Use **☰ → Simulator → Connect / disconnect** to verify that unavailable actions remain in their original positions. Use **☰ → File → New personal panel…** to create a panel for a chosen registered adapter (Simulator or Visual Studio Code), bind controls to that adapter's declared actions, save it atomically and reopen it later; see `docs/PERSONAL_PANELS.md` for the full usage steps.
 
 The Home page lists applications and personal panels. Open the simulator function catalog by selecting **Simulator**. Each tab completely replaces the Home page and closes immediately via its × button. Return to Home directly by clicking the permanent square hamburger tab (☰) or by closing the last tab. Home shows the horizontal main menu and an Exit button at the bottom. Expand a tree branch with its arrow, or select a label to open a separate tab. The **☰ → View** menu offers wrapping tabs into rows (default) or horizontal scrolling; the choice is remembered in the local preferences file.
 

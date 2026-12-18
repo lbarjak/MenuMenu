@@ -102,6 +102,7 @@ class PanelWindow:
             return menu
 
         file_menu = add_menu("File")
+        file_menu.add_command(label="New personal panel...", command=self.new_panel)
         file_menu.add_command(label="Open panel...", command=self.open_panel)
         file_menu.add_command(label="Save panel as...", command=self.save_as)
         file_menu.add_separator()
@@ -407,15 +408,54 @@ class PanelWindow:
         """Rebuild only when the user explicitly edits or opens a panel."""
         if "panel" not in self.workspace.tabs:
             return
-        self.title.configure(text=self.panel.title)
+        self.title.configure(text=f"{self.panel.title} ({self.panel.adapter_id})")
         self.widgets = render_controls(self.grid, self.panel, self.invoke)
         self.refresh()
         self._resize_canvas()
 
+    def _personal_runtime(self) -> Runtime:
+        return self.runtimes.get(self.panel.adapter_id, self.runtime)
+
+    def _personal_catalog(self) -> Catalog:
+        application = self.applications.get(self.panel.adapter_id)
+        return application.adapter.catalog() if application else Catalog(self.panel.adapter_id, (), ())
+
+    def new_panel(self, adapter_id: str | None = None, path: Path | None = None):
+        """Create a personal panel for a registered adapter without hand-editing JSON."""
+        if adapter_id is None:
+            options = [(key, app.name) for key, app in self.applications.items()]
+            dialog = ChoiceDialog(self.root, options, title="New personal panel — choose adapter")
+            adapter_id = dialog.result
+            if not adapter_id:
+                return None
+        if adapter_id not in self.applications:
+            raise DocumentError("Select a registered adapter first.")
+        application = self.applications[adapter_id]
+        target = path or default_path().with_name(f"{adapter_id}-personal.json")
+        draft = Panel(title=f"{application.name} panel", adapter_id=adapter_id, columns=2,
+                      groups=(Group("actions", "Actions", ()),)).validated()
+
+        def apply(panel: Panel):
+            try:
+                save_panel(target, panel)
+            except (OSError, DocumentError) as exc:
+                messagebox.showerror("Save failed", str(exc), parent=self.root)
+                return False
+            self.panel, self.path = panel, target
+            if "panel" in self.workspace.tabs:
+                self.render()
+            self.open_personal_panel()
+            self.status.set(f"Personal panel saved to {self.path.name}")
+            return True
+
+        self.designer = Designer(self.root, draft, application.adapter.catalog(), apply)
+        return self.designer
+
     def refresh(self):
         """Change properties of existing widgets, never their position or identity."""
         if "panel" in self.workspace.tabs:
-            states = self.runtime.display(self.panel)
+            runtime = self._personal_runtime()
+            states = runtime.display(self.panel)
             for group in self.panel.groups:
                 for control in group.controls:
                     widget = self.widgets[control.id]
@@ -424,7 +464,8 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
-            self.connection.configure(text="Disconnect" if self.adapter.connected else "Connect")
+            snapshot = runtime.adapter.snapshot()
+            self.connection.configure(text="Disconnect" if snapshot.connected else "Connect")
         for adapter_id, status in self.catalog_status.values():
             snapshot = self.applications[adapter_id].adapter.snapshot()
             status.configure(text=snapshot.connection_label or ("Connected" if snapshot.connected else "Disconnected"))
@@ -443,11 +484,14 @@ class PanelWindow:
                         widget.configure(text=state.value)
 
     def invoke(self, control_id: str):
-        result = self.runtime.invoke(self.panel, control_id)
+        result = self._personal_runtime().invoke(self.panel, control_id)
         self.status.set(result.message)
         self.refresh()
 
     def toggle_connection(self):
+        if self.panel.adapter_id != "simulator":
+            self.status.set("Connection is managed by the selected application adapter.")
+            return
         self.adapter.connected = not self.adapter.connected
         self.status.set("Simulator connected" if self.adapter.connected else "Simulator disconnected")
         self.refresh()
@@ -494,10 +538,9 @@ class PanelWindow:
             self.status.set(f"Layout saved to {self.path.name}")
             return True
 
-        catalog = self.adapter.catalog()
-        if catalog.adapter_id != self.panel.adapter_id:
-            catalog = Catalog(self.panel.adapter_id, (), ())
-        Designer(self.root, self.panel, catalog, apply)
+        catalog = self._personal_catalog()
+        self.designer = Designer(self.root, self.panel, catalog, apply)
+        return self.designer
 
 
 class Designer(tk.Toplevel):
@@ -505,7 +548,7 @@ class Designer(tk.Toplevel):
 
     def __init__(self, root, panel: Panel, catalog: Catalog, apply):
         super().__init__(root)
-        self.title("MenuMenu — Edit layout")
+        self.title(f"MenuMenu — Edit layout ({catalog.adapter_id})")
         self.geometry("1120x610")
         self.minsize(720, 440)
         self.transient(root)
@@ -690,9 +733,9 @@ class Designer(tk.Toplevel):
 
 
 class ChoiceDialog(simpledialog.Dialog):
-    def __init__(self, parent, options):
+    def __init__(self, parent, options, title="Move to group"):
         self.options = options
-        super().__init__(parent, "Move to group")
+        super().__init__(parent, title)
 
     def body(self, master):
         self.choices = ttk.Combobox(master, state="readonly",
