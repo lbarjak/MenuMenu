@@ -2,6 +2,48 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [],
+  "pending": [
+    {
+      "id": "TASK-068",
+      "repository": "MenuMenu",
+      "ref": "task/068-vscode-personal-panels",
+      "path": "tasks/TASK-068.md",
+      "commit": "76ed2356f9c125c9195d11d00f5310f93b3b1a2f",
+      "content_sha256": "18db53176fc6838bf3933896943b649709409802d1e9aaf4dbf4a18f9d4c8dd4",
+      "capability_class": "host_implementation",
+      "bounds": {
+        "max_runtime_seconds": 1200,
+        "max_output_bytes": 16384
+      },
+      "author": "owner",
+      "actor": "chatgpt",
+      "created_utc": "2026-12-18T20:41:10Z",
+      "expires_utc": "2026-12-18T21:41:10Z",
+      "approval": {
+        "schema": "git_inbox_approval_v1",
+        "approval_id": "appr-20261218-task-068",
+        "decision": "approved",
+        "task_id": "TASK-068",
+        "repository": "MenuMenu",
+        "ref": "task/068-vscode-personal-panels",
+        "path": "tasks/TASK-068.md",
+        "commit": "76ed2356f9c125c9195d11d00f5310f93b3b1a2f",
+        "content_sha256": "18db53176fc6838bf3933896943b649709409802d1e9aaf4dbf4a18f9d4c8dd4",
+        "capability_class": "host_implementation",
+        "max_runtime_seconds": 1200,
+        "max_output_bytes": 16384,
+        "approved_effects": [
+          "analysis_readonly",
+          "host_build",
+          "project_source_edit",
+          "report_push"
+        ],
+        "scope": "Implement generic personal panel editor for simulator and VS Code, isolated GUI regression tests and report. No live VS Code, privilege changes, installed watcher or other project edits.",
+        "owner_decision": "Owner authorized MenuMenu development and continued autonomous low-risk work.",
+        "recorded_utc": "2026-12-18T20:41:10Z",
+        "expires_utc": "2026-12-18T21:41:10Z"
+      }
+    }
+  ],
   "control": null
 }
