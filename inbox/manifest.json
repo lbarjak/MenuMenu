@@ -1,0 +1,7 @@
+{
+  "schema": "git_inbox_manifest_v2",
+  "version": 2,
+  "inbox_ref": "refs/heads/inbox/t590",
+  "pending": [],
+  "control": null
+}
