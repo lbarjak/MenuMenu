@@ -4,44 +4,43 @@
   "inbox_ref": "refs/heads/inbox/t590",
   "pending": [
     {
-      "id": "TASK-069",
+      "id": "TASK-070",
       "repository": "MenuMenu",
-      "ref": "task/069-panel-live-test",
-      "path": "tasks/TASK-069.md",
-      "commit": "bdeaf2de3a60f446f85a6ea27d6dc15d94ef542f",
-      "content_sha256": "70438e9ec3407b85ae689ed003982face96518ed0889ecfb515f9d04ef6fd24b",
+      "ref": "task/070-owner-panel-preview",
+      "path": "tasks/TASK-070.md",
+      "commit": "317b73773997befdaba991c0c2f7e7bd25fe35a3",
+      "content_sha256": "d00d328a6e56282a5acad30a12869489704c1fa4b5651711f588c1e20f32f8f6",
       "capability_class": "host_implementation",
       "bounds": {
-        "max_runtime_seconds": 1200,
+        "max_runtime_seconds": 600,
         "max_output_bytes": 16384
       },
       "author": "owner",
       "actor": "chatgpt",
-      "created_utc": "2026-12-18T20:44:55Z",
-      "expires_utc": "2026-12-18T21:44:55Z",
+      "created_utc": "2026-12-18T20:49:40Z",
+      "expires_utc": "2026-12-18T21:49:40Z",
       "approval": {
         "schema": "git_inbox_approval_v1",
-        "approval_id": "appr-20261218-task-069",
+        "approval_id": "appr-20261218-task-070",
         "decision": "approved",
-        "task_id": "TASK-069",
+        "task_id": "TASK-070",
         "repository": "MenuMenu",
-        "ref": "task/069-panel-live-test",
-        "path": "tasks/TASK-069.md",
-        "commit": "bdeaf2de3a60f446f85a6ea27d6dc15d94ef542f",
-        "content_sha256": "70438e9ec3407b85ae689ed003982face96518ed0889ecfb515f9d04ef6fd24b",
+        "ref": "task/070-owner-panel-preview",
+        "path": "tasks/TASK-070.md",
+        "commit": "317b73773997befdaba991c0c2f7e7bd25fe35a3",
+        "content_sha256": "d00d328a6e56282a5acad30a12869489704c1fa4b5651711f588c1e20f32f8f6",
         "capability_class": "host_implementation",
-        "max_runtime_seconds": 1200,
+        "max_runtime_seconds": 600,
         "max_output_bytes": 16384,
         "approved_effects": [
           "analysis_readonly",
           "host_build",
-          "project_source_edit",
           "report_push"
         ],
-        "scope": "Non-destructive panel creation fix, full GUI tests, benign live VS Code smoke only in prepared test workspace. No arbitrary commands, global settings, root, trust or other project edits.",
+        "scope": "Open tested MenuMenu GUI for owner on existing isolated test host and saved panel. Keep normal VS Code, user files and settings untouched. No source, trust or privilege edits.",
         "owner_decision": "Owner authorized MenuMenu development and prepared separate VS Code test workspace.",
-        "recorded_utc": "2026-12-18T20:44:55Z",
-        "expires_utc": "2026-12-18T21:44:55Z"
+        "recorded_utc": "2026-12-18T20:49:40Z",
+        "expires_utc": "2026-12-18T21:49:40Z"
       }
     }
   ],
