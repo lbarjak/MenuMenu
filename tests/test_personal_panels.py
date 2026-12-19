@@ -12,6 +12,7 @@ from menumenu.model import Control, DocumentError, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.storage import load_panel, save_new_panel, save_panel
 from menumenu_vscode.adapter import VSCodeAdapter
+from menumenu.simulator import demo_panel
 
 try:
     import tkinter as tk
@@ -247,6 +248,103 @@ class PersonalPanelGuiTests(unittest.TestCase):
         self.root.update_idletasks()
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
         self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
+
+    def test_multiple_personal_tabs_keep_independent_controls_and_shared_adapter_state(self):
+        first = self.dir / "first.json"
+        second = self.dir / "second.json"
+        save_panel(first, demo_panel())
+        vscode = Panel("Editor", "vscode", 1, (Group("g", "Actions", (
+            Control("start-button", "Explorer", "action", "workbench.view.explorer"),)),)).validated()
+        save_panel(second, vscode)
+        first_before, second_before = first.read_bytes(), second.read_bytes()
+        first_key = self.window.open_panel(first)
+        first_widgets = dict(self.window.widgets)
+        second_key = self.window.open_panel(second)
+        second_widgets = dict(self.window.widgets)
+        self.assertNotEqual(first_key, second_key)
+        self.assertEqual(self.window.workspace.active, second_key)
+        self.assertIn(first_key, self.window.workspace.tabs)
+        self.assertIn(second_key, self.window.workspace.tabs)
+        self.assertIsNot(first_widgets["start-button"], second_widgets["start-button"])
+        adapter = self.application.adapter
+        with patch.object(adapter, "snapshot", return_value=Snapshot(
+                True, frozenset({"workbench.view.explorer"}), {})), \
+             patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+            self.window.refresh()
+            # Even a hidden view's button retains its original document and adapter.
+            first_widgets["start-button"].invoke()
+            self.assertEqual(self.window.adapter.phase, "Running")
+            self.assertEqual(first_widgets["phase-field"].cget("text"), "Running")
+            invoke.assert_not_called()
+            self.window.workspace.select(first_key)
+            second_widgets["start-button"].invoke()
+            invoke.assert_called_once_with("workbench.view.explorer")
+            self.assertEqual(self.window.adapter.phase, "Running")
+        self.assertEqual(first.read_bytes(), first_before)
+        self.assertEqual(second.read_bytes(), second_before)
+
+    def test_editing_one_tab_does_not_change_other_file_or_widgets(self):
+        first = self.dir / "first.json"
+        second = self.dir / "second.json"
+        save_panel(first, demo_panel())
+        save_panel(second, Panel("Second", "vscode", 1, ()).validated())
+        before = first.read_bytes()
+        first_key = self.window.open_panel(first)
+        first_widgets = dict(self.window.widgets)
+        second_key = self.window.open_panel(second)
+        edit = self.window.edit(second_key)
+        edit.panel_title.set("Renamed")
+        self.window.workspace.select(first_key)
+        edit.save()
+        self.assertEqual(self.window.workspace.active, second_key)
+        self.assertEqual(self.window.workspace.tabs[second_key].label, "Renamed")
+        self.assertEqual(self.window.personal_views[first_key].widgets, first_widgets)
+        self.assertEqual(first.read_bytes(), before)
+        self.assertEqual(load_panel(second).title, "Renamed")
+
+    def test_duplicate_path_and_save_as_copy_have_correct_identity(self):
+        source = self.dir / "source.json"
+        copy = self.dir / "copy.json"
+        alias = self.dir / "alias.json"
+        save_panel(source, demo_panel())
+        alias.symlink_to(source)
+        first_key = self.window.open_panel(source)
+        widgets = dict(self.window.widgets)
+        self.assertEqual(self.window.open_panel(alias), first_key)
+        self.assertEqual(self.window.widgets, widgets)
+        copy_key = self.window.save_as(copy)
+        self.assertNotEqual(copy_key, first_key)
+        self.assertIn(first_key, self.window.workspace.tabs)
+        self.assertIn(copy_key, self.window.workspace.tabs)
+        self.assertNotEqual(self.window.workspace.tabs[first_key].label,
+                            self.window.workspace.tabs[copy_key].label)
+        self.assertEqual(load_panel(source), load_panel(copy))
+        self.assertEqual(self.window.personal_views[first_key].widgets, widgets)
+        self.window.workspace.close(copy_key)
+        self.assertTrue(copy.exists())
+        self.assertNotIn(copy_key, self.window.personal_views)
+        self.window.open_personal_panel(copy_key)
+        self.assertEqual(self.window.workspace.active, copy_key)
+        self.assertEqual(self.window.path, copy)
+
+    def test_conventional_saved_panels_appear_on_home_after_restart(self):
+        one = self.dir / "vscode-personal.json"
+        two = self.dir / "vscode-personal-2.json"
+        broken = self.dir / "vscode-personal-3.json"
+        save_panel(one, Panel("One", "vscode", 1, ()).validated())
+        save_panel(two, Panel("Two", "vscode", 1, ()).validated())
+        broken.write_text("{bad", encoding="utf-8")
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        reopened = PanelWindow(root, self.dir / "panel.json", self.dir / "preferences-second.json",
+                               applications=(self.application,))
+        keys = reopened.personal_tree.get_children()
+        self.assertEqual(len(keys), 2)
+        self.assertEqual({reopened.personal_tree.item(k, "text") for k in keys}, {"One", "Two"})
+        for key in keys:
+            reopened.open_personal_panel(key)
+        self.assertTrue(all(k in reopened.workspace.tabs for k in keys))
+        self.assertEqual(broken.read_text(), "{bad")
 
     def test_unknown_and_offline_bindings_visible_roundtrip_and_not_invokable(self):
         panel = Panel("Legacy panel", "vscode", 2, (

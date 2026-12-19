@@ -14,10 +14,26 @@ designer binds controls only to declared catalog entries.
 4. Use **Add group**, **Add control**, **Edit selected**, **Move up/down**, **Move to group**
    (`Move to group`), **Remove selected** and the title/column fields to arrange the panel.
    The live preview is inert: preview buttons never execute actions.
-5. **Save layout** writes the panel atomically to the panel file and reopens it in My panel.
+5. **Save layout** writes the panel atomically to its own file and opens a separate named tab.
    **Cancel** (or closing the designer) discards all changes without touching the saved file.
 6. Later, **☰ → File → Open panel…** opens any saved personal panel without hand-editing JSON;
    **☰ → Panel → Edit layout…** reopens the designer using the panel's bound adapter catalog.
+
+## Work with multiple personal panels
+
+- Open or create multiple panel files; each has its own tab, layout, widgets and file.
+  Selecting a tab updates the personal-panel target used by Home's Panel and File menus.
+  **Edit layout** on a panel always edits that panel, regardless of other open tabs.
+- Opening the same canonical file again selects the existing tab instead of creating a
+  duplicate. Different files remain independent even if their titles or control IDs match.
+- Closing a tab only closes the view; it never deletes or changes the saved panel. Home
+  lists other known panels by title and filename for reopening. On startup, valid
+  conventional `*-personal.json` and `*-personal-*.json` files in the configuration
+  directory are also listed; other files can be opened through **File → Open panel…**.
+- **Save panel as…** opens the saved copy in its own tab, keeps the source panel open and
+  requires confirmation before replacing another existing file. No panel schema change.
+- Panels connected to the same adapter share live application state, but their layouts and
+  saved files remain independent. Panels from different adapters can be open at once.
 
 ## Offline, unknown and unavailable bindings
 

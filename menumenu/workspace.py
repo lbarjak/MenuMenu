@@ -108,10 +108,12 @@ class Tab:
 class Workspace(ttk.Frame):
     """Owns pages; selecting a tab never recreates its content."""
 
-    def __init__(self, parent, mode="wrap", on_close=None):
+    def __init__(self, parent, mode="wrap", on_close=None, on_select=None):
         super().__init__(parent)
         self.mode = mode
         self.on_close = on_close
+        self.on_select = on_select
+        self._skin = DARK
         self.tabs: dict[str, Tab] = {}
         self.active: str | None = None
         bar = ttk.Frame(self)
@@ -141,6 +143,7 @@ class Workspace(ttk.Frame):
         page = ttk.Frame(self.pages)
         container = TabSurface(self.canvas, label, lambda: self.select(key),
                                lambda: self.close(key))
+        container.apply_skin(self._skin)
         window = self.canvas.create_window((0, 0), anchor="nw", window=container)
         self.tabs[key] = Tab(label, page, container, window)
         self.select(key)
@@ -152,6 +155,8 @@ class Workspace(ttk.Frame):
             return
         self.hide_current_page()
         self.active = key
+        if self.on_select is not None:
+            self.on_select(key)
         self.tabs[key].page.pack(fill="both", expand=True)
         self.update_styles()
         self.update_menu()
@@ -169,6 +174,7 @@ class Workspace(ttk.Frame):
             tab.container.set_active(key == self.active)
 
     def apply_skin(self, skin: Palette):
+        self._skin = skin
         self.canvas.configure(background=skin.surface_alt)
         self.home_tab.apply_skin(skin)
         for key, tab in self.tabs.items():
@@ -180,6 +186,21 @@ class Workspace(ttk.Frame):
         self.home.pack(fill="both", expand=True)
         self.update_styles()
         self.update_menu()
+
+    def rename(self, key: str, label: str):
+        tab = self.tabs.get(key)
+        if tab is None or tab.label == label:
+            return
+        container = TabSurface(self.canvas, label, lambda: self.select(key),
+                               lambda: self.close(key))
+        container.apply_skin(self._skin)
+        container.set_active(key == self.active)
+        self.canvas.itemconfigure(tab.window, window=container)
+        tab.container.destroy()
+        tab.container = container
+        tab.label = label
+        self.update_menu()
+        self.schedule_reflow()
 
     def close(self, key: str):
         tab = self.tabs.get(key)

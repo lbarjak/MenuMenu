@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 from menumenu.adapter import Application, Catalog
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
-from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS
+from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
@@ -79,11 +79,26 @@ def catalog_pages(label: str, adapter_id: str, controls: tuple[Control, ...]) ->
     return tuple(pages)
 
 
+@dataclass
+class PersonalDocument:
+    path: Path
+    panel: Panel
+
+
+@dataclass
+class PersonalView:
+    title: ttk.Label
+    connection: ttk.Button
+    canvas: tk.Canvas
+    grid: ttk.Frame
+    grid_window: int
+    widgets: dict[str, ttk.Widget] = field(default_factory=dict)
+
+
 class PanelWindow:
     def __init__(self, root: tk.Tk, panel_path: Path, settings_path: Path | None = None,
                  applications: tuple[Application, ...] = ()):
         self.root = root
-        self.path = panel_path
         self.settings_path = settings_path or default_path().with_name("preferences.json")
         self.theme = ThemePlayer(self.settings_path.with_name("menu-menu.mp3"))
         self.root.bind("<Destroy>", self._stop_theme_on_exit, add="+")
@@ -111,8 +126,10 @@ class PanelWindow:
         self.catalog_search_traces = {}
         self._poll = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
-        self.panel = demo_panel()
-        self.widgets: dict[str, ttk.Widget] = {}
+        self.personal_documents: dict[str, PersonalDocument] = {
+            "panel": PersonalDocument(panel_path.resolve(), demo_panel())}
+        self.personal_views: dict[str, PersonalView] = {}
+        self._personal_key = "panel"
         self.root.title("MenuMenu")
         self.root.geometry("790x540")
         self.root.minsize(360, 260)
@@ -122,10 +139,12 @@ class PanelWindow:
         self._apply_skin_visuals()
         if self.path.exists():
             try:
-                self.panel = load_panel(self.path)
+                self.personal_documents["panel"].panel = load_panel(self.path)
             except (OSError, DocumentError) as exc:
                 messagebox.showerror("Panel could not be opened", f"{exc}\n\nThe sample panel will be shown. Your file has not been changed.", parent=root)
-                self.path = default_path().with_name("recovered-panel.json")
+                self.personal_documents["panel"].path = default_path().with_name("recovered-panel.json").resolve()
+        self._discover_saved_panels()
+        self._refresh_personal_home()
         self.workspace.show_home()
         if applications:
             self._poll = self.root.after(1000, self._poll_catalogs)
@@ -166,7 +185,7 @@ class PanelWindow:
         view_menu.add_separator()
         view_menu.add_command(label="Edit command catalog...", command=self.choose_taxonomy)
         sim_menu = add_menu("Simulator")
-        sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
+        sim_menu.add_command(label="Connect / disconnect", command=self.toggle_simulator)
         self.workspace.tab_menu = add_menu("Open tabs")
         # About is a direct navigation item, not a second-level dialog.
         self.about_button = tk.Button(self.home_menu, text="About", command=self.open_about,
@@ -178,7 +197,7 @@ class PanelWindow:
 
     def _layout(self):
         self.palette = skins.configure(self.root, self.skin_id.get())
-        self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed)
+        self.workspace = Workspace(self.root, self.tab_mode.get(), self._tab_closed, self._tab_selected)
         self.workspace.pack(fill="both", expand=True)
         home = self.workspace.home
         self.home_menu = tk.Frame(home, background=self.palette.surface_alt)
@@ -194,7 +213,22 @@ class PanelWindow:
                 anchor="w", padx=16, pady=(0, 4))
         ttk.Label(home, text="Personal panels", style="HomeTitle.TLabel",
                   padding=(16, 12, 12, 6)).pack(anchor="w")
-        ttk.Button(home, text="My panel", command=self.open_personal_panel).pack(anchor="w", padx=16)
+        ttk.Button(home, text="My panel", command=lambda: self.open_personal_panel("panel")).pack(anchor="w", padx=16)
+        self.personal_list = ttk.Frame(home, padding=(16, 6, 16, 0))
+        self.personal_tree = ttk.Treeview(self.personal_list, columns=("file",), show="tree headings",
+                                           selectmode="browse", height=4)
+        self.personal_tree.heading("#0", text="Panel")
+        self.personal_tree.heading("file", text="File")
+        self.personal_tree.column("#0", width=265, minwidth=120)
+        self.personal_tree.column("file", width=225, minwidth=100)
+        self.personal_tree.pack(side="left", fill="both", expand=True)
+        personal_scroll = ttk.Scrollbar(self.personal_list, orient="vertical", command=self.personal_tree.yview)
+        personal_scroll.pack(side="right", fill="y")
+        self.personal_tree.configure(yscrollcommand=personal_scroll.set)
+        self.personal_tree.bind("<ButtonRelease-1>", lambda event: self.open_personal_panel(
+            self.personal_tree.identify_row(event.y)) if self.personal_tree.identify_row(event.y) else None)
+        self.personal_tree.bind("<Return>", lambda _: self.open_personal_panel(
+            self.personal_tree.selection()[0]) if self.personal_tree.selection() else None)
         status_frame = ttk.Frame(self.root, padding=(14, 8))
         status_frame.pack(fill="x")
         self.status_entry = tk.Entry(status_frame, textvariable=self.status, state="readonly",
@@ -211,8 +245,8 @@ class PanelWindow:
     def _apply_skin_visuals(self):
         self.palette = skins.configure(self.root, self.skin_id.get())
         self.root._menumenu_skin = self.palette
-        if hasattr(self, "canvas"):
-            self.canvas.configure(background=self.palette.bg)
+        for view in self.personal_views.values():
+            view.canvas.configure(background=self.palette.bg)
         for canvas in getattr(self, "catalog_canvases", {}).values():
             if canvas.winfo_exists():
                 canvas.configure(background=self.palette.bg)
@@ -342,37 +376,118 @@ class PanelWindow:
             self.catalog_search_entries.pop(adapter_id, None)
         if key == "about":
             self.theme.stop()
-        if key == "panel":
-            self.widgets.clear()
+        self.personal_views.pop(key, None)
 
-    def open_personal_panel(self):
-        if "panel" in self.workspace.tabs:
-            self.workspace.select("panel")
+    def _tab_selected(self, key):
+        if key in self.personal_documents:
+            self._personal_key = key
+
+    @property
+    def panel(self):
+        return self.personal_documents[self._personal_key].panel
+
+    @property
+    def path(self):
+        return self.personal_documents[self._personal_key].path
+
+    @property
+    def widgets(self):
+        view = self.personal_views.get(self._personal_key)
+        return view.widgets if view is not None else {}
+
+    @property
+    def title(self):
+        return self.personal_views[self._personal_key].title
+
+    @property
+    def grid(self):
+        return self.personal_views[self._personal_key].grid
+
+    def _panel_key_for_path(self, path: Path) -> str | None:
+        canonical = path.resolve()
+        return next((key for key, doc in self.personal_documents.items() if doc.path == canonical), None)
+
+    def _register_personal(self, path: Path, panel: Panel) -> str:
+        path = path.resolve()
+        key = self._panel_key_for_path(path) or f"personal:{new_id()}"
+        self.personal_documents[key] = PersonalDocument(path, panel)
+        self._refresh_personal_home()
+        if key in self.personal_views:
+            self.render(key)
+        return key
+
+    def _discover_saved_panels(self):
+        # Only the application's conventional per-adapter personal filenames,
+        # never arbitrary configuration documents or directories.
+        directory = self.settings_path.parent
+        paths = {p for pattern in ("*-personal.json", "*-personal-*.json")
+                 for p in directory.glob(pattern)}
+        for path in sorted(paths):
+            try:
+                if not path.is_file() or self._panel_key_for_path(path) is not None:
+                    continue
+                panel = load_panel(path)
+            except (OSError, DocumentError, RuntimeError):
+                continue
+            self.personal_documents[f"personal:{new_id()}"] = PersonalDocument(path.resolve(), panel)
+
+    def _tab_label(self, key: str) -> str:
+        if key == "panel":
+            return "My panel"
+        doc = self.personal_documents[key]
+        same = [other for other in self.personal_documents.values() if other.panel.title == doc.panel.title]
+        if len(same) == 1 and doc.panel.title != "My panel":
+            return doc.panel.title
+        same_filename = sum(other.path.name == doc.path.name for other in same)
+        suffix = str(doc.path) if same_filename > 1 else doc.path.name
+        return f"{doc.panel.title} ({suffix})"
+
+    def _refresh_personal_home(self):
+        tree = self.personal_tree
+        if tree.get_children():
+            tree.delete(*tree.get_children())
+        for key, doc in self.personal_documents.items():
+            if key != "panel":
+                tree.insert("", "end", iid=key, text=doc.panel.title, values=(doc.path.name,))
+            self.workspace.rename(key, self._tab_label(key))
+        if tree.get_children():
+            tree.configure(height=min(5, len(tree.get_children())))
+            self.personal_list.pack(fill="both", expand=True)
+        else:
+            self.personal_list.pack_forget()
+
+    def open_personal_panel(self, key=None):
+        key = key or self._personal_key
+        if key not in self.personal_documents:
             return
-        panel_page = self.workspace.add("panel", "My panel")
+        if key in self.workspace.tabs:
+            self.workspace.select(key)
+            return
+        panel_page = self.workspace.add(key, self._tab_label(key))
         toolbar = ttk.Frame(panel_page, padding=(12, 8))
         toolbar.pack(fill="x")
-        self.title = ttk.Label(toolbar, font=("TkDefaultFont", 13, "bold"))
-        self.title.pack(side="left")
-        ttk.Button(toolbar, text="Edit layout", command=self.edit).pack(side="right")
-        self.connection = ttk.Button(toolbar, text="Disconnect", command=self.toggle_connection)
-        self.connection.pack(side="right", padx=(0, 6))
+        title = ttk.Label(toolbar, font=("TkDefaultFont", 13, "bold"))
+        title.pack(side="left")
+        ttk.Button(toolbar, text="Edit layout", command=lambda: self.edit(key)).pack(side="right")
+        connection = ttk.Button(toolbar, text="Disconnect", command=lambda: self.toggle_connection(key))
+        connection.pack(side="right", padx=(0, 6))
         body = ttk.Frame(panel_page)
         body.pack(fill="both", expand=True, padx=8)
-        self.canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
-        vs = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
-        hs = ttk.Scrollbar(body, orient="horizontal", command=self.canvas.xview)
-        self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+        canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
+        vs = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        hs = ttk.Scrollbar(body, orient="horizontal", command=canvas.xview)
+        canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
         body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
+        canvas.grid(row=0, column=0, sticky="nsew")
         vs.grid(row=0, column=1, sticky="ns")
         hs.grid(row=1, column=0, sticky="ew")
-        self.grid = ttk.Frame(self.canvas, padding=8)
-        self.grid_window = self.canvas.create_window((0, 0), window=self.grid, anchor="nw")
-        self.grid.bind("<Configure>", self._resize_canvas)
-        self.canvas.bind("<Configure>", self._resize_canvas)
-        self.render()
+        grid = ttk.Frame(canvas, padding=8)
+        grid_window = canvas.create_window((0, 0), window=grid, anchor="nw")
+        self.personal_views[key] = PersonalView(title, connection, canvas, grid, grid_window)
+        grid.bind("<Configure>", lambda event: self._resize_canvas(key))
+        canvas.bind("<Configure>", lambda event: self._resize_canvas(key))
+        self.render(key)
 
     def change_tab_mode(self):
         self.workspace.set_mode(self.tab_mode.get())
@@ -749,26 +864,34 @@ class PanelWindow:
 
         show_page(0)
 
-    def _resize_canvas(self, _event=None):
-        width = max(self.canvas.winfo_width(), self.grid.winfo_reqwidth())
-        self.canvas.itemconfigure(self.grid_window, width=width)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-
-    def render(self):
-        """Rebuild only when the user explicitly edits or opens a panel."""
-        if "panel" not in self.workspace.tabs:
+    def _resize_canvas(self, key):
+        view = self.personal_views.get(key)
+        if view is None:
             return
-        self.title.configure(text=f"{self.panel.title} ({self.panel.adapter_id})")
-        self.widgets = render_controls(self.grid, self.panel, self.invoke)
+        width = max(view.canvas.winfo_width(), view.grid.winfo_reqwidth())
+        view.canvas.itemconfigure(view.grid_window, width=width)
+        view.canvas.configure(scrollregion=view.canvas.bbox("all"))
+
+    def render(self, key=None):
+        """Rebuild only the explicitly edited/opened personal panel."""
+        key = key or self._personal_key
+        view = self.personal_views.get(key)
+        if view is None:
+            return
+        panel = self.personal_documents[key].panel
+        view.title.configure(text=f"{panel.title} ({panel.adapter_id})")
+        view.widgets = render_controls(view.grid, panel, lambda control_id: self.invoke(control_id, key))
         self.refresh()
-        self._resize_canvas()
+        self._resize_canvas(key)
 
-    def _personal_runtime(self) -> Runtime:
-        return self.runtimes.get(self.panel.adapter_id, self.runtime)
+    def _personal_runtime(self, key=None) -> Runtime:
+        panel = self.personal_documents[key or self._personal_key].panel
+        return self.runtimes.get(panel.adapter_id, self.runtime)
 
-    def _personal_catalog(self) -> Catalog:
-        application = self.applications.get(self.panel.adapter_id)
-        return application.adapter.catalog() if application else Catalog(self.panel.adapter_id, (), ())
+    def _personal_catalog(self, key=None) -> Catalog:
+        panel = self.personal_documents[key or self._personal_key].panel
+        application = self.applications.get(panel.adapter_id)
+        return application.adapter.catalog() if application else Catalog(panel.adapter_id, (), ())
 
     def _next_panel_path(self, adapter_id: str) -> Path:
         base = default_path().with_name(f"{adapter_id}-personal.json")
@@ -801,6 +924,7 @@ class PanelWindow:
             if choose_path and candidate.exists():
                 candidate = self._next_panel_path(adapter_id)
             try:
+                candidate = candidate.resolve()
                 if candidate.exists():
                     replace_ok = messagebox.askyesno(
                         "Replace existing panel?",
@@ -811,14 +935,12 @@ class PanelWindow:
                     save_panel(candidate, panel)
                 else:
                     save_new_panel(candidate, panel)
-            except (OSError, DocumentError) as exc:
+            except (OSError, DocumentError, RuntimeError) as exc:
                 messagebox.showerror("Save failed", f"{exc}\n\nYour draft remains open.", parent=self.root)
                 return False
-            self.panel, self.path = panel, candidate
-            if "panel" in self.workspace.tabs:
-                self.render()
-            self.open_personal_panel()
-            self.status.set(f"Personal panel saved to {self.path.name}")
+            key = self._register_personal(candidate, panel)
+            self.open_personal_panel(key)
+            self.status.set(f"Personal panel saved to {candidate.name}")
             return True
 
         self.designer = Designer(self.root, draft, application.adapter.catalog(), apply)
@@ -826,19 +948,27 @@ class PanelWindow:
 
     def refresh(self):
         """Change properties of existing widgets, never their position or identity."""
-        if "panel" in self.workspace.tabs:
-            runtime = self._personal_runtime()
-            states = runtime.display(self.panel)
-            for group in self.panel.groups:
+        for key, view in self.personal_views.items():
+            panel = self.personal_documents[key].panel
+            runtime = self._personal_runtime(key)
+            states = runtime.display(panel)
+            for group in panel.groups:
                 for control in group.controls:
-                    widget = self.widgets[control.id]
+                    widget = view.widgets[control.id]
                     state = states[control.id]
                     if control.kind == "action":
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
             snapshot = runtime.adapter.snapshot()
-            self.connection.configure(text="Disconnect" if snapshot.connected else "Connect")
+            if panel.adapter_id == "simulator":
+                view.connection.state(["!disabled"])
+                view.connection.configure(text="Disconnect" if snapshot.connected else "Connect")
+            else:
+                view.connection.state(["disabled"])
+                view.connection.configure(text=snapshot.connection_label or
+                                          ("Connected" if snapshot.connected and panel.adapter_id in self.runtimes else "Disconnected"))
+
         for adapter_id, status in self.catalog_status.values():
             snapshot = self.applications[adapter_id].adapter.snapshot()
             status.configure(text=snapshot.connection_label or ("Connected" if snapshot.connected else "Disconnected"))
@@ -856,63 +986,86 @@ class PanelWindow:
                     else:
                         widget.configure(text=state.value)
 
-    def invoke(self, control_id: str):
-        result = self._personal_runtime().invoke(self.panel, control_id)
+    def invoke(self, control_id: str, key=None):
+        key = key or self._personal_key
+        panel = self.personal_documents[key].panel
+        result = self._personal_runtime(key).invoke(panel, control_id)
         self.status.set(result.message)
         self.refresh()
 
-    def toggle_connection(self):
-        if self.panel.adapter_id != "simulator":
+    def toggle_connection(self, key=None):
+        panel = self.personal_documents[key or self._personal_key].panel
+        if panel.adapter_id != "simulator":
             self.status.set("Connection is managed by the selected application adapter.")
             return
+        self.toggle_simulator()
+
+    def toggle_simulator(self):
         self.adapter.connected = not self.adapter.connected
         self.status.set("Simulator connected" if self.adapter.connected else "Simulator disconnected")
         self.refresh()
 
-    def open_panel(self):
-        path = filedialog.askopenfilename(parent=self.root, title="Open panel", filetypes=[("Panel JSON", "*.json")])
+    def open_panel(self, path=None):
+        path = path or filedialog.askopenfilename(parent=self.root, title="Open panel", filetypes=[("Panel JSON", "*.json")])
         if not path:
             return
         try:
-            panel = load_panel(Path(path))
-        except (OSError, DocumentError) as exc:
+            path = Path(path).resolve()
+            key = self._panel_key_for_path(path)
+            if key is not None and key in self.personal_views:
+                self.open_personal_panel(key)
+                return key
+            panel = load_panel(path)
+        except (OSError, DocumentError, RuntimeError) as exc:
             messagebox.showerror("Open failed", str(exc), parent=self.root)
             return
-        self.panel, self.path = panel, Path(path)
-        if "panel" in self.workspace.tabs:
-            self.render()
-        self.open_personal_panel()
-        self.status.set(f"Opened {self.path.name}")
+        key = self._register_personal(path, panel)
+        self.open_personal_panel(key)
+        self.status.set(f"Opened {path.name}")
+        return key
 
-    def save_as(self):
-        path = filedialog.asksaveasfilename(parent=self.root, title="Save panel as", defaultextension=".json",
+    def save_as(self, path=None):
+        source = self.personal_documents[self._personal_key]
+        path = path or filedialog.asksaveasfilename(parent=self.root, title="Save panel as", defaultextension=".json",
                                           filetypes=[("Panel JSON", "*.json")])
-        if path:
-            try:
-                save_panel(Path(path), self.panel)
-            except (OSError, DocumentError) as exc:
-                messagebox.showerror("Save failed", str(exc), parent=self.root)
+        if not path:
+            return
+        try:
+            path = Path(path).resolve()
+            if path.exists():
+                if path != source.path and not messagebox.askyesno(
+                        "Replace existing panel?", f"{path.name} already exists. Replace its contents?", parent=self.root):
+                    return
+                save_panel(path, source.panel)
             else:
-                self.path = Path(path)
-                self.status.set(f"Saved {self.path.name}")
+                save_new_panel(path, source.panel)
+        except (OSError, DocumentError, RuntimeError) as exc:
+            messagebox.showerror("Save failed", str(exc), parent=self.root)
+            return
+        key = self._register_personal(path, source.panel)
+        self.open_personal_panel(key)
+        self.status.set(f"Saved {path.name}")
+        return key
 
-    def edit(self):
-        # The designer edits an immutable draft. Cancel leaves the runtime intact.
+    def edit(self, key=None):
+        # Bind the draft to its own document, never whichever tab is selected later.
+        key = key or self._personal_key
+        document = self.personal_documents[key]
+
         def apply(draft: Panel):
             try:
-                save_panel(self.path, draft)
+                save_panel(document.path, draft)
             except (OSError, DocumentError) as exc:
                 messagebox.showerror("Save failed", str(exc), parent=self.root)
                 return False
-            self.panel = draft
-            if "panel" in self.workspace.tabs:
-                self.render()
-            self.open_personal_panel()
-            self.status.set(f"Layout saved to {self.path.name}")
+            document.panel = draft
+            self._refresh_personal_home()
+            self.render(key)
+            self.open_personal_panel(key)
+            self.status.set(f"Layout saved to {document.path.name}")
             return True
 
-        catalog = self._personal_catalog()
-        self.designer = Designer(self.root, self.panel, catalog, apply)
+        self.designer = Designer(self.root, document.panel, self._personal_catalog(key), apply)
         return self.designer
 
 
