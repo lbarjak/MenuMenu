@@ -2,6 +2,47 @@
   "schema": "git_inbox_manifest_v2",
   "version": 2,
   "inbox_ref": "refs/heads/inbox/t590",
-  "pending": [],
+  "pending": [
+    {
+      "id": "TASK-074",
+      "repository": "MenuMenu",
+      "ref": "task/074-orchestrator-handoff",
+      "path": "tasks/TASK-074.md",
+      "commit": "4775f0e044867883eb289c7af845630deb6862f2",
+      "content_sha256": "3ac311a2374793a9b3c184bf9dbb9927f484b8bfd2e8b0049a4b03b435cf2224",
+      "capability_class": "host_implementation",
+      "bounds": {
+        "max_runtime_seconds": 600,
+        "max_output_bytes": 16384
+      },
+      "author": "owner",
+      "actor": "chatgpt",
+      "created_utc": "2026-12-19T10:09:32Z",
+      "expires_utc": "2026-12-19T11:09:32Z",
+      "approval": {
+        "schema": "git_inbox_approval_v1",
+        "approval_id": "appr-20261219-task-074",
+        "decision": "approved",
+        "task_id": "TASK-074",
+        "repository": "MenuMenu",
+        "ref": "task/074-orchestrator-handoff",
+        "path": "tasks/TASK-074.md",
+        "commit": "4775f0e044867883eb289c7af845630deb6862f2",
+        "content_sha256": "3ac311a2374793a9b3c184bf9dbb9927f484b8bfd2e8b0049a4b03b435cf2224",
+        "capability_class": "host_implementation",
+        "max_runtime_seconds": 600,
+        "max_output_bytes": 16384,
+        "approved_effects": [
+          "analysis_readonly",
+          "host_build",
+          "report_push"
+        ],
+        "scope": "Existing authorized mailbox handoff to AO; verified report/ack; no trust/permission or app source edits.",
+        "owner_decision": "Continue supervision repair.",
+        "recorded_utc": "2026-12-19T10:09:32Z",
+        "expires_utc": "2026-12-19T11:09:32Z"
+      }
+    }
+  ],
   "control": null
 }
