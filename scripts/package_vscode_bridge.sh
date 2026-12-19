@@ -40,8 +40,12 @@ with ZipFile(archive) as package:
                   "extensionKind", "activationEvents", "contributes"):
         assert actual[field] == expected[field], f"manifest mismatch: {field}"
     assert (actual["publisher"], actual["name"]) == ("menumenu", "menumenu-bridge")
-    for filename in ("extension.js", "bridge.js", "providers.js", "commands.json", "README.md"):
+    for filename in ("extension.js", "bridge.js", "providers.js", "commands.json"):
         assert package.read("extension/" + filename) == (source / filename).read_bytes(), filename
+    readmes = [p for p in names if p.lower() == "extension/readme.md"]
+    assert len(readmes) == 1, "README missing or duplicated"
+    readme = package.read(readmes[0]).decode("utf-8")
+    assert "MenuMenu Bridge" in readme and "https://github.com/lbarjak/MenuMenu/" in readme, "README content missing"
     assert any(package.read(p) == license_file.read_bytes()
                for p in names if p in ("extension/LICENSE", "extension/LICENSE.txt")), "license missing"
     runtime = {p for p in names if p.startswith("extension/") and p.endswith((".js", ".json"))}
