@@ -17,7 +17,8 @@ state or invocation.
 - **Networking → SSH** includes 13 curated references: Connections, Configuration,
   Diagnostics and Help & Support. Remote - SSH Settings also appears under Preferences.
   Commands are enabled only when the local bridge is active and VS Code reports their IDs
-  registered. No extension scanning or SSH connection is performed by opening the catalog.
+  registered. Start Bridge explicitly prepares the two known optional SSH providers if needed;
+  opening the catalog itself neither scans extensions nor initiates SSH connections.
   See [VS Code integration](../menumenu_vscode/README.md#remote-ssh) for the source and exclusions.
 - Expand a category with its arrow; select a label or press **Return** in the tree to open its
   panel. Larger category panels show up to 50 references per page, with Previous and Next

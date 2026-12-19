@@ -51,6 +51,14 @@ Availability depends on the active bridge and the registered commands; an acknow
 does not guarantee an SSH connection or successful remote operation. Reload an existing
 development host and explicitly start its bridge after upgrading the extension's manifest.
 Missing commands remain disabled; the absence of an extension does not hide the catalog.
+
+When **Start Bridge** is explicitly invoked in either MenuMenu or VS Code, the bridge asks
+VS Code to activate the two known optional SSH providers if available and not already active.
+This does not enumerate, install, enable, or invoke commands from extensions. The bridge
+acknowledges immediately and reports **Connected — preparing SSH providers...** while the
+activation runs. Built-in commands remain usable; SSH actions enable only after their IDs
+are registered and advertised in status. Missing or failing providers do not disable built-in
+commands. Repeating Start Bridge while activation is pending does not launch a second activation.
 Existing customized taxonomy files retain their layout; add new references in the editor.
 
 The server uninstall/kill commands (`opensshremotes.cleanDevBox`,

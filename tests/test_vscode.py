@@ -112,6 +112,18 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(snapshot.connection_label,
                              "Connected — older bridge; reload the VS Code window manually")
 
+    def test_provider_preparation_status_does_not_enable_unregistered_commands(self):
+        adapter = VSCodeAdapter()
+        with patch.object(adapter, "_endpoints", return_value=[Path("/bridge.sock")]), \
+             patch.object(adapter, "_request", return_value={
+                 "version": 1, "ok": True, "enabled": [EXPLORER],
+                 "bridge_state": "active", "preparing_providers": True,
+             }):
+            snapshot = adapter.snapshot()
+            self.assertTrue(snapshot.connected)
+            self.assertEqual(snapshot.enabled, frozenset({EXPLORER}))
+            self.assertEqual(snapshot.connection_label, "Connected — preparing SSH providers...")
+
     def test_untrusted_socket_directory_is_ignored(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -265,6 +277,97 @@ const req = payload => handleRequest(api, {version: 1, ...payload}, session);
     assert.equal((await req({op: "invoke", id: log})).ok, false);
     assert.deepEqual(calls, [log]);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_known_provider_preparation_is_explicit_nonblocking_and_idempotent(self):
+        script = r"""
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const {handleRequest, createSession, startSession} = require(process.argv[1]);
+const {prepareSSHProviders} = require(path.join(path.dirname(process.argv[1]), "providers.js"));
+const ssh = "ms-vscode-remote.remote-ssh";
+const explorer = "ms-vscode.remote-explorer";
+const log = "opensshremotes.showLog";
+const builtin = "workbench.view.explorer";
+let release;
+let active = false;
+let attempts = 0;
+const lookedUp = [];
+const errors = [];
+const invoked = [];
+const api = {
+    getCommands: async () => active ? [builtin, log] : [builtin],
+    executeCommand: async id => invoked.push(id)
+};
+const extensions = {
+    getExtension(id) {
+        lookedUp.push(id);
+        if (id === ssh) return {
+            get isActive() { return active; },
+            activate: () => { attempts++; return new Promise(resolve => {
+                release = () => { active = true; resolve(); };
+            }); }
+        };
+        if (id === explorer) return {isActive: false, activate: async () => { throw Error("fixture"); }};
+        throw Error("Unexpected extension lookup");
+    }
+};
+const session = createSession(false, () => prepareSSHProviders(extensions, (id, err) => errors.push(id)));
+const req = payload => handleRequest(api, {version: 1, ...payload}, session);
+(async () => {
+    assert.deepEqual((await req({op: "status"})).enabled, ["menumenu.startBridge"]);
+    assert.deepEqual(lookedUp, []);
+    assert.equal((await req({op: "invoke", id: "menumenu.startBridge"})).ok, true);
+    assert.deepEqual(lookedUp, [ssh, explorer]);
+    assert.equal(attempts, 1);
+    let status = await req({op: "status"});
+    assert.equal(status.preparing_providers, true);
+    assert.deepEqual(status.enabled, [builtin]);
+    assert.equal((await req({op: "invoke", id: log})).ok, false);
+    assert.equal((await req({op: "invoke", id: builtin})).ok, true);
+    assert.deepEqual(invoked, [builtin]);
+    startSession(session); // Same path as native Start Bridge, no duplicate activation.
+    assert.equal(attempts, 1);
+    session.active = false;
+    const pending = session.preparing;
+    release();
+    await pending;
+    assert.deepEqual(errors, [explorer]);
+    assert.deepEqual((await req({op: "status"})).enabled, ["menumenu.startBridge"]);
+    startSession(session);
+    await session.preparing;
+    assert.equal(attempts, 1);
+    status = await req({op: "status"});
+    assert.equal(status.preparing_providers, undefined);
+    assert.deepEqual(status.enabled, [builtin, log]);
+    assert.deepEqual(invoked, [builtin]); // Preparing providers never executes a command.
+    assert.equal((await req({op: "invoke", id: log})).ok, true);
+    assert.deepEqual(invoked, [builtin, log]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_and_already_active_ssh_providers_are_harmless(self):
+        script = r"""
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const {prepareSSHProviders} = require(path.join(path.dirname(process.argv[1]), "providers.js"));
+const seen = [];
+const errors = [];
+(async () => {
+    await prepareSSHProviders({getExtension: id => {
+        seen.push(id);
+        return id === "ms-vscode.remote-explorer" ?
+            {isActive: true, activate: () => {throw Error("already active");}} : undefined;
+    }}, id => errors.push(id));
+    assert.deepEqual(seen, ["ms-vscode-remote.remote-ssh", "ms-vscode.remote-explorer"]);
+    assert.deepEqual(errors, []);
+})().catch(error => {console.error(error); process.exitCode = 1;});
 """
         result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,
                                 text=True, timeout=5)

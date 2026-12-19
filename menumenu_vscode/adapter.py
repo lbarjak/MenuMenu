@@ -89,6 +89,8 @@ class VSCodeAdapter:
                         "ready": "Bridge ready — start required",
                         "reloading": "Reloading VS Code...",
                     }.get(bridge_state) if isinstance(bridge_state, str) else None
+                    if bridge_state == "active" and response.get("preparing_providers") is True:
+                        label = "Connected — preparing SSH providers..."
                     if "bridge_state" not in response:
                         # A version-1 legacy bridge can execute its original
                         # commands but cannot reload or start itself remotely.

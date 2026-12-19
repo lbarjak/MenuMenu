@@ -9,8 +9,20 @@ const VERSION = 1;
 const START = "menumenu.startBridge";
 const RELOAD = "workbench.action.reloadWindow";
 
-function createSession(active = false) {
-    return { active, reloading: false };
+function createSession(active = false, prepareProviders = null) {
+    return { active, reloading: false, prepareProviders, preparing: null };
+}
+
+function startSession(session) {
+    session.active = true;
+    // Extension activation can be slow. Acknowledge Start Bridge immediately;
+    // existing commands remain usable while optional providers activate.
+    if (session.prepareProviders && !session.preparing) {
+        session.preparing = Promise.resolve()
+            .then(() => session.prepareProviders())
+            .catch(error => console.error("MenuMenu provider preparation:", error instanceof Error ? error.message : String(error)))
+            .finally(() => { session.preparing = null; });
+    }
 }
 
 function privateDirectory(directory) {
@@ -33,12 +45,13 @@ async function handleRequest(api, request, session) {
                 const current = await api.getCommands(true);
                 enabled = current.filter(id => allowed.has(id) && id !== START);
             }
-            return success({ enabled, bridge_state: state });
+            return success({ enabled, bridge_state: state,
+                ...(state === "active" && session.preparing ? { preparing_providers: true } : {}) });
         }
         if (request.op === "invoke" && keys === "id,op,version" && allowed.has(request.id)) {
             if (session.reloading) return failure("VS Code is reloading.");
             if (request.id === START) {
-                session.active = true;
+                startSession(session);
                 return success({ message: "MenuMenu bridge started." });
             }
             if (!session.active) return failure("Start the bridge first.");
@@ -148,4 +161,4 @@ async function startBridge(api, runtime = process.env.XDG_RUNTIME_DIR, session =
     return { endpoint, close };
 }
 
-module.exports = { startBridge, handleRequest, createSession };
+module.exports = { startBridge, handleRequest, createSession, startSession };

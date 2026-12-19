@@ -1,10 +1,11 @@
 "use strict";
 const vscode = require("vscode");
-const { startBridge, createSession } = require("./bridge");
+const { startBridge, createSession, startSession } = require("./bridge");
+const { prepareSSHProviders } = require("./providers");
 
 let bridge;
 let opening;
-const session = createSession();
+const session = createSession(false, () => prepareSSHProviders(vscode.extensions));
 
 async function ensureListener() {
     if (bridge) return bridge;
@@ -21,7 +22,7 @@ async function activate(context) {
         vscode.commands.registerCommand("menumenu.startBridge", async () => {
             try {
                 await ensureListener();
-                session.active = true;
+                startSession(session);
                 vscode.window.showInformationMessage("MenuMenu bridge started for this window.");
             } catch (error) {
                 vscode.window.showErrorMessage("MenuMenu bridge: " + error.message);
