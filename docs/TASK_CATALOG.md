@@ -14,9 +14,11 @@ state or invocation.
   more than one branch (for example **Toggle Panel (Ctrl+J)** under *Terminal → Integrated
   Terminal* and *Workspace & Appearance → Panels*). Original command-palette paths are not the
   sole classification.
-- **Networking → SSH** is included as an intentionally empty future-discovery branch. It
-  clearly says `(no cataloged commands yet)` and contains no fabricated command IDs; removing
-  or hiding the category is allowed.
+- **Networking → SSH** includes 13 curated references: Connections, Configuration,
+  Diagnostics and Help & Support. Remote - SSH Settings also appears under Preferences.
+  Commands are enabled only when the local bridge is active and VS Code reports their IDs
+  registered. No extension scanning or SSH connection is performed by opening the catalog.
+  See [VS Code integration](../menumenu_vscode/README.md#remote-ssh) for the source and exclusions.
 - Expand a category with its arrow; select a label or press **Return** in the tree to open its
   panel. Larger category panels show up to 50 references per page, with Previous and Next
   controls; no commands are discarded. Actions remain enabled/disabled consistently across every placement of the same
@@ -49,6 +51,8 @@ separate stacked Midnight/Daylight skin screenshots for mobile readability.
 
 ## Limits
 
-Discovery of installed extensions (including real SSH commands) is a later slice. This task
-adds presentation taxonomy editing only: it does not add bridge permissions, change adapter
-busy/idle state, or enable arbitrary invocation. Unknown IDs stay disabled and are preserved.
+Installed-extension discovery remains out of scope. The static SSH allowlist only includes
+curated commands, never arbitrary invocation or arguments. Unknown IDs stay disabled and are
+preserved. Existing customized taxonomy files are never silently merged or overwritten when
+new defaults are introduced; add the new SSH references in the editor, or explicitly reset
+and save the default only if you intend to replace your custom organization.

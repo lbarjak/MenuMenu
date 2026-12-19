@@ -1,7 +1,7 @@
 """Task-oriented default taxonomy for the declared VS Code actions.
 
-Presentation data only: no bridge permission or capability is added here. Networking > SSH
-is an intentionally empty future-discovery category and contains no fabricated command IDs.
+Presentation data only: all actions refer to the explicit bridge command manifest.
+SSH commands are curated from installed extension manifests, not discovered at runtime.
 """
 
 _CATEGORIES = [
@@ -25,6 +25,10 @@ _CATEGORIES = [
     ("menumenu-connection", "MenuMenu / Connection", None),
     ("networking", "Networking", None),
     ("networking-ssh", "SSH", "networking"),
+    ("ssh-connections", "Connections", "networking-ssh"),
+    ("ssh-configuration", "Configuration", "networking-ssh"),
+    ("ssh-diagnostics", "Diagnostics", "networking-ssh"),
+    ("ssh-support", "Help & Support", "networking-ssh"),
 ]
 
 _PLACEMENTS = [
@@ -52,6 +56,20 @@ _PLACEMENTS = [
     ("p-theme", "preferences-look", "workbench.action.selectTheme"),
     ("p-theme-workspace", "workspace-appearance-look", "workbench.action.selectTheme"),
     ("p-start-bridge", "menumenu-connection", "menumenu.startBridge"),
+    ("p-ssh-connect", "ssh-connections", "opensshremotes.openEmptyWindow"),
+    ("p-ssh-connect-current", "ssh-connections", "opensshremotes.openEmptyWindowInCurrentWindow"),
+    ("p-ssh-new-window", "ssh-connections", "opensshremotes.openEmptyWindowOnCurrentHost"),
+    ("p-ssh-web-ui", "ssh-connections", "opensshremotes.openWebUI"),
+    ("p-ssh-config", "ssh-configuration", "opensshremotes.openConfigFile"),
+    ("p-ssh-remote-explorer-config", "ssh-configuration", "remote-explorer.configureSsh"),
+    ("p-ssh-add-host", "ssh-configuration", "opensshremotes.addNewSshHost"),
+    ("p-ssh-settings", "ssh-configuration", "opensshremotes.settings"),
+    ("p-ssh-settings-preferences", "preferences", "opensshremotes.settings"),
+    ("p-ssh-log", "ssh-diagnostics", "opensshremotes.showLog"),
+    ("p-ssh-help", "ssh-support", "opensshremotes.getHelp"),
+    ("p-ssh-get-started", "ssh-support", "opensshremotes.getStarted"),
+    ("p-ssh-report-issue", "ssh-support", "opensshremotes.reportIssue"),
+    ("p-ssh-feedback", "ssh-support", "opensshremotes.provideFeedback"),
 ]
 
 VSCODE_TAXONOMY = {

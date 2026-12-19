@@ -43,17 +43,21 @@ class TaxonomyModelTests(unittest.TestCase):
     def test_vscode_preset_is_task_oriented_and_has_useful_multiple_placements(self):
         catalog = VSCodeAdapter(Path("/nonexistent")).catalog()
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 20)
-        self.assertEqual(len(taxonomy.placements), 24)
-        self.assertEqual(len({a.id for a in catalog.actions}), 18)
+        self.assertEqual(len(taxonomy.categories), 24)
+        self.assertEqual(len(taxonomy.placements), 38)
+        self.assertEqual(len({a.id for a in catalog.actions}), 31)
         self.assertEqual({p.action_id for p in taxonomy.placements}, {a.id for a in catalog.actions})
         toggle = "workbench.action.togglePanel"
         self.assertEqual({p.category_id for p in taxonomy.placements_for(toggle)},
                          {"terminal-integrated", "workspace-panels"})
         ssh = taxonomy.category("networking-ssh")
         self.assertEqual(taxonomy.path(ssh.id), ("Networking", "SSH"))
-        self.assertEqual(taxonomy.placements_in(ssh.id, include_children=True), ())
-        self.assertFalse(any("ssh" in p.action_id.lower() for p in taxonomy.placements))
+        ssh_refs = taxonomy.placements_in(ssh.id, include_children=True)
+        self.assertEqual(len(ssh_refs), 13)
+        self.assertEqual({c.label for c in taxonomy.children(ssh.id)},
+                         {"Connections", "Configuration", "Diagnostics", "Help & Support"})
+        self.assertEqual({p.category_id for p in taxonomy.placements_for("opensshremotes.settings")},
+                         {"ssh-configuration", "preferences"})
         self.assertNotIn("Command Palette", " ".join(c.label for c in taxonomy.categories))
 
     def test_legacy_action_category_paths_migrate_compatibly(self):
@@ -170,7 +174,7 @@ class TaxonomyModelTests(unittest.TestCase):
         catalog = VSCodeAdapter(Path("/nonexistent")).catalog()
         default = default_taxonomy(catalog)
         edited = default.add_category("Personal", None).remove_reference("p-panel-workspace")
-        self.assertEqual(len(default.categories), 20)
+        self.assertEqual(len(default.categories), 24)
         self.assertEqual(len(default.placements_for("workbench.action.togglePanel")), 2)
         self.assertEqual(len(edited.placements_for("workbench.action.togglePanel")), 1)
         self.assertNotEqual(default, edited)
@@ -239,8 +243,8 @@ class TaxonomyGuiTests(unittest.TestCase):
         tree = self.window.catalog_trees["vscode"]
         iids = self.descendant_iids(tree)
         texts = {iid: tree.item(iid, "text") for iid in iids}
-        self.assertEqual(tree.item("category:networking", "text"), "Networking (no cataloged commands yet)")
-        self.assertEqual(tree.item("category:networking-ssh", "text"), "SSH (no cataloged commands yet)")
+        self.assertEqual(tree.item("category:networking", "text"), "Networking")
+        self.assertEqual(tree.item("category:networking-ssh", "text"), "SSH")
         self.assertEqual(tree.item("category:terminal-integrated", "text"), "Integrated Terminal")
         toggle_nodes = [iid for iid in iids if tree.item(iid, "values")
                         and tree.item(iid, "values")[1] == "workbench.action.togglePanel"]
@@ -264,6 +268,39 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertEqual(panel2.groups[0].controls[0].binding, "workbench.action.togglePanel")
         self.assertTrue(widgets2["p-panel-workspace"].instate(["disabled"]))
         self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
+
+    def test_ssh_catalog_visibility_and_live_availability(self):
+        self.window.open_catalog("vscode")
+        tree = self.window.catalog_trees["vscode"]
+        self.assertEqual(tree.parent("category:ssh-configuration"), "category:networking-ssh")
+        self.assertEqual(tree.item("placement:p-ssh-connect", "text"), "Connect to Host...")
+        self.window.open_catalog_node("category:networking-ssh", "vscode")
+        panel, widgets = self.window.catalog_views[self.window.workspace.active]
+        self.assertEqual(len(widgets), 13)
+        self.assertTrue(all(w.instate(["disabled"]) for w in widgets.values()))
+        with patch.object(self.adapter, "snapshot", return_value=Snapshot(
+                True, frozenset({"opensshremotes.showLog"}), {})), \
+             patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+            self.window.refresh()
+            self.assertFalse(widgets["p-ssh-log"].instate(["disabled"]))
+            self.assertTrue(widgets["p-ssh-connect"].instate(["disabled"]))
+            widgets["p-ssh-log"].invoke()
+            invoke.assert_called_once_with("opensshremotes.showLog")
+        self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
+
+    def test_existing_custom_taxonomy_is_not_overwritten_by_new_defaults(self):
+        original = self.window.default_taxonomy_for("vscode").remove_category("networking")
+        original = original.remove_reference("p-ssh-settings-preferences").add_category("My custom root")
+        path = self.window.taxonomy_path("vscode")
+        save_taxonomy_file(path, original)
+        before = path.read_bytes()
+        self.window.open_catalog("vscode")
+        tree = self.window.catalog_trees["vscode"]
+        self.assertFalse(tree.exists("category:networking"))
+        editor = self.window.edit_taxonomy("vscode")
+        self.assertIn("opensshremotes.showLog", editor.actions)
+        editor.destroy()
+        self.assertEqual(path.read_bytes(), before)
 
     def test_large_category_pages_navigate_and_keep_unknown_actions_disabled(self):
         from tkinter import ttk

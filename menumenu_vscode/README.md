@@ -26,7 +26,7 @@ No Node.js packages need to be installed separately for the extension host; it a
 
 ## Scope and limitations
 
-- A curated trial of 17 built-in, no-argument commands plus a bridge-start action. This is not the complete VS Code command catalog and does not yet enumerate add-on commands.
+- A curated trial of 17 built-in commands, a bridge-start action and 13 SSH-related commands. All use the no-argument command interface. This is not the complete VS Code command catalog; no automatic add-on enumeration is performed.
 - The Python module and the VS Code extension share a catalog manifest, `extension/commands.json`. The adapter exposes stable native command IDs, with a separate editable task-oriented taxonomy.
 - One VS Code development host with the bridge extension at a time. Multiple live lifecycle endpoints are considered ambiguous and disable actions; close the other development host(s). A change in the detected target during invocation is rejected.
 - Local desktop only; the same Linux user and session must run both applications, with a private `XDG_RUNTIME_DIR`.
@@ -34,6 +34,30 @@ No Node.js packages need to be installed separately for the extension host; it a
 - Except for Reload Window (request acceptance before the connection closes), an acknowledgement indicates that VS Code's command API returned successfully, not that focus or editor state has been independently verified. Some commands open dialogs or pickers; an acknowledgement timeout has an uncertain outcome and is never automatically retried.
 - The native VS Code window can remain on another monitor; no input simulation or window focus manipulation is included.
 - Personal panels can be edited and saved for the VS Code adapter. Cross-application personal panels, extension discovery, packaging, and the production adapter protocol remain future work.
+
+## Remote SSH
+
+The default **Networking → SSH** taxonomy groups explicit command IDs verified from the
+installed Remote - SSH 0.128.0 and Remote Explorer 0.5.0 extension manifests:
+
+- **Connections:** Connect to Host, Connect Current Window to Host, New Window on Active Host, Open Web UI.
+- **Configuration:** Open SSH Configuration File, Open SSH Config File (Remote Explorer), Add New SSH Host, Settings (also under Preferences).
+- **Diagnostics:** Show Log.
+- **Help & Support:** Help, Get Started with SSH, Report Issue, Provide Feedback.
+
+These are native interactive VS Code commands, not shell scripts. Connection requests occur only in response to explicit command invocation; VS Code controls
+any subsequent prompts and interactions.
+Availability depends on the active bridge and the registered commands; an acknowledgement
+does not guarantee an SSH connection or successful remote operation. Reload an existing
+development host and explicitly start its bridge after upgrading the extension's manifest.
+Missing commands remain disabled; the absence of an extension does not hide the catalog.
+Existing customized taxonomy files retain their layout; add new references in the editor.
+
+The server uninstall/kill commands (`opensshremotes.cleanDevBox`,
+`opensshremotes.cleanRemoteServer`, `opensshremotes.cleanCurrentRemoteServer`,
+`opensshremotes.cleanLocalServer`) and `opensshremotes.clearAllSessionHints` are deliberately
+not in the bridge allowlist for this slice. No unverified disconnect command was invented.
+Remote commands were verified with a mock host; real desktop/connection testing remains separate.
 
 ## Technical references
 

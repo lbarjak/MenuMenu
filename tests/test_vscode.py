@@ -18,11 +18,18 @@ EXPLORER = "workbench.view.explorer"
 SETTINGS = "workbench.action.openSettings"
 TOGGLE_PANEL = "workbench.action.togglePanel"
 START_BRIDGE = "menumenu.startBridge"
+SSH_LOG = "opensshremotes.showLog"
+SSH_CONNECT = "opensshremotes.openEmptyWindow"
+SSH_EXCLUDED = frozenset({
+    "opensshremotes.cleanDevBox", "opensshremotes.cleanRemoteServer",
+    "opensshremotes.cleanCurrentRemoteServer", "opensshremotes.cleanLocalServer",
+    "opensshremotes.clearAllSessionHints",
+})
 RELOAD_WINDOW = "workbench.action.reloadWindow"
 BRIDGE = Path(__file__).resolve().parents[1] / "menumenu_vscode" / "extension" / "bridge.js"
 MOCK_HOST = r"""
 const {startBridge, createSession} = require(process.argv[1]);
-const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "workbench.action.reloadWindow", "not.allowed"];
+const enabled = ["workbench.view.explorer", "workbench.action.openSettings", "workbench.action.togglePanel", "workbench.action.reloadWindow", "opensshremotes.showLog", "opensshremotes.cleanDevBox", "not.allowed"];
 (async () => {
     const bridge = await startBridge({
         getCommands: async () => enabled,
@@ -43,8 +50,8 @@ class CatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             adapter = VSCodeAdapter(Path(directory))
             self.assertEqual(adapter.catalog().adapter_id, "vscode")
-            self.assertEqual(len(COMMANDS), 18)
-            self.assertEqual(len({a.id for a in COMMANDS}), 18)
+            self.assertEqual(len(COMMANDS), 31)
+            self.assertEqual(len({a.id for a in COMMANDS}), 31)
             self.assertTrue(all(isinstance(a, Action) and a.category for a in COMMANDS))
             self.assertFalse(adapter.snapshot().connected)
             self.assertFalse(adapter.invoke(EXPLORER).ok)
@@ -65,11 +72,33 @@ class CatalogTests(unittest.TestCase):
     def test_native_commands_are_separate_from_menumenu_commands(self):
         for action in COMMANDS:
             root = action.category[0]
-            self.assertEqual(root, "MenuMenu" if action.id.startswith("menumenu.")
-                             else "Command Palette (Ctrl+Shift+P)")
+            expected = ("MenuMenu" if action.id.startswith("menumenu.")
+                        else "Networking" if action.id.startswith(("opensshremotes.", "remote-explorer."))
+                        else "Command Palette (Ctrl+Shift+P)")
+            self.assertEqual(root, expected)
         reload = next(action for action in COMMANDS if action.id == RELOAD_WINDOW)
         self.assertEqual(reload.category, ("Command Palette (Ctrl+Shift+P)", "Developer"))
         self.assertEqual(reload.related_actions, (START_BRIDGE,))
+
+    def test_ssh_allowlist_matches_curated_installed_manifest_ids(self):
+        expected = {
+            "opensshremotes.openWebUI",
+            "opensshremotes.openEmptyWindow",
+            "opensshremotes.openEmptyWindowOnCurrentHost",
+            "opensshremotes.openEmptyWindowInCurrentWindow",
+            "opensshremotes.openConfigFile",
+            "opensshremotes.addNewSshHost",
+            "opensshremotes.getHelp",
+            "opensshremotes.getStarted",
+            "opensshremotes.reportIssue",
+            "opensshremotes.settings",
+            "opensshremotes.provideFeedback",
+            "opensshremotes.showLog",
+            "remote-explorer.configureSsh",
+        }
+        ids = {action.id for action in COMMANDS}
+        self.assertEqual({a.id for a in COMMANDS if a.category[:2] == ("Networking", "SSH")}, expected)
+        self.assertFalse(ids & SSH_EXCLUDED)
 
     def test_legacy_bridge_reports_manual_reload(self):
         adapter = VSCodeAdapter()
@@ -140,8 +169,13 @@ class BridgeTests(unittest.TestCase):
         host = self.start()
         state = self.adapter.snapshot()
         self.assertTrue(state.connected)
-        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL, RELOAD_WINDOW}))
+        self.assertEqual(state.enabled, frozenset({EXPLORER, SETTINGS, TOGGLE_PANEL, RELOAD_WINDOW, SSH_LOG}))
         self.assertFalse(self.adapter.invoke("not.allowed").ok)
+        self.assertFalse(self.adapter.invoke(SSH_CONNECT).ok)  # Not registered by mock host.
+        self.adapter.snapshot()
+        self.assertTrue(self.adapter.invoke(SSH_LOG).ok)
+        self.assertEqual(self.read(host), SSH_LOG)
+        self.adapter.snapshot()
         self.assertTrue(self.adapter.invoke(EXPLORER).ok)
         self.assertEqual(self.read(host), EXPLORER)
         self.adapter.snapshot()
@@ -152,6 +186,10 @@ class BridgeTests(unittest.TestCase):
         endpoint = self.adapter._endpoint
         reply = self.adapter._request(endpoint, {"op": "invoke", "id": "not.allowed"}, 1)
         self.assertFalse(reply["ok"])
+        for excluded in SSH_EXCLUDED:
+            self.assertFalse(self.adapter._request(endpoint, {"op": "invoke", "id": excluded}, 1)["ok"])
+        self.assertFalse(self.adapter._request(endpoint, {"op": "invoke", "id": SSH_CONNECT}, 1)["ok"])
+        self.assertFalse(self.adapter._request(endpoint, {"op": "invoke", "id": SSH_LOG, "args": []}, 1)["ok"])
         reply = self.adapter._request(endpoint, {"op": "invoke", "id": EXPLORER, "args": []}, 1)
         self.assertFalse(reply["ok"])
         self.stop(host)
@@ -198,6 +236,40 @@ class BridgeTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
 class RequestTests(unittest.TestCase):
+    def test_ssh_handler_registration_allowlist_and_lifecycle(self):
+        script = r"""
+const assert = require("node:assert/strict");
+const {handleRequest, createSession} = require(process.argv[1]);
+const log = "opensshremotes.showLog";
+const connect = "opensshremotes.openEmptyWindow";
+const excluded = ["opensshremotes.cleanDevBox", "opensshremotes.cleanRemoteServer",
+    "opensshremotes.cleanCurrentRemoteServer", "opensshremotes.cleanLocalServer",
+    "opensshremotes.clearAllSessionHints"];
+let registered = [log, ...excluded];
+const calls = [];
+const session = createSession();
+const api = {getCommands: async () => registered,
+             executeCommand: async id => { calls.push(id); }};
+const req = payload => handleRequest(api, {version: 1, ...payload}, session);
+(async () => {
+    assert.equal((await req({op: "invoke", id: log})).ok, false);
+    await req({op: "invoke", id: "menumenu.startBridge"});
+    assert.deepEqual((await req({op: "status"})).enabled, [log]);
+    assert.equal((await req({op: "invoke", id: connect})).ok, false);
+    for (const id of excluded) assert.equal((await req({op: "invoke", id})).ok, false);
+    assert.equal((await req({op: "invoke", id: log, args: []})).ok, false);
+    assert.equal((await req({op: "invoke", id: log})).ok, true);
+    assert.deepEqual(calls, [log]);
+    registered = excluded;
+    assert.deepEqual((await req({op: "status"})).enabled, []);
+    assert.equal((await req({op: "invoke", id: log})).ok, false);
+    assert.deepEqual(calls, [log]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", script, str(BRIDGE)], capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_bridge_validates_commands_and_arguments(self):
         script = r"""
 const assert = require("node:assert/strict");

@@ -16,5 +16,18 @@
   {"id":"workbench.action.openSettings","label":"Settings","category":["Command Palette (Ctrl+Shift+P)","Preferences"]},
   {"id":"workbench.action.openGlobalKeybindings","label":"Keyboard Shortcuts","category":["Command Palette (Ctrl+Shift+P)","Preferences"]},
   {"id":"workbench.action.selectTheme","label":"Color Theme","category":["Command Palette (Ctrl+Shift+P)","Preferences"]},
-  {"id":"menumenu.startBridge","label":"MenuMenu: Start Bridge","category":["MenuMenu"]}
+  {"id":"menumenu.startBridge","label":"MenuMenu: Start Bridge","category":["MenuMenu"]},
+  {"id":"opensshremotes.openEmptyWindow","label":"Connect to Host...","category":["Networking","SSH","Connections"]},
+  {"id":"opensshremotes.openEmptyWindowInCurrentWindow","label":"Connect Current Window to Host...","category":["Networking","SSH","Connections"]},
+  {"id":"opensshremotes.openEmptyWindowOnCurrentHost","label":"New Window on Active Host","category":["Networking","SSH","Connections"]},
+  {"id":"opensshremotes.openWebUI","label":"Open Web UI","category":["Networking","SSH","Connections"]},
+  {"id":"opensshremotes.openConfigFile","label":"Open SSH Configuration File...","category":["Networking","SSH","Configuration"]},
+  {"id":"remote-explorer.configureSsh","label":"Open SSH Config File (Remote Explorer)","category":["Networking","SSH","Configuration"]},
+  {"id":"opensshremotes.addNewSshHost","label":"Add New SSH Host...","category":["Networking","SSH","Configuration"]},
+  {"id":"opensshremotes.settings","label":"Settings (Remote - SSH)","category":["Networking","SSH","Configuration"]},
+  {"id":"opensshremotes.showLog","label":"Show Log","category":["Networking","SSH","Diagnostics"]},
+  {"id":"opensshremotes.getHelp","label":"Help","category":["Networking","SSH","Help & Support"]},
+  {"id":"opensshremotes.getStarted","label":"Get Started with SSH","category":["Networking","SSH","Help & Support"]},
+  {"id":"opensshremotes.reportIssue","label":"Report Issue...","category":["Networking","SSH","Help & Support"]},
+  {"id":"opensshremotes.provideFeedback","label":"Provide Feedback","category":["Networking","SSH","Help & Support"]}
 ]
