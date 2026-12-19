@@ -1,6 +1,12 @@
 # MenuMenu
 
-![MenuMenu — your applications, your interface. Actual Midnight and Daylight personal panel captures.](assets/readme-hero.png)
+**Midnight — dark skin**
+
+![MenuMenu Midnight skin — actual personal panel](assets/screenshots/dark-panel-900x600.png)
+
+**Daylight — light skin**
+
+![MenuMenu Daylight skin — actual personal panel](assets/screenshots/light-panel-900x600.png)
 
 **Your applications. Your interface.**
 
