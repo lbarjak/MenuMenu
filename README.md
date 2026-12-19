@@ -8,4 +8,4 @@
 
 MenuMenu is an independent, user-configurable control panel for software applications. Its goal is to make complex software easier to discover, operate, and remember by giving users control over the location of their own controls. VS Code is the first external integration.
 
-The working prototype is being developed on the [feature/core-prototype](https://github.com/lbarjak/MenuMenu/tree/feature/core-prototype) branch.
+The latest working prototype, including personal panels for VS Code and light/dark skins, is available on [feature/visual-skins](https://github.com/lbarjak/MenuMenu/tree/feature/visual-skins). The original [core prototype](https://github.com/lbarjak/MenuMenu/tree/feature/core-prototype) is preserved.
