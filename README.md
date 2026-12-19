@@ -75,7 +75,7 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 
 ## First external integration: VS Code
 
-The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands, a bridge-start action, and 13 curated SSH-related commands. Open a VS Code development host, then select **Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** to start the connection. Native commands use task-oriented categories such as Terminal and Workspace & Appearance. Remote SSH commands are under Networking → SSH. The simulator remains independent and works without VS Code.
+The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands, a bridge-start action, and 13 curated SSH-related commands. Install the MenuMenu Bridge VSIX into your regular VS Code (no development host required). See the [installation and upgrade guide](menumenu_vscode/README.md#install-the-bridge-on-linux), including how to download or build the package. Then select **Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** to start the connection. Native commands use task-oriented categories such as Terminal and Workspace & Appearance. Remote SSH commands are under Networking → SSH. The simulator remains independent and works without VS Code.
 
 ## Next steps
 
