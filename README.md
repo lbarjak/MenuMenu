@@ -16,6 +16,8 @@ MenuMenu is an independent, user-configurable control panel for software applica
 
 Choose **☰ → View → Visual skin → Midnight / Daylight** to switch skins live without restart; the choice persists in UI preferences independently of panels. See [Visual skins](docs/VISUAL_SKINS.md) for design decisions, screenshots and how to add a skin.
 
+The application catalogs are organized as an editable, adapter-neutral **task-oriented command catalog**. Multiple branches can present the same canonical action (for example **Toggle Panel** under *Terminal* and *Workspace & Appearance*), and **☰ → View → Edit command catalog...** lets you add, rename, move or remove categories and action references without changing panels or adapter permissions. See [Task-oriented command catalog](docs/TASK_CATALOG.md) for usage, persistence, compatibility and current limits (installed-extension/SSH discovery is a later slice; empty categories are clearly marked).
+
 ## Design principles
 
 - The application defines what can be done. The user defines how.

@@ -387,7 +387,10 @@ class UiTests(unittest.TestCase):
         window.open_catalog("vscode")
         command_id = "workbench.action.terminal.toggleTerminal"
         expected = next(action.note for action in COMMANDS if action.id == command_id)
-        for node_id in ("group:Command%20Palette%20%28Ctrl%2BShift%2BP%29/Terminal", "action:" + command_id):
+        for node_id, widget_ids in (
+            ("category:terminal-integrated", ("p-terminal", "p-panel-terminal")),
+            ("placement:p-terminal", ("p-terminal", "action:workbench.action.togglePanel")),
+        ):
             window.open_catalog_node(node_id, "vscode")
             page = window.workspace.tabs[window.workspace.active].page
             notes = [child for child in page.winfo_children()
@@ -398,7 +401,7 @@ class UiTests(unittest.TestCase):
             panel, widgets = window.catalog_views[window.workspace.active]
             related_id = "workbench.action.togglePanel"
             self.assertEqual([c.binding for c in panel.groups[0].controls], [command_id, related_id])
-            first, second = (widgets[f"action:{cid}"] for cid in (command_id, related_id))
+            first, second = (widgets[wid] for wid in widget_ids)
             self.assertEqual(int(second.grid_info()["row"]), int(first.grid_info()["row"]) + 1)
             self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
             with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
@@ -406,7 +409,7 @@ class UiTests(unittest.TestCase):
                 window.refresh()
                 second.invoke()
                 invoke.assert_called_once_with(related_id)
-        window.open_catalog_node("action:workbench.view.explorer", "vscode")
+        window.open_catalog_node("placement:p-explorer", "vscode")
         page = window.workspace.tabs[window.workspace.active].page
         self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
                              for child in page.winfo_children()))
@@ -425,19 +428,16 @@ class UiTests(unittest.TestCase):
                              applications=(Application("Visual Studio Code", adapter),))
         window.open_catalog("vscode")
         reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
-        palette = "group:Command%20Palette%20%28Ctrl%2BShift%2BP%29"
         nodes = window.catalog_nodes["vscode"]
-        self.assertEqual([key for key in nodes if key.startswith("group:") and "/" not in key],
-                         [palette, "group:MenuMenu"])
-        self.assertNotIn(start_id, [c.binding for c in nodes[palette][1]])
-        window.open_catalog_node(palette + "/Developer", "vscode")
+        self.assertNotIn(start_id, [c.binding for c in nodes["category:workspace-window"][1]])
+        window.open_catalog_node("category:workspace-window", "vscode")
         reload_panel, reload_widgets = window.catalog_views[window.workspace.active]
         self.assertEqual([c.binding for c in reload_panel.groups[0].controls], [reload_id])
-        window.open_catalog_node("group:MenuMenu", "vscode")
+        window.open_catalog_node("category:menumenu-connection", "vscode")
         key = window.workspace.active
         panel, widgets = window.catalog_views[key]
         self.assertEqual([c.binding for c in panel.groups[0].controls], [start_id])
-        reload, start = reload_widgets[f"action:{reload_id}"], widgets[f"action:{start_id}"]
+        reload, start = reload_widgets["p-reload-window"], widgets["p-start-bridge"]
         ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
         active = Snapshot(True, frozenset({reload_id}), {})
         with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
@@ -454,6 +454,6 @@ class UiTests(unittest.TestCase):
             self.assertTrue(start.instate(["disabled"]))
             reload.invoke()
             self.assertEqual(invoke.call_args.args, (reload_id,))
-            window.open_catalog_node("action:" + reload_id, "vscode")
+            window.open_catalog_node("placement:p-reload-window", "vscode")
             leaf, _ = window.catalog_views[window.workspace.active]
             self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])

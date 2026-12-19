@@ -27,6 +27,7 @@ class Catalog:
     adapter_id: str
     actions: tuple[Action, ...]
     state_fields: tuple[StateField, ...]
+    taxonomy: object | None = None  # Optional adapter-neutral default taxonomy document.
 
 
 @dataclass(frozen=True)

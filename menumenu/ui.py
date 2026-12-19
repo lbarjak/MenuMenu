@@ -13,6 +13,8 @@ from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
                               load_tab_mode, save_tab_mode, load_skin_id, save_skin_id)
+from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
+                               load_taxonomy_file, save_taxonomy_file)
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
 from menumenu import skins
@@ -72,6 +74,9 @@ class PanelWindow:
         self.catalog_nodes = {}
         self.catalog_status = {}
         self.catalog_canvases = {}
+        self.catalog_trees = {}
+        self.catalog_leaf_keys = {}
+        self.catalog_warnings = {}
         self._poll = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.panel = demo_panel()
@@ -126,6 +131,8 @@ class PanelWindow:
         for key, skin in skins.SKINS.items():
             skin_menu.add_radiobutton(label=skin.name, variable=self.skin_id, value=key,
                                       command=self.change_skin)
+        view_menu.add_separator()
+        view_menu.add_command(label="Edit command catalog...", command=self.choose_taxonomy)
         sim_menu = add_menu("Simulator")
         sim_menu.add_command(label="Connect / disconnect", command=self.toggle_connection)
         self.workspace.tab_menu = add_menu("Open tabs")
@@ -353,32 +360,11 @@ class PanelWindow:
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        catalog = app.adapter.catalog()
-        nodes = {}
-        self.catalog_nodes[adapter_id] = nodes
-        # Namespace category paths independently of action IDs. A group view
-        # contains all descendant actions, in catalog order.
-        from urllib.parse import quote
-        for group_key, label, kind, entries in (
-            ("actions", "Actions", "action", catalog.actions),
-            ("indicators", "Indicators", "indicator", catalog.state_fields),
-        ):
-            for entry in entries:
-                control = Control(f"{kind}:{entry.id}", entry.label, kind, entry.id)
-                category = getattr(entry, "category", ())
-                path = category or (label,)
-                parent = ""
-                for depth, part in enumerate(path):
-                    group_id = (group_key if not category else
-                                "group:" + "/".join(quote(item, safe="") for item in path[:depth + 1]))
-                    if group_id not in nodes:
-                        tree.insert(parent, "end", iid=group_id, text=part, open=False)
-                        nodes[group_id] = (part, ())
-                    group_label, controls = nodes[group_id]
-                    nodes[group_id] = (group_label, controls + (control,))
-                    parent = group_id
-                tree.insert(parent, "end", iid=control.id, text=control.label)
-                nodes[control.id] = (control.label, (control,))
+        self.catalog_trees[adapter_id] = tree
+        self._populate_catalog_tree(tree, adapter_id)
+        warning = self.catalog_warnings.get(adapter_id)
+        if warning:
+            self.status.set(warning)
 
         def click(event):
             item = tree.identify_row(event.y)
@@ -390,6 +376,124 @@ class PanelWindow:
         tree.bind("<Return>", lambda _: self.open_catalog_node(tree.selection()[0], adapter_id)
                   if tree.selection() else None)
         self.refresh()
+
+    def taxonomy_path(self, adapter_id: str) -> Path:
+        return self.settings_path.with_name(f"{adapter_id}-taxonomy.json")
+
+    def default_taxonomy_for(self, adapter_id: str) -> Taxonomy:
+        return default_taxonomy(self.applications[adapter_id].adapter.catalog())
+
+    def load_taxonomy_for(self, adapter_id: str) -> tuple[Taxonomy, bool, str | None]:
+        """Return (taxonomy, legacy_default, sanitized warning)."""
+        default = self.default_taxonomy_for(adapter_id)
+        legacy = getattr(self.applications[adapter_id].adapter.catalog(), "taxonomy", None) is None
+        path = self.taxonomy_path(adapter_id)
+        self.catalog_warnings.pop(adapter_id, None)
+        if not path.exists():
+            return default, legacy, None
+        try:
+            return load_taxonomy_file(path, adapter_id), False, None
+        except TaxonomyError:
+            warning = "User taxonomy is invalid; showing the restorable default catalog taxonomy."
+            self.catalog_warnings[adapter_id] = warning
+            return default, legacy, warning
+
+    def _populate_catalog_tree(self, tree: ttk.Treeview, adapter_id: str):
+        children = tree.get_children()
+        if children:
+            tree.delete(*children)
+        app = self.applications[adapter_id]
+        catalog = app.adapter.catalog()
+        actions = {action.id: action for action in catalog.actions}
+        taxonomy, legacy, _warning = self.load_taxonomy_for(adapter_id)
+        nodes = {}
+        leaf_keys = set()
+        self.catalog_nodes[adapter_id] = nodes
+        self.catalog_leaf_keys[adapter_id] = leaf_keys
+
+        def cat_iid(category_id: str) -> str:
+            return category_id if legacy else f"category:{category_id}"
+
+        def place_iid(placement_id: str) -> str:
+            return placement_id if legacy else f"placement:{placement_id}"
+
+        def control_for(placement):
+            action = actions.get(placement.action_id)
+            label = action.label if action is not None else f"Unavailable: {placement.action_id}"
+            return Control(placement.id, label, "action", placement.action_id), label
+
+        def add_placements(tree_parent: str, category_id: str):
+            for placement in taxonomy.placements_in(category_id):
+                control, label = control_for(placement)
+                iid = place_iid(placement.id)
+                tree.insert(tree_parent, "end", iid=iid, text=label,
+                        values=("Placement", placement.action_id))
+                nodes[iid] = (label, (control,))
+                leaf_keys.add(iid)
+
+        def add_category(tree_parent: str, category):
+            iid = cat_iid(category.id)
+            all_placements = taxonomy.placements_in(category.id, include_children=True)
+            text = category.label
+            if not all_placements:
+                text += " (no cataloged commands yet)"
+            tree.insert(tree_parent, "end", iid=iid, text=text, open=False)
+            controls = tuple(control_for(p)[0] for p in all_placements)
+            nodes[iid] = (category.label, controls)
+            for child in taxonomy.children(category.id):
+                add_category(iid, child)
+            add_placements(iid, category.id)
+
+        for category in taxonomy.children(None):
+            add_category("", category)
+        # Preserve the existing read-only state-field catalog root.
+        if catalog.state_fields:
+            tree.insert("", "end", iid="indicators", text="Indicators", open=False)
+            indicator_controls = []
+            for field in catalog.state_fields:
+                control = Control(f"indicator:{field.id}", field.label, "indicator", field.id)
+                tree.insert("indicators", "end", iid=control.id, text=control.label)
+                nodes[control.id] = (control.label, (control,))
+                leaf_keys.add(control.id)
+                indicator_controls.append(control)
+            nodes["indicators"] = ("Indicators", tuple(indicator_controls))
+
+    def choose_taxonomy(self):
+        if len(self.applications) == 1:
+            adapter_id = next(iter(self.applications))
+        else:
+            options = [(key, app.name) for key, app in self.applications.items()]
+            dialog = ChoiceDialog(self.root, options, title="Edit command catalog — choose adapter")
+            adapter_id = dialog.result
+            if not adapter_id:
+                return None
+        return self.edit_taxonomy(adapter_id)
+
+    def edit_taxonomy(self, adapter_id: str):
+        if adapter_id not in self.applications:
+            raise DocumentError("Unknown application adapter.")
+        catalog = self.applications[adapter_id].adapter.catalog()
+        taxonomy, _legacy, warning = self.load_taxonomy_for(adapter_id)
+        if warning:
+            self.status.set(warning)
+        default = self.default_taxonomy_for(adapter_id)
+        target = self.taxonomy_path(adapter_id)
+
+        def apply(draft: Taxonomy):
+            try:
+                save_taxonomy_file(target, draft)
+            except (OSError, TaxonomyError) as exc:
+                messagebox.showerror("Save failed", f"{exc}\n\nYour draft remains open.", parent=self.root)
+                return False
+            tree = self.catalog_trees.get(adapter_id)
+            if tree is not None and tree.winfo_exists():
+                self._populate_catalog_tree(tree, adapter_id)
+            self.status.set(f"Command catalog saved to {target.name}")
+            self.refresh()
+            return True
+
+        self.taxonomy_editor = TaxonomyEditor(self.root, catalog, taxonomy, default, apply)
+        return self.taxonomy_editor
 
     def open_catalog_node(self, node_id: str, adapter_id: str = "simulator"):
         nodes = self.catalog_nodes.get(adapter_id, {})
@@ -408,14 +512,17 @@ class PanelWindow:
         notes = list(dict.fromkeys(actions[control.binding].note for control in controls
                                    if control.kind == "action" and control.binding in actions
                                    and actions[control.binding].note))
-        if node_id.startswith("action:") and len(controls) == 1:
+        if node_id in self.catalog_leaf_keys.get(adapter_id, set()) and len(controls) == 1:
             primary = actions.get(controls[0].binding)
             if primary:
                 included = {primary.id}
                 for related_id in primary.related_actions:
                     if related_id in actions and related_id not in included:
                         related = actions[related_id]
-                        controls += (Control(f"action:{related.id}", related.label, "action", related.id),)
+                        related_control_id = f"action:{related.id}"
+                        if any(control.id == related_control_id for control in controls):
+                            related_control_id = f"related:{related.id}"
+                        controls += (Control(related_control_id, related.label, "action", related.id),)
                         included.add(related_id)
         # Split large categories into child views in a future milestone; the
         # prototype's catalogs fit the current panel schema.
@@ -423,6 +530,8 @@ class PanelWindow:
         page = self.workspace.add(key, label)
         ttk.Label(page, text=f"{app.name} / {label}", padding=12,
                   font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
+        if not controls:
+            ttk.Label(page, text="No cataloged commands yet.", padding=(12, 0)).pack(anchor="w")
         status = ttk.Label(page, padding=(12, 0))
         status.pack(anchor="w")
         self.catalog_status[key] = (adapter_id, status)
@@ -810,9 +919,261 @@ class Designer(tk.Toplevel):
             self.destroy()
 
 
+class TaxonomyEditor(tk.Toplevel):
+    """Keyboard-accessible editor for the adapter-neutral command taxonomy."""
+
+    _UNSET = object()
+
+    def __init__(self, root, catalog: Catalog, taxonomy: Taxonomy,
+                 default: Taxonomy, apply):
+        super().__init__(root)
+        self.title(f"MenuMenu — Command catalog ({catalog.adapter_id})")
+        self.geometry("900x580")
+        self.minsize(560, 380)
+        self.transient(root)
+        self.grab_set()
+        self.catalog, self.taxonomy, self.default, self.apply = catalog, taxonomy, default, apply
+        self.actions = {action.id: action for action in catalog.actions}
+        ttk.Label(self, text="Task-oriented command catalog", style="HomeTitle.TLabel",
+                  padding=(10, 10, 10, 2)).pack(anchor="w")
+        ttk.Label(self, text="Categories are presentation only. Action references point to the canonical "
+                             "adapter action; the same action may appear in several branches.",
+                  padding=(10, 0, 10, 8), wraplength=760, justify="left").pack(anchor="w")
+        body = ttk.Frame(self, padding=(10, 0, 10, 10))
+        body.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(body, columns=("kind", "action"), selectmode="browse")
+        self.tree.heading("#0", text="Category / action reference")
+        self.tree.heading("kind", text="Kind")
+        self.tree.heading("action", text="Canonical action")
+        self.tree.column("#0", width=300)
+        self.tree.column("kind", width=95, stretch=False)
+        self.tree.column("action", width=220)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        commands = ttk.Frame(body, padding=(8, 0, 0, 0))
+        commands.pack(side="right", fill="y")
+        buttons = [
+            ("Add category", self.add_category),
+            ("Rename category", self.rename_category),
+            ("Move category", self.move_category),
+            ("Remove category", self.remove_category),
+            ("Add action reference", self.add_reference),
+            ("Move reference", self.move_reference),
+            ("Remove reference", self.remove_reference),
+        ]
+        self.commands = commands
+        for text, callback in buttons:
+            ttk.Button(commands, text=text, command=lambda f=callback: self.guard(f)).pack(
+                fill="x", pady=2)
+        self.tree.pack(side="left", fill="both", expand=True)
+        footer = ttk.Frame(self, padding=10)
+        footer.pack(fill="x")
+        self.draft_message = ttk.Label(footer, text="Changes are applied only when saved.")
+        self.draft_message.pack(side="left")
+        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Save catalog", command=lambda: self.guard(self.save)).pack(side="right")
+        ttk.Button(footer, text="Reset to default", command=lambda: self.guard(self.reset_default)).pack(
+            side="right", padx=4)
+        self.tree.bind("<Delete>", lambda _: self.guard(self.remove_reference_or_category))
+        self.tree.bind("<Return>", lambda _: self.guard(self.toggle_selected))
+        self.tree.bind("<Control-s>", lambda _: self.guard(self.save))
+        self.rebuild()
+
+    def guard(self, callback):
+        try:
+            return callback()
+        except (TaxonomyError, ValueError, DocumentError) as exc:
+            messagebox.showerror("Invalid catalog change", str(exc), parent=self)
+        finally:
+            if self.winfo_exists():
+                self.grab_set()
+
+    def _selected(self):
+        items = self.tree.selection()
+        if not items:
+            raise TaxonomyError("Select a category or an action reference first.")
+        iid = items[0]
+        if iid.startswith("cat:"):
+            return "category", iid[4:]
+        if iid.startswith("ref:"):
+            return "reference", iid[4:]
+        raise TaxonomyError("Unknown taxonomy item.")
+
+    def _selected_category(self, required=True):
+        kind, item_id = self._selected()
+        if kind == "category":
+            return item_id
+        if not required:
+            return self.taxonomy.category(
+                next(p.category_id for p in self.taxonomy.placements if p.id == item_id))
+        raise TaxonomyError("Select a category first.")
+
+    def _label_for_placement(self, placement) -> str:
+        action = self.actions.get(placement.action_id)
+        return action.label if action is not None else f"Unavailable: {placement.action_id}"
+
+    def rebuild(self, selection=None):
+        current = self.tree.selection()
+        selected = selection or (current[0] if current else None)
+        children = self.tree.get_children()
+        if children:
+            self.tree.delete(*children)
+
+        def add_category(parent_iid: str, category):
+            iid = "cat:" + category.id
+            placed = self.taxonomy.placements_in(category.id, include_children=True)
+            text = category.label if placed else f"{category.label} (no cataloged commands yet)"
+            self.tree.insert(parent_iid, "end", iid=iid, text=text,
+                             values=("Category", ""), open=True)
+            for child in self.taxonomy.children(category.id):
+                add_category(iid, child)
+            for placement in self.taxonomy.placements_in(category.id):
+                self.tree.insert(iid, "end", iid="ref:" + placement.id,
+                                 text=self._label_for_placement(placement),
+                                 values=("Placement", placement.action_id))
+
+        for category in self.taxonomy.children(None):
+            add_category("", category)
+        if selected and self.tree.exists(selected):
+            self.tree.selection_set(selected)
+            self.tree.focus(selected)
+            self.tree.see(selected)
+
+    def add_category(self, label=None, parent_id=_UNSET, category_id=None):
+        if parent_id is self._UNSET:
+            if self.tree.selection():
+                kind, item_id = self._selected()
+                if kind == "category":
+                    parent_id = item_id
+                else:
+                    placement = next(p for p in self.taxonomy.placements if p.id == item_id)
+                    parent_id = placement.category_id
+            else:
+                parent_id = None
+        if label is None:
+            label = simpledialog.askstring("Add category", "Category name:", parent=self)
+            if label is None:
+                return None
+        updated = self.taxonomy.add_category(label, parent_id, category_id)
+        new_id = next(c.id for c in updated.categories if c.id not in {x.id for x in self.taxonomy.categories})
+        self.taxonomy = updated
+        self.rebuild("cat:" + new_id)
+        return new_id
+
+    def rename_category(self, category_id=None, label=None):
+        if category_id is None:
+            category_id = self._selected_category()
+        if label is None:
+            current = self.taxonomy.category(category_id).label
+            label = simpledialog.askstring("Rename category", "Category name:",
+                                           initialvalue=current, parent=self)
+            if label is None:
+                return
+        self.taxonomy = self.taxonomy.rename_category(category_id, label)
+        self.rebuild("cat:" + category_id)
+
+    def move_category(self, category_id=None, new_parent_id=_UNSET):
+        if category_id is None:
+            category_id = self._selected_category()
+        if new_parent_id is self._UNSET:
+            excluded = self.taxonomy.descendants(category_id)
+            choices = [("", "(top level)")]
+            choices += [(c.id, " > ".join(self.taxonomy.path(c.id)))
+                        for c in self.taxonomy.categories if c.id not in excluded]
+            dialog = ChoiceDialog(self, choices, title="Move category to")
+            if getattr(dialog, "result", None) is None:
+                return
+            new_parent_id = dialog.result or None
+        self.taxonomy = self.taxonomy.move_category(category_id, new_parent_id)
+        self.rebuild("cat:" + category_id)
+
+    def remove_category(self, category_id=None, confirm=True):
+        if category_id is None:
+            category_id = self._selected_category()
+        if confirm and not messagebox.askyesno(
+                "Remove category",
+                "Remove this category, its subcategories and all action references inside it? "
+                "Canonical actions remain available elsewhere.",
+                parent=self):
+            return
+        self.taxonomy = self.taxonomy.remove_category(category_id)
+        self.rebuild()
+
+    def add_reference(self, action_id=None, category_id=None):
+        if category_id is None:
+            category_id = self._selected_category()
+        if action_id is None:
+            choices = [(a.id, f"{a.label}  [{a.id}]") for a in self.catalog.actions]
+            if not choices:
+                raise TaxonomyError("This adapter declares no actions.")
+            dialog = ChoiceDialog(self, choices, title="Add action reference")
+            if not dialog.result:
+                return None
+            action_id = dialog.result
+        updated = self.taxonomy.add_reference(category_id, action_id)
+        new_id = next(p.id for p in updated.placements
+                      if p.id not in {x.id for x in self.taxonomy.placements})
+        self.taxonomy = updated
+        self.rebuild("ref:" + new_id)
+        return new_id
+
+    def move_reference(self, placement_id=None, category_id=_UNSET):
+        if placement_id is None:
+            kind, placement_id = self._selected()
+            if kind != "reference":
+                raise TaxonomyError("Select an action reference first.")
+        if category_id is self._UNSET:
+            choices = [(c.id, " > ".join(self.taxonomy.path(c.id))) for c in self.taxonomy.categories]
+            dialog = ChoiceDialog(self, choices, title="Move action reference to")
+            if getattr(dialog, "result", None) is None:
+                return
+            category_id = dialog.result
+        self.taxonomy = self.taxonomy.move_reference(placement_id, category_id)
+        self.rebuild("ref:" + placement_id)
+
+    def remove_reference(self, placement_id=None, confirm=True):
+        if placement_id is None:
+            kind, placement_id = self._selected()
+            if kind != "reference":
+                raise TaxonomyError("Select an action reference first.")
+        if confirm and not messagebox.askyesno(
+                "Remove action reference",
+                "Remove this placement? The canonical action and its other references stay available.",
+                parent=self):
+            return
+        self.taxonomy = self.taxonomy.remove_reference(placement_id)
+        self.rebuild()
+
+    def remove_reference_or_category(self):
+        kind, item_id = self._selected()
+        if kind == "reference":
+            self.remove_reference(item_id, confirm=True)
+        else:
+            self.remove_category(item_id, confirm=True)
+
+    def toggle_selected(self):
+        items = self.tree.selection()
+        if not items:
+            return
+        iid = items[0]
+        if iid.startswith("cat:"):
+            self.tree.item(iid, open=not self.tree.item(iid, "open"))
+
+    def reset_default(self):
+        self.taxonomy = self.default
+        self.draft_message.configure(text="Default taxonomy restored in the draft; Save catalog to apply.")
+        self.rebuild()
+
+    def save(self):
+        if self.apply(self.taxonomy.validated()):
+            self.destroy()
+
+
 class ChoiceDialog(simpledialog.Dialog):
     def __init__(self, parent, options, title="Move to group"):
         self.options = options
+        self.result = None
         super().__init__(parent, title)
 
     def body(self, master):

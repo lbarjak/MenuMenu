@@ -10,6 +10,7 @@ import stat
 import time
 
 from menumenu.adapter import Action, Catalog, Result, Snapshot
+from menumenu_vscode.taxonomy import VSCODE_TAXONOMY
 
 VERSION = 1
 MAX_RESPONSE = 65536
@@ -38,7 +39,7 @@ class VSCodeAdapter:
         self._endpoint = None
 
     def catalog(self) -> Catalog:
-        return Catalog("vscode", COMMANDS, ())
+        return Catalog("vscode", COMMANDS, (), taxonomy=VSCODE_TAXONOMY)
 
     def _request(self, endpoint: Path, payload: dict, timeout: float) -> dict:
         # Limit total elapsed time, not just each individual socket read.
