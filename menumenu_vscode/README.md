@@ -18,7 +18,7 @@ In a separate terminal at the repository root:
 python3 -m menumenu
 ```
 
-On Home, select **Applications → Visual Studio Code → MenuMenu → MenuMenu: Start Bridge** when the page reports **Bridge ready — start required**. Under the separate **Command Palette (Ctrl+Shift+P) → Developer** branch, **Developer: Reload Window** requests a VS Code window reload; after the replacement host appears, click Start Bridge again. The commands also remain available from the native Command Palette. Expand a category with its arrow, or click its label to open a group tab. For an individual command, open its tab and click the action button. The Command Palette branch groups native commands without having to open the keyboard-driven palette in VS Code. Try **View → Sidebar → Explorer**, **Preferences → Settings**, or **Terminal → Toggle Integrated Terminal**.
+On Home, select **Applications → Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** when the page reports **Bridge ready — start required**. Under **Workspace & Appearance → Window**, **Developer: Reload Window** requests a VS Code window reload; after the replacement host appears, click Start Bridge again. The commands also remain available from the native Command Palette. Expand a category with its arrow, or click its label to open a group tab. For an individual command, open its tab and click the action button. The task-oriented catalog groups native commands without requiring the keyboard-driven palette in VS Code. Try **Navigation & Search → Explorer**, **Preferences → Settings**, or **Terminal → Integrated Terminal → Toggle Integrated Terminal**.
 
 The catalog is available even when VS Code is not connected. The connection state and action availability refresh automatically. Choose **MenuMenu: Stop Bridge** in VS Code to disable regular commands while retaining the local lifecycle endpoint. All endpoints close when the extension host closes normally. When upgrading an older bridge, MenuMenu displays **Connected — older bridge; reload the VS Code window manually**. The previous bridge cannot accept the new lifecycle commands. Reload the VS Code development host manually once so the new startup mechanism is loaded.
 
@@ -27,13 +27,13 @@ No Node.js packages need to be installed separately for the extension host; it a
 ## Scope and limitations
 
 - A curated trial of 17 built-in, no-argument commands plus a bridge-start action. This is not the complete VS Code command catalog and does not yet enumerate add-on commands.
-- The Python module and the VS Code extension share a catalog manifest, `extension/commands.json`. The adapter exposes hierarchical categories and stable native command IDs.
+- The Python module and the VS Code extension share a catalog manifest, `extension/commands.json`. The adapter exposes stable native command IDs, with a separate editable task-oriented taxonomy.
 - One VS Code development host with the bridge extension at a time. Multiple live lifecycle endpoints are considered ambiguous and disable actions; close the other development host(s). A change in the detected target during invocation is rejected.
 - Local desktop only; the same Linux user and session must run both applications, with a private `XDG_RUNTIME_DIR`.
 - The lifecycle listener starts when the extension activates; until explicitly started, only the Start Bridge action is enabled. The bridge uses private, per-instance Unix sockets and a bounded version-1 JSON-line request/response protocol. Requests contain no executable script or command arguments. The extension independently enforces its allowlist; no network listener is created.
 - Except for Reload Window (request acceptance before the connection closes), an acknowledgement indicates that VS Code's command API returned successfully, not that focus or editor state has been independently verified. Some commands open dialogs or pickers; an acknowledgement timeout has an uncertain outcome and is never automatically retried.
 - The native VS Code window can remain on another monitor; no input simulation or window focus manipulation is included.
-- Personal-panel editing is still the simulator prototype. Cross-application personal panels, extension discovery, packaging, and the production adapter protocol remain future work.
+- Personal panels can be edited and saved for the VS Code adapter. Cross-application personal panels, extension discovery, packaging, and the production adapter protocol remain future work.
 
 ## Technical references
 

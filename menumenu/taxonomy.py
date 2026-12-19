@@ -102,18 +102,25 @@ class Taxonomy:
                 "placements": [p.to_dict() for p in self.placements]}
 
     def validated(self) -> Taxonomy:
+        # Enforce the same constraints on in-memory edits and persisted JSON.
+        _text(self.adapter_id, "Adapter id")
+        if len(self.categories) > MAX_CATEGORIES:
+            raise TaxonomyError(f"Taxonomy may contain at most {MAX_CATEGORIES} categories.")
+        if len(self.placements) > MAX_PLACEMENTS:
+            raise TaxonomyError(f"Taxonomy may contain at most {MAX_PLACEMENTS} placements.")
         by_id = {}
         for category in self.categories:
+            Category.from_dict(category.to_dict())
             if category.id in by_id:
                 raise TaxonomyError("Duplicate category id.")
             if any(ord(ch) < 32 for ch in category.label):
                 raise TaxonomyError("Category label contains control characters.")
             by_id[category.id] = category
+        # Validate every direct parent first, regardless of record order.
         for category in self.categories:
-            if category.parent_id is None:
-                continue
-            if category.parent_id not in by_id:
+            if category.parent_id is not None and category.parent_id not in by_id:
                 raise TaxonomyError("Unknown category parent.")
+        for category in self.categories:
             seen = {category.id}
             current = category
             while current.parent_id is not None:
@@ -124,6 +131,7 @@ class Taxonomy:
         seen_pairs = set()
         placements = set()
         for placement in self.placements:
+            Placement.from_dict(placement.to_dict())
             if placement.id in placements:
                 raise TaxonomyError("Duplicate placement id.")
             placements.add(placement.id)

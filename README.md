@@ -42,7 +42,7 @@ Python 3.10+ and Tk are required for the GUI. On Ubuntu:
 
 ```bash
 sudo apt install python3 python3-tk
-git clone https://github.com/lbarjak/MenuMenu.git
+git clone --branch develop https://github.com/lbarjak/MenuMenu.git
 cd MenuMenu
 python3 -m menumenu
 ```
@@ -73,15 +73,14 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 
 ## First external integration: VS Code
 
-The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands plus a bridge-start action. Open a VS Code development host, then select **Visual Studio Code → MenuMenu → MenuMenu: Start Bridge** to start the connection. VS Code's native commands are grouped separately under **Command Palette (Ctrl+Shift+P)**. The simulator remains independent and works without VS Code.
+The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands plus a bridge-start action. Open a VS Code development host, then select **Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** to start the connection. Native commands use task-oriented categories such as Terminal and Workspace & Appearance. The simulator remains independent and works without VS Code.
 
 ## Next steps
 
 1. Validate usability on a real Linux desktop and second monitor.
 2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
 3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
-4. Validate and expand the VS Code reference integration; discover installed extensions and their capabilities through the same adapter API as third-party integrations.
-5. Plan a skinnable presentation layer with user-selectable, shareable declarative themes.
-6. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
+4. Validate and expand the VS Code reference integration, beginning with a curated SSH catalog and command search.
+5. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
 
 See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).

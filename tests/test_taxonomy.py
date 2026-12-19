@@ -9,14 +9,16 @@ from unittest.mock import patch
 
 from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
 from menumenu.simulator import Simulator, demo_panel
+from menumenu.model import Control
 from menumenu.storage import load_panel, save_panel
-from menumenu.taxonomy import (SCHEMA, Taxonomy, TaxonomyError, default_taxonomy,
+from menumenu.taxonomy import (SCHEMA, MAX_CATEGORIES, MAX_PLACEMENTS, Category, Placement,
+                               Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
     import tkinter as tk
-    from menumenu.ui import PanelWindow
+    from menumenu.ui import PanelWindow, catalog_pages, CATALOG_PAGE_SIZE
 except ImportError:
     tk = None
 
@@ -81,6 +83,38 @@ class TaxonomyModelTests(unittest.TestCase):
         reject(lambda r: r.update(extra=True))
         reject(lambda r: r["categories"][0].update(label=""))
         reject(lambda r: r["categories"][0].update(label="bad\nlabel"))
+
+    def test_unknown_ancestor_rejected_independently_of_record_order(self):
+        raw = raw_taxon()
+        raw["categories"] = [
+            {"id": "child", "label": "Child", "parent_id": "parent"},
+            {"id": "parent", "label": "Parent", "parent_id": "missing"},
+        ]
+        for order in (raw["categories"], list(reversed(raw["categories"]))):
+            raw["categories"] = order
+            with self.assertRaisesRegex(TaxonomyError, "Unknown category parent"):
+                Taxonomy.from_dict(raw)
+
+    def test_edit_and_save_enforce_category_and_placement_limits(self):
+        categories = tuple(Category(f"cat-{i}", f"Category {i}") for i in range(MAX_CATEGORIES))
+        placements = tuple(Placement(f"p-{i}", "cat-0", f"action-{i}") for i in range(MAX_PLACEMENTS))
+        taxonomy = Taxonomy("example", categories, placements).validated()
+        with self.assertRaises(TaxonomyError):
+            taxonomy.add_category("Too many")
+        with self.assertRaises(TaxonomyError):
+            taxonomy.add_reference("cat-0", "extra")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "taxonomy.json"
+            save_taxonomy_file(path, taxonomy)
+            before = path.read_bytes()
+            for invalid in (
+                Taxonomy("example", categories + (Category("extra", "Extra"),), placements),
+                Taxonomy("example", categories, placements + (Placement("extra", "cat-0", "extra"),)),
+            ):
+                with self.assertRaises(TaxonomyError):
+                    save_taxonomy_file(path, invalid)
+                self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(load_taxonomy_file(path, "example"), taxonomy)
 
     def test_arbitrary_depth_editing_multi_placement_removal_and_unknown_preserved(self):
         taxonomy = Taxonomy("example", (
@@ -148,6 +182,32 @@ def taxonomy_category(category_id, label, parent_id=None):
 
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
+class CatalogPageTests(unittest.TestCase):
+    def test_large_catalog_is_paginated_without_losing_bindings(self):
+        controls = tuple(Control(f"p-{i}", f"Action {i}", "action", f"action-{i}") for i in range(500))
+        pages = catalog_pages("Large category", "example", controls)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(len(p.groups[0].controls) <= CATALOG_PAGE_SIZE for p in pages))
+        self.assertEqual(tuple(c for p in pages for c in p.groups[0].controls), controls)
+        self.assertTrue(all(p.validated() == p for p in pages))
+
+    def test_transient_widget_ids_and_labels_do_not_break_panel_constraints(self):
+        controls = (
+            Control("catalog-group", "Reserved group ID", "action", "known"),
+            Control("p" * 240, "Unavailable: " + "x" * 240, "action", "x" * 240),
+            Control("catalog-control-0", "Generated ID collision", "action", "other"),
+        )
+        page, = catalog_pages("Root", "example", controls)
+        self.assertEqual([c.binding for c in page.groups[0].controls], [c.binding for c in controls])
+        self.assertEqual(page.validated(), page)
+        self.assertEqual(len({c.id for c in page.groups[0].controls}), len(controls))
+
+    def test_empty_category_keeps_one_empty_page(self):
+        page, = catalog_pages("Empty", "example", ())
+        self.assertEqual(page.groups[0].controls, ())
+
+
+@unittest.skipIf(tk is None, "Tkinter is unavailable")
 class TaxonomyGuiTests(unittest.TestCase):
     def setUp(self):
         try:
@@ -203,6 +263,67 @@ class TaxonomyGuiTests(unittest.TestCase):
         panel2, widgets2 = self.window.catalog_views[self.window.workspace.active]
         self.assertEqual(panel2.groups[0].controls[0].binding, "workbench.action.togglePanel")
         self.assertTrue(widgets2["p-panel-workspace"].instate(["disabled"]))
+        self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
+
+    def test_large_category_pages_navigate_and_keep_unknown_actions_disabled(self):
+        from tkinter import ttk
+        taxonomy = self.window.default_taxonomy_for("vscode")
+        taxonomy = taxonomy.add_category("Large", None, category_id="large")
+        toggle = "workbench.action.togglePanel"
+        for i in range(201):
+            child = f"sub-{i // 10}"
+            if i % 10 == 0:
+                taxonomy = taxonomy.add_category(child, "large", category_id=child)
+            action = toggle if i in (0, 200) else f"missing.action{i}"
+            taxonomy = taxonomy.add_reference(child, action, placement_id=f"large-{i}")
+        save_taxonomy_file(self.window.taxonomy_path("vscode"), taxonomy)
+        self.window.open_catalog("vscode")
+        self.window.open_catalog_node("category:large", "vscode")
+        key = self.window.workspace.active
+        page = self.window.workspace.tabs[key].page
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+        buttons = {w.cget("text"): w for w in walk(page)
+                   if isinstance(w, ttk.Button) and w.cget("text") in ("Previous", "Next")}
+        self.assertTrue(buttons["Previous"].instate(["disabled"]))
+        self.assertFalse(buttons["Next"].instate(["disabled"]))
+        seen = []
+        with patch.object(self.adapter, "snapshot", return_value=Snapshot(True, frozenset({toggle}), {})), \
+             patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+            while True:
+                self.window.refresh()
+                panel, widgets = self.window.catalog_views[key]
+                for control in panel.groups[0].controls:
+                    seen.append(control.id)
+                    self.assertEqual(widgets[control.id].instate(["disabled"]), control.binding != toggle)
+                if buttons["Next"].instate(["disabled"]):
+                    break
+                buttons["Next"].invoke()
+            self.assertEqual(seen, [f"large-{i}" for i in range(201)])
+            widgets["large-200"].invoke()
+            invoke.assert_called_once_with(toggle)
+            buttons["Previous"].invoke()
+            self.assertFalse(buttons["Next"].instate(["disabled"]))
+        self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
+
+    def test_saved_taxonomy_invalidates_only_affected_detail_tabs(self):
+        self.window.open_personal_panel()
+        self.window.open_catalog("simulator")
+        self.window.open_catalog_node("actions", "simulator")
+        self.window.open_catalog("vscode")
+        self.window.open_catalog_node("category:terminal", "vscode")
+        old_key = "catalog:vscode:category:terminal"
+        self.assertIn(old_key, self.window.workspace.tabs)
+        editor = self.window.edit_taxonomy("vscode")
+        editor.rename_category("terminal", "My terminal")
+        editor.save()
+        self.assertNotIn(old_key, self.window.workspace.tabs)
+        self.assertIn("panel", self.window.workspace.tabs)
+        self.assertIn("catalog:simulator:actions", self.window.workspace.tabs)
+        self.window.open_catalog_node("category:terminal", "vscode")
+        self.assertEqual(self.window.workspace.tabs[old_key].label, "My terminal")
         self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
 
     def test_keyboard_return_opens_category_and_placement_pages(self):

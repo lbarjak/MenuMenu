@@ -18,7 +18,8 @@ state or invocation.
   clearly says `(no cataloged commands yet)` and contains no fabricated command IDs; removing
   or hiding the category is allowed.
 - Expand a category with its arrow; select a label or press **Return** in the tree to open its
-  panel. Actions remain enabled/disabled consistently across every placement of the same
+  panel. Larger category panels show up to 50 references per page, with Previous and Next
+  controls; no commands are discarded. Actions remain enabled/disabled consistently across every placement of the same
   canonical action. Unavailable references remain visible and disabled; unknown references are
   preserved in the saved taxonomy and can never be invoked.
 - **☰ → View → Edit command catalog...** opens the keyboard-accessible editor: add, rename,
@@ -26,7 +27,9 @@ state or invocation.
   save, cancel, or **Reset to default** in the draft and save it to restore the built-in
   organization. Return toggles a category branch, Delete removes the selected item, Ctrl+S
   saves. The editor never invokes an action and opens cleanly at small window sizes in both
-  Midnight and Daylight skins.
+  Midnight and Daylight skins. Saving a taxonomy closes that application's open
+  catalog detail tabs so stale references cannot still be used; reopen them from the updated
+  tree. Other applications and personal panels remain open.
 
 ## Persistence and compatibility
 
@@ -34,8 +37,8 @@ The user taxonomy is saved atomically and independently from panel files as
 `<adapter_id>-taxonomy.json` beside the UI preferences file (for example
 `~/.config/menumenu/vscode-taxonomy.json`). Panel JSON schema 1 and personal-panel bindings are
 unchanged. The built-in default taxonomy lives in adapter data (`menumenu_vscode/taxonomy.py`)
-and remains separately restorable; core code contains no VS Code-specific logic. Invalid,
-cyclic, duplicate or malformed taxonomy files are rejected with a clear fallback to the default
+and remains separately restorable; core code contains no VS Code-specific logic. The same category (200) and placement (500) limits apply when editing, saving and loading.
+Invalid, cyclic, duplicate or malformed taxonomy files are rejected with a clear fallback to the default
 without deleting the user's file; legacy `Action.category` paths migrate as the default for
 adapters without a richer preset. State fields keep the existing **Indicators** root.
 

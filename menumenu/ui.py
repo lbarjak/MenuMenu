@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from menumenu.adapter import Application, Catalog
-from menumenu.model import Control, DocumentError, Group, Panel
+from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
@@ -50,6 +50,32 @@ def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
                 widget.pack(anchor="w")
             widgets[control.id] = widget
     return widgets
+
+
+CATALOG_PAGE_SIZE = min(50, MAX_CONTROLS)
+
+
+def catalog_pages(label: str, adapter_id: str, controls: tuple[Control, ...]) -> tuple[Panel, ...]:
+    """Build bounded, non-persistent panel pages while preserving canonical bindings."""
+    pages = []
+    # Taxonomy placement IDs and unknown-command display labels can be longer
+    # than panel document fields. Only local widget IDs and labels are shortened.
+    reserved = {control.id for control in controls} | {"catalog-group"}
+    used = {"catalog-group"}
+    normalized = []
+    for index, control in enumerate(controls):
+        widget_id = control.id
+        if len(widget_id) > 120 or widget_id in used:
+            widget_id = f"catalog-control-{index}"
+            while widget_id in reserved or widget_id in used:
+                widget_id += "-"
+        used.add(widget_id)
+        normalized.append(replace(control, id=widget_id, label=control.label[:120]))
+    title = label[:120]
+    for start in range(0, max(1, len(normalized)), CATALOG_PAGE_SIZE):
+        chunk = tuple(normalized[start:start + CATALOG_PAGE_SIZE])
+        pages.append(Panel(title, adapter_id, 1, (Group("catalog-group", title, chunk),)).validated())
+    return tuple(pages)
 
 
 class PanelWindow:
@@ -297,6 +323,9 @@ class PanelWindow:
     def _tab_closed(self, key):
         self.catalog_views.pop(key, None)
         self.catalog_status.pop(key, None)
+        self.catalog_canvases.pop(key, None)
+        if key.startswith("catalog:") and key.count(":") == 1:
+            self.catalog_trees.pop(key.split(":", 1)[1], None)
         if key == "about":
             self.theme.stop()
         if key == "panel":
@@ -485,6 +514,12 @@ class PanelWindow:
             except (OSError, TaxonomyError) as exc:
                 messagebox.showerror("Save failed", f"{exc}\n\nYour draft remains open.", parent=self.root)
                 return False
+            # A user-initiated taxonomy change invalidates cached detail pages.
+            # Personal panels and other applications must remain untouched.
+            prefix = f"catalog:{adapter_id}:"
+            for key in list(self.workspace.tabs):
+                if key.startswith(prefix):
+                    self.workspace.close(key)
             tree = self.catalog_trees.get(adapter_id)
             if tree is not None and tree.winfo_exists():
                 self._populate_catalog_tree(tree, adapter_id)
@@ -524,9 +559,7 @@ class PanelWindow:
                             related_control_id = f"related:{related.id}"
                         controls += (Control(related_control_id, related.label, "action", related.id),)
                         included.add(related_id)
-        # Split large categories into child views in a future milestone; the
-        # prototype's catalogs fit the current panel schema.
-        panel = Panel(label, adapter_id, 1, (Group("catalog-group", label, controls),)).validated()
+        pages = catalog_pages(label, adapter_id, controls)
         page = self.workspace.add(key, label)
         ttk.Label(page, text=f"{app.name} / {label}", padding=12,
                   font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
@@ -535,12 +568,22 @@ class PanelWindow:
         status = ttk.Label(page, padding=(12, 0))
         status.pack(anchor="w")
         self.catalog_status[key] = (adapter_id, status)
+        note = None
         if notes:
-            note = ttk.Label(page, text="\n\n".join(notes), padding=(12, 8),
+            note = ttk.Label(page, text="", padding=(12, 8),
                              justify="left", wraplength=650)
             note.pack(side="bottom", fill="x", anchor="w")
             page.bind("<Configure>", lambda event: note.configure(
                 wraplength=max(100, event.width - 24)), add="+")
+        if len(pages) > 1:
+            navigation = ttk.Frame(page, padding=(12, 4))
+            navigation.pack(fill="x")
+            page_number = tk.StringVar()
+            previous = ttk.Button(navigation, text="Previous", command=lambda: show_page(current - 1))
+            previous.pack(side="left")
+            ttk.Label(navigation, textvariable=page_number, padding=(8, 0)).pack(side="left")
+            following = ttk.Button(navigation, text="Next", command=lambda: show_page(current + 1))
+            following.pack(side="left")
         body = ttk.Frame(page, padding=8)
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
@@ -554,12 +597,34 @@ class PanelWindow:
         area.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(frame_id, width=event.width))
 
-        def invoke(control_id):
-            self.status.set(runtime.invoke(panel, control_id).message)
+        current = 0
+
+        def show_page(index):
+            nonlocal current
+            if not 0 <= index < len(pages):
+                return
+            current = index
+            panel = pages[index]
+
+            def invoke(control_id):
+                self.status.set(runtime.invoke(panel, control_id).message)
+                self.refresh()
+
+            widgets = render_controls(area, panel, invoke)
+            self.catalog_views[key] = (panel, widgets)
+            canvas.yview_moveto(0)
+            if note is not None:
+                page_notes = list(dict.fromkeys(actions[c.binding].note for c in panel.groups[0].controls
+                                                 if c.kind == "action" and c.binding in actions
+                                                 and actions[c.binding].note))
+                note.configure(text="\n\n".join(page_notes))
+            if len(pages) > 1:
+                page_number.set(f"Page {current + 1} of {len(pages)}")
+                previous.state(["disabled"] if current == 0 else ["!disabled"])
+                following.state(["disabled"] if current == len(pages) - 1 else ["!disabled"])
             self.refresh()
-        widgets = render_controls(area, panel, invoke)
-        self.catalog_views[key] = (panel, widgets)
-        self.refresh()
+
+        show_page(0)
 
     def _resize_canvas(self, _event=None):
         width = max(self.canvas.winfo_width(), self.grid.winfo_reqwidth())

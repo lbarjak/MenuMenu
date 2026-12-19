@@ -28,7 +28,7 @@ def main():
     from menumenu_vscode.adapter import VSCodeAdapter
     applications = (Application("Visual Studio Code", VSCodeAdapter(),
                                 "Open MenuMenu / MenuMenu: Start Bridge to start the VS Code connection. "
-                                "To reload, open Command Palette (Ctrl+Shift+P) / Developer."),)
+                                "To reload, open Workspace & Appearance / Window."),)
     launch(args.panel, applications)
     return 0
 
