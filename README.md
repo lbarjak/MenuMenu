@@ -16,7 +16,7 @@ MenuMenu is an independent, user-configurable control panel for software applica
 
 Choose **☰ → View → Visual skin → Midnight / Daylight** to switch skins live without restart; the choice persists in UI preferences independently of panels. See [Visual skins](docs/VISUAL_SKINS.md) for design decisions, screenshots and how to add a skin.
 
-The application catalogs are organized as an editable, adapter-neutral **task-oriented command catalog**. Multiple branches can present the same canonical action (for example **Toggle Panel** under *Terminal* and *Workspace & Appearance*), and **☰ → View → Edit command catalog...** lets you add, rename, move or remove categories and action references without changing panels or adapter permissions. See [Task-oriented command catalog](docs/TASK_CATALOG.md) for usage, persistence, compatibility and current limits (a curated SSH catalog is included; automatic extension discovery is not required).
+The application catalogs are organized as an editable, adapter-neutral **task-oriented command catalog**. Multiple branches can present the same canonical action (for example **Toggle Panel** under *Terminal* and *Workspace & Appearance*), and **☰ → View → Edit command catalog...** lets you add, rename, move or remove categories and action references without changing panels or adapter permissions. The catalog's live **Search commands** field searches labels, category paths and canonical IDs and shows separate results for each placement. See [Task-oriented command catalog](docs/TASK_CATALOG.md) for usage, persistence, compatibility and current limits (a curated SSH catalog is included; automatic extension discovery is not required).
 
 ## Design principles
 
@@ -80,7 +80,7 @@ The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an expe
 1. Validate usability on a real Linux desktop and second monitor.
 2. Refine the layout designer and support nested groups, richer control types, drag-and-drop, and undo.
 3. Define a versioned, transport-independent adapter protocol and implement an out-of-process simulator.
-4. Validate and expand the VS Code reference integration, including real-desktop validation of the SSH catalog and command search.
+4. Validate and expand the VS Code reference integration, including real-desktop validation and additional curated capabilities.
 5. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
 
 See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).

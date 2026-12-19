@@ -34,6 +34,20 @@ state or invocation.
   catalog detail tabs so stale references cannot still be used; reopen them from the updated
   tree. Other applications and personal panels remain open.
 
+## Search commands
+
+Type in **Search commands** on an application's catalog to filter immediately by label,
+canonical command ID, or full category path. Matching ignores case and allows words in any
+order. Each placement is a separate result, with its complete path shown alongside the
+command. Known actions that are not placed in the user's taxonomy appear as **Unplaced**;
+they are not reinserted into the tree or written to the taxonomy file. Unknown references
+remain searchable and disabled when opened.
+
+Select a result or press Return to open its action page, not to invoke the action. Down
+from the search field focuses the results; Escape or **Clear** restores the original tree
+and its expansion state. Ctrl+F focuses search from the catalog tree or results. The query
+is not persisted and the results refresh after an explicit taxonomy edit.
+
 ## Persistence and compatibility
 
 The user taxonomy is saved atomically and independently from panel files as

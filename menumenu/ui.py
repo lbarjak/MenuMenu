@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 from menumenu.adapter import Application, Catalog
+from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
@@ -103,6 +104,11 @@ class PanelWindow:
         self.catalog_trees = {}
         self.catalog_leaf_keys = {}
         self.catalog_warnings = {}
+        self.catalog_search_entries: dict[str, tuple[tuple[str, SearchEntry], ...]] = {}
+        self.catalog_search_vars = {}
+        self.catalog_search_trees = {}
+        self.catalog_search_refresh = {}
+        self.catalog_search_traces = {}
         self._poll = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.panel = demo_panel()
@@ -325,7 +331,15 @@ class PanelWindow:
         self.catalog_status.pop(key, None)
         self.catalog_canvases.pop(key, None)
         if key.startswith("catalog:") and key.count(":") == 1:
-            self.catalog_trees.pop(key.split(":", 1)[1], None)
+            adapter_id = key.split(":", 1)[1]
+            self.catalog_trees.pop(adapter_id, None)
+            query = self.catalog_search_vars.pop(adapter_id, None)
+            trace_id = self.catalog_search_traces.pop(adapter_id, None)
+            if query is not None and trace_id is not None:
+                query.trace_remove("write", trace_id)
+            self.catalog_search_trees.pop(adapter_id, None)
+            self.catalog_search_refresh.pop(adapter_id, None)
+            self.catalog_search_entries.pop(adapter_id, None)
         if key == "about":
             self.theme.stop()
         if key == "panel":
@@ -382,15 +396,109 @@ class PanelWindow:
         status.pack(anchor="w", padx=12)
         self.catalog_status[key] = (adapter_id, status)
         ttk.Label(page, text="Expand with the arrow; select a label to open its panel.").pack(anchor="w", padx=12)
+        search_bar = ttk.Frame(page, padding=(12, 6, 12, 0))
+        search_bar.pack(fill="x")
+        ttk.Label(search_bar, text="Search commands").pack(side="left")
+        query = tk.StringVar()
+        entry = ttk.Entry(search_bar, textvariable=query)
+        entry.pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(search_bar, text="Clear", command=lambda: query.set("")).pack(side="left")
+        result_count = ttk.Label(search_bar)
+        result_count.pack(side="left", padx=(8, 0))
         body = ttk.Frame(page, padding=(12, 8))
         body.pack(fill="both", expand=True)
-        tree = ttk.Treeview(body, show="tree", selectmode="browse")
-        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        hierarchy = ttk.Frame(body)
+        hierarchy.pack(fill="both", expand=True)
+        tree = ttk.Treeview(hierarchy, show="tree", selectmode="browse")
+        scroll = ttk.Scrollbar(hierarchy, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        results_frame = ttk.Frame(body)
+        results = ttk.Treeview(results_frame, columns=("path",), show="tree headings", selectmode="browse")
+        results.heading("#0", text="Command")
+        results.heading("path", text="Category path")
+        results.column("#0", width=265, minwidth=180)
+        results.column("path", width=420, minwidth=180)
+        results_frame.rowconfigure(0, weight=1)
+        results_frame.columnconfigure(0, weight=1)
+        results.grid(row=0, column=0, sticky="nsew")
+        vs = ttk.Scrollbar(results_frame, orient="vertical", command=results.yview)
+        hs = ttk.Scrollbar(results_frame, orient="horizontal", command=results.xview)
+        vs.grid(row=0, column=1, sticky="ns")
+        hs.grid(row=1, column=0, sticky="ew")
+        results.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
         self.catalog_trees[adapter_id] = tree
+        self.catalog_search_vars[adapter_id] = query
+        self.catalog_search_trees[adapter_id] = results
         self._populate_catalog_tree(tree, adapter_id)
+
+        def refresh_search(*_args):
+            items = results.get_children()
+            if items:
+                results.delete(*items)
+            query_text = query.get()
+            if not query_text.strip():
+                results_frame.pack_forget()
+                hierarchy.pack(fill="both", expand=True)
+                result_count.configure(text="")
+                return
+            hierarchy.pack_forget()
+            results_frame.pack(fill="both", expand=True)
+            selected = [(node_id, item) for node_id, item in self.catalog_search_entries[adapter_id]
+                        if matches(item, query_text)]
+            # Keep full paths readable with a horizontal scrollbar instead of
+            # silently clipping long names to the initial column width.
+            measure = font.nametofont("TkDefaultFont", root=self.root).measure
+            results.column("#0", width=max(265, max((measure(item.label) + 32 for _, item in selected), default=0)))
+            results.column("path", width=max(420, max((measure(item.path_label) + 16 for _, item in selected), default=0)))
+            for node_id, item in selected:
+                results.insert("", "end", iid=node_id, text=item.label, values=(item.path_label,))
+            result_count.configure(text=f"{len(selected)} results" if selected else "No results")
+
+        self.catalog_search_refresh[adapter_id] = refresh_search
+        self.catalog_search_traces[adapter_id] = query.trace_add("write", refresh_search)
+
+        def open_selected_result(_event=None):
+            selected = results.selection()
+            if selected:
+                self.open_catalog_node(selected[0], adapter_id)
+            return "break"
+
+        def open_first_result(_event=None):
+            items = results.get_children()
+            if items:
+                results.selection_set(items[0])
+                open_selected_result()
+            return "break"
+
+        def focus_results(_event=None):
+            items = results.get_children()
+            if items:
+                results.focus_set()
+                results.focus(items[0])
+                results.selection_set(items[0])
+            return "break"
+
+        def clear_search(_event=None):
+            query.set("")
+            entry.focus_set()
+            return "break"
+
+        def focus_search(_event=None):
+            entry.focus_set()
+            entry.selection_range(0, "end")
+            return "break"
+
+        results.bind("<Return>", open_selected_result)
+        results.bind("<ButtonRelease-1>", lambda event: self.open_catalog_node(
+            results.identify_row(event.y), adapter_id) if results.identify_row(event.y) else None)
+        entry.bind("<Return>", open_first_result)
+        entry.bind("<Down>", focus_results)
+        for widget in (entry, results):
+            widget.bind("<Escape>", clear_search)
+        for widget in (tree, results):
+            widget.bind("<Control-f>", focus_search)
         warning = self.catalog_warnings.get(adapter_id)
         if warning:
             self.status.set(warning)
@@ -475,6 +583,18 @@ class PanelWindow:
 
         for category in taxonomy.children(None):
             add_category("", category)
+        search_entries = []
+        for item in catalog_entries(catalog, taxonomy):
+            if item.placement_id is not None:
+                node_id = place_iid(item.placement_id)
+            else:
+                # Search can find known actions deliberately left unplaced
+                # without reinserting them into the user's saved tree.
+                node_id = f"unplaced:{item.action_id}"
+                nodes[node_id] = (item.label, (Control(node_id, item.label, "action", item.action_id),))
+                leaf_keys.add(node_id)
+            search_entries.append((node_id, item))
+        self.catalog_search_entries[adapter_id] = tuple(search_entries)
         # Preserve the existing read-only state-field catalog root.
         if catalog.state_fields:
             tree.insert("", "end", iid="indicators", text="Indicators", open=False)
@@ -523,6 +643,9 @@ class PanelWindow:
             tree = self.catalog_trees.get(adapter_id)
             if tree is not None and tree.winfo_exists():
                 self._populate_catalog_tree(tree, adapter_id)
+                update_search = self.catalog_search_refresh.get(adapter_id)
+                if update_search is not None:
+                    update_search()
             self.status.set(f"Command catalog saved to {target.name}")
             self.refresh()
             return True
