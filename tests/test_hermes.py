@@ -1415,8 +1415,17 @@ class HermesGuiTests(unittest.TestCase):
             indicators_canvas = window.catalog_canvases[indicators_key]
             bbox = indicators_canvas.bbox("all")
             self.assertIsNotNone(bbox)
-            self.assertLessEqual(bbox[3] - bbox[1], indicators_canvas.winfo_height())
-            self.assertEqual(indicators_canvas.yview(), (0.0, 1.0))
+            self.assertGreater(indicators_canvas.winfo_height(), 0)
+            self.assertTrue(indicators_canvas.cget("yscrollcommand"))
+            if bbox[3] - bbox[1] > indicators_canvas.winfo_height():
+                self.assertLess(indicators_canvas.yview()[1], 1.0)
+                indicators_canvas.yview_scroll(2, "units")
+                self.root.update()
+                self.assertGreater(indicators_canvas.yview()[0], 0.0)
+                indicators_canvas.yview_moveto(0)
+                self.root.update()
+            else:
+                self.assertEqual(indicators_canvas.yview(), (0.0, 1.0))
             window.open_catalog_node("category:hermes-status", "hermes")
             key = window.workspace.active
             panel, widgets = window.catalog_views[key]
@@ -1449,6 +1458,13 @@ class HermesGuiTests(unittest.TestCase):
                                "hermes_completion_status", "hermes_gateway", "hermes_profile"]
             self.assertEqual([control.binding for control in activity_panel.groups[0].controls],
                              [ACTIVITY_ACTION, *activity_fields])
+            self.root.update()
+            activity_canvas = window.catalog_canvases[activity_key]
+            activity_bbox = activity_canvas.bbox("all")
+            self.assertIsNotNone(activity_bbox)
+            self.assertLessEqual(activity_bbox[3] - activity_bbox[1],
+                                 activity_canvas.winfo_height() - 16)
+            self.assertEqual(activity_canvas.yview(), (0.0, 1.0))
             self.assertFalse(activity_widgets["p-refresh-activity-activity"].instate(["disabled"]))
             self.assertEqual(activity_widgets["indicator:hermes_agent_state"].cget("text"), "Idle")
             self.assertEqual(str(activity_widgets["indicator:hermes_agent_state"].cget("foreground")),
@@ -1462,6 +1478,13 @@ class HermesGuiTests(unittest.TestCase):
             models_panel, models_widgets = window.catalog_views[models_key]
             self.assertEqual([control.binding for control in models_panel.groups[0].controls],
                              [MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION, *model_fields])
+            self.root.update()
+            models_canvas = window.catalog_canvases[models_key]
+            models_bbox = models_canvas.bbox("all")
+            self.assertIsNotNone(models_bbox)
+            self.assertLessEqual(models_bbox[3] - models_bbox[1],
+                                 models_canvas.winfo_height() - 16)
+            self.assertEqual(models_canvas.yview(), (0.0, 1.0))
             self.assertTrue(models_widgets["p-refresh-models-models"].instate(["disabled"]))
             self.assertTrue(models_widgets["p-choose-default-models"].instate(["disabled"]))
             self.assertTrue(models_widgets["p-choose-favorite-models"].instate(["disabled"]))

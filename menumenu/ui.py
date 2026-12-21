@@ -38,26 +38,33 @@ def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False) -
     for col in range(panel.columns, 8):
         grid.columnconfigure(col, weight=0, uniform="")
     for index, group in enumerate(panel.groups):
-        frame = ttk.LabelFrame(grid, text=group.label, padding=10, style="Section.TLabelframe")
-        frame.grid(row=index // panel.columns, column=index % panel.columns,
-                   padx=5, pady=5, sticky="nsew")
         compact_group = compact and any(control.kind != "action" for control in group.controls)
+        frame = ttk.LabelFrame(grid, text=group.label,
+                               padding=(10, 4) if compact_group else 10,
+                               style="Section.TLabelframe")
+        frame.grid(row=index // panel.columns, column=index % panel.columns,
+                   padx=5, pady=3 if compact_group else 5, sticky="nsew")
         frame.columnconfigure(0, weight=0 if compact_group else 1)
         if compact_group:
             frame.columnconfigure(1, weight=1)
         for row, control in enumerate(group.controls):
             if control.kind == "action":
-                widget = ttk.Button(frame, text=control.label,
-                                    command=(lambda cid=control.id: invoke(cid)) if invoke else None,
-                                    takefocus=invoke is not None)
+                if compact_group:
+                    widget = ttk.Button(frame, text=control.label,
+                                        command=(lambda cid=control.id: invoke(cid)) if invoke else "",
+                                        takefocus=invoke is not None, padding=(8, 2))
+                else:
+                    widget = ttk.Button(frame, text=control.label,
+                                        command=(lambda cid=control.id: invoke(cid)) if invoke else "",
+                                        takefocus=invoke is not None)
                 widget.grid(row=row, column=0, columnspan=2 if compact_group else 1,
                             sticky="ew", pady=0 if compact_group else 4)
             elif compact_group:
                 ttk.Label(frame, text=control.label).grid(
-                    row=row, column=0, sticky="w", padx=(2, 14), pady=1)
+                    row=row, column=0, sticky="w", padx=(2, 14), pady=0)
                 widget = ttk.Label(frame, text="Sample value" if invoke is None else "Unavailable",
                                    anchor="w", justify="left")
-                widget.grid(row=row, column=1, sticky="w", pady=1)
+                widget.grid(row=row, column=1, sticky="w", pady=0)
             else:
                 holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
                 holder.pack_propagate(False)
@@ -841,7 +848,7 @@ class PanelWindow:
             controls += tuple(related_controls)
         pages = catalog_pages(label, adapter_id, controls)
         page = self.workspace.add(key, label)
-        ttk.Label(page, text=f"{app.name} / {label}", padding=12,
+        ttk.Label(page, text=f"{app.name} / {label}", padding=(12, 6),
                   font=("TkDefaultFont", 13, "bold")).pack(anchor="w")
         if not controls:
             ttk.Label(page, text="No cataloged commands yet.", padding=(12, 0)).pack(anchor="w")
@@ -849,12 +856,37 @@ class PanelWindow:
         status.pack(anchor="w")
         self.catalog_status[key] = (adapter_id, status)
         note = None
+        note_button = None
+        note_state = {"expanded": False}
+        note_parts: list[str] = []
         if notes:
-            note = ttk.Label(page, text="", padding=(12, 8),
-                             justify="left", wraplength=650)
+            note = ttk.Label(page, text="", padding=(12, 3),
+                             justify="left", wraplength=100000, anchor="w")
             note.pack(side="bottom", fill="x", anchor="w")
-            page.bind("<Configure>", lambda event: note.configure(
-                wraplength=max(100, event.width - 24)), add="+")
+
+            def apply_note():
+                if note_state["expanded"]:
+                    note.configure(text="\n\n".join(note_parts),
+                                   wraplength=max(100, page.winfo_width() - 24))
+                else:
+                    note.configure(text="  ·  ".join(note_parts), wraplength=100000)
+
+            def toggle_note():
+                note_state["expanded"] = not note_state["expanded"]
+                if note_button is not None:
+                    note_button.configure(text="Hide notes" if note_state["expanded"]
+                                          else "Show notes")
+                apply_note()
+
+            note_button = ttk.Button(page, text="Show notes", command=toggle_note,
+                                     padding=(8, 1))
+            note_button.pack(side="bottom", anchor="w", padx=12, pady=(2, 0))
+
+            def update_note_wrap(event):
+                if note_state["expanded"]:
+                    note.configure(wraplength=max(100, event.width - 24))
+
+            page.bind("<Configure>", update_note_wrap, add="+")
         if len(pages) > 1:
             navigation = ttk.Frame(page, padding=(12, 4))
             navigation.pack(fill="x")
@@ -864,7 +896,7 @@ class PanelWindow:
             ttk.Label(navigation, textvariable=page_number, padding=(8, 0)).pack(side="left")
             following = ttk.Button(navigation, text="Next", command=lambda: show_page(current + 1))
             following.pack(side="left")
-        body = ttk.Frame(page, padding=8)
+        body = ttk.Frame(page, padding=(8, 4))
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(body, highlightthickness=0, borderwidth=0, background=self.palette.bg)
         self.catalog_canvases[key] = canvas
@@ -897,7 +929,8 @@ class PanelWindow:
                 page_notes = list(dict.fromkeys(actions[c.binding].note for c in panel.groups[0].controls
                                                  if c.kind == "action" and c.binding in actions
                                                  and actions[c.binding].note))
-                note.configure(text="\n\n".join(page_notes))
+                note_parts[:] = page_notes
+                apply_note()
             if len(pages) > 1:
                 page_number.set(f"Page {current + 1} of {len(pages)}")
                 previous.state(["disabled"] if current == 0 else ["!disabled"])

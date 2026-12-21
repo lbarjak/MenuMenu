@@ -854,3 +854,102 @@ class UiTests(unittest.TestCase):
                          window.palette.warning)
         self.assertEqual(str(view.widgets["status"].cget("foreground")),
                          window.palette.warning)
+
+    def test_status_overview_stays_compact_and_scrolls_as_fields_grow(self):
+        from menumenu.adapter import Application, Catalog, Snapshot, StateField
+        from tkinter import ttk
+
+        labels = [f"Status field {index}" for index in range(30)]
+
+        class ManyFieldsAdapter:
+            def catalog(self):
+                return Catalog("many", (), tuple(
+                    StateField(f"field-{index}", label) for index, label in enumerate(labels)))
+
+            def snapshot(self):
+                return Snapshot(True, frozenset(), {
+                    f"field-{index}": f"Value {index}" for index in range(len(labels))})
+
+            def invoke(self, action_id):
+                raise AssertionError("No action expected.")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "many-panel.json",
+                             Path(self.temp.name) / "many-preferences.json",
+                             applications=(Application("Many fields", ManyFieldsAdapter()),))
+        root.geometry("780x540")
+        root.update()
+        window.open_catalog("many")
+        window.open_catalog_node("indicators", "many")
+        root.update()
+        key = "catalog:many:indicators"
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual(len(panel.groups[0].controls), 30)
+        plain_font = ttk.Label(root, text="plain").cget("font")
+        for index in (0, 29):
+            widget = widgets[f"indicator:field-{index}"]
+            self.assertIsInstance(widget, ttk.Label)
+            self.assertEqual(widget.cget("font"), plain_font)
+            self.assertEqual(int(widget.grid_info()["row"]), index)
+            self.assertEqual(int(widget.grid_info()["column"]), 1)
+            frame = widget.master
+            self.assertIsInstance(frame, ttk.LabelFrame)
+            self.assertFalse(any(isinstance(child, ttk.Frame) for child in frame.winfo_children()))
+        canvas = window.catalog_canvases[key]
+        bbox = canvas.bbox("all")
+        self.assertIsNotNone(bbox)
+        self.assertGreater(bbox[3] - bbox[1], canvas.winfo_height())
+        self.assertLess(canvas.yview()[1], 1.0)
+        canvas.yview_scroll(3, "units")
+        root.update()
+        self.assertGreater(canvas.yview()[0], 0.0)
+        canvas.yview_moveto(1.0)
+        root.update()
+        self.assertGreater(canvas.yview()[0], 0.0)
+
+    def test_catalog_notes_are_compact_expandable_and_preserve_full_text(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
+        from tkinter import ttk
+
+        note = ("A deliberately long informational note explaining the action, its scope, "
+                "and its safety properties so the bottom area would dominate a small window "
+                "if it were wrapped by default.")
+
+        class NoteAdapter:
+            def catalog(self):
+                return Catalog("notes", (Action("act", "Act", category=("Status",), note=note),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"act"}), {})
+
+            def invoke(self, action_id):
+                return Result(True, "Done")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "notes-panel.json",
+                             Path(self.temp.name) / "notes-preferences.json",
+                             applications=(Application("Notes demo", NoteAdapter()),))
+        root.geometry("780x540")
+        root.update()
+        window.open_catalog("notes")
+        window.open_catalog_node("action:act", "notes")
+        root.update()
+        page = window.workspace.tabs[window.workspace.active].page
+        note_label = next(child for child in page.winfo_children()
+                          if isinstance(child, ttk.Label) and child.cget("text") == note)
+        self.assertEqual(note_label.pack_info()["side"], "bottom")
+        collapsed_height = note_label.winfo_height()
+        self.assertLessEqual(collapsed_height, 30)
+        toggle = next(child for child in page.winfo_children()
+                      if isinstance(child, ttk.Button) and child.cget("text") == "Show notes")
+        toggle.invoke()
+        root.update()
+        self.assertGreater(note_label.winfo_height(), collapsed_height)
+        self.assertEqual(note_label.cget("text"), note)
+        self.assertEqual(toggle.cget("text"), "Hide notes")
+        toggle.invoke()
+        root.update()
+        self.assertLessEqual(note_label.winfo_height(), 30)
+        self.assertEqual(toggle.cget("text"), "Show notes")
