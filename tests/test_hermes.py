@@ -174,6 +174,32 @@ EMPTY_JOBS_VALUES = {
 }
 
 
+def wait_for_version(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._version_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._version_lock:
+            loading = adapter._version_loading
+            version = adapter._version
+            checked = adapter._version_checked
+        if loading or checked == float("-inf"):
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        value = snapshot.values.get("hermes_version")
+        if value not in {"Loading...", "Not loaded"}:
+            return dict(snapshot.values)
+        time.sleep(0.02)
+    raise AssertionError("Hermes version probe did not finish.")
+
+
 def wait_for_models(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
     """Wait for the background configuration loader, then return its snapshot values."""
     deadline = time.monotonic() + timeout
@@ -358,19 +384,39 @@ if args == ["config", "get", "fallback_providers", "--json"]:
 if args == ["config", "get", "fallback_model", "--json"]:
     sys.stderr.write("Config key not set: fallback_model\\n")
     sys.exit(1)
-if len(args) == 4 and args[0] == "config" and args[1] == "set":
-    key, value = args[2], args[3]
+if len(args) == 3 and args[0] == "config" and args[1] == "unset":
+    key = args[2]
     if behavior.get("fail_key") == key:
         sys.stderr.write("simulated failure\\n")
         sys.exit(1)
+    if key.startswith("model."):
+        state.pop(key.split(".", 1)[1], None)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    print("Unset " + key + " in test config")
+    sys.exit(0)
+if len(args) == 4 and args[0] == "config" and args[1] == "set":
+    key, value = args[2], args[3]
+    if behavior.get("fail_key") == key:
+        if behavior.get("external_change_on_failure"):
+            state["provider"] = "external/prov"
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+        sys.stderr.write("simulated failure\\n")
+        sys.exit(1)
+    if value == "null":
+        value = None
+    if behavior.get("external_change_on_provider_restore") and key == "model.provider" \
+            and value == behavior.get("restore_provider_value"):
+        state["api_mode"] = "external-mode"
     if key == "model.default":
         state["default"] = value
     elif key == "model.provider":
         old = state.get("provider")
         state["provider"] = value
-        if old and old.lower() != value.lower() and not behavior.get("keep_route"):
+        if (old and isinstance(value, str) and old.lower() != value.lower()
+                and not behavior.get("keep_route")):
             base = state.get("base_url")
-            if isinstance(base, str) and base.startswith("https://openrouter.ai"):
+            if behavior.get("clear_route_keys") or (
+                    isinstance(base, str) and base.startswith("https://openrouter.ai")):
                 state.pop("base_url", None)
                 state.pop("api_mode", None)
     elif key in ("model.base_url", "model.api_mode"):
@@ -582,7 +628,8 @@ class HermesCliTests(unittest.TestCase):
                                                       MODELS_ACTION, CHOOSE_ACTION,
                                                       FAVORITE_ACTION, JOBS_ACTION}))
         self.assertEqual(snapshot.connection_label, "Hermes CLI available — gateway offline")
-        self.assertEqual(snapshot.values, {
+        waited_values = wait_for_version(adapter)
+        self.assertEqual(waited_values, {
             "hermes_version": "9.9.9", "hermes_profile": "Unavailable",
             "hermes_gateway": "Stopped", "hermes_active_agents": "Unavailable",
             "hermes_session_model": "Unavailable",
@@ -630,8 +677,9 @@ class HermesCliTests(unittest.TestCase):
         ))
         adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300, auto_refresh_models=False)
         first = adapter.snapshot()
+        self.assertEqual(first.values["hermes_version"], "Loading...")
+        self.assertEqual(wait_for_version(adapter)["hermes_version"], "9.9.1")
         second = adapter.snapshot()
-        self.assertEqual(first.values["hermes_version"], "9.9.1")
         self.assertEqual(second.values["hermes_version"], "9.9.1")
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
         result = adapter.invoke(VERSION_ACTION)
@@ -648,7 +696,8 @@ class HermesCliTests(unittest.TestCase):
             "print('Not a Hermes banner')\n"
         ))
         adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300, auto_refresh_models=False)
-        self.assertEqual(adapter.snapshot().values["hermes_version"], "Unavailable")
+        self.assertEqual(adapter.snapshot().values["hermes_version"], "Loading...")
+        self.assertEqual(wait_for_version(adapter)["hermes_version"], "Unavailable")
         self.assertEqual(adapter.snapshot().values["hermes_version"], "Unavailable")
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
         result = adapter.invoke(VERSION_ACTION)
@@ -669,8 +718,9 @@ class HermesCliTests(unittest.TestCase):
         snapshot = adapter.snapshot()
         elapsed = time.monotonic() - started
         self.assertTrue(snapshot.connected)
-        self.assertEqual(snapshot.values["hermes_version"], "Unavailable")
-        self.assertLess(elapsed, 1.5)
+        self.assertEqual(snapshot.values["hermes_version"], "Loading...")
+        self.assertLess(elapsed, 0.35)
+        self.assertEqual(wait_for_version(adapter)["hermes_version"], "Unavailable")
         adapter.snapshot()
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
         started = time.monotonic()
@@ -687,7 +737,7 @@ class HermesCliTests(unittest.TestCase):
                                 command_timeout=1.0, output_limit=1024, auto_refresh_models=False)
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
-        self.assertEqual(snapshot.values["hermes_version"], "Unavailable")
+        self.assertEqual(wait_for_version(adapter)["hermes_version"], "Unavailable")
         result = adapter.invoke(VERSION_ACTION)
         self.assertFalse(result.ok)
         self.assertEqual(result.message, "Hermes version check failed.")
@@ -1252,6 +1302,7 @@ class HermesModelTests(unittest.TestCase):
                                  auto_refresh_models=False)
         snapshot = disabled.snapshot()
         self.assertEqual(snapshot.values["hermes_default_model"], "Not loaded")
+        wait_for_version(disabled)
         self.assertFalse(disabled._model_loading)
         preexisting = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
         self.assertTrue(preexisting)
@@ -1785,7 +1836,8 @@ def write_executions_store(home: Path, rows: list[dict],
             id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source TEXT NOT NULL,
             process_id TEXT NOT NULL, pid INTEGER NOT NULL, process_started_at INTEGER,
             status TEXT NOT NULL, claimed_at TEXT NOT NULL, started_at TEXT,
-            finished_at TEXT, error TEXT, delivery_outcome TEXT
+            finished_at TEXT, error TEXT, delivery_outcome TEXT,
+            scheduled_instant TEXT
         );
         CREATE TABLE cron_incidents (
             id TEXT PRIMARY KEY, job_id TEXT NOT NULL, error_sig TEXT NOT NULL,
@@ -1848,6 +1900,7 @@ def make_fake_job_cli(root: Path, mode: str = "success") -> Path:
 import json, os, sys, time
 from datetime import datetime
 from pathlib import Path
+MODE = {mode!r}
 log = Path({str(log)!r})
 with log.open("a", encoding="utf-8") as handle:
     handle.write(" ".join(sys.argv[1:]) + "\\n")
@@ -1860,12 +1913,14 @@ if {mode!r} == "sleep":
 if {mode!r} == "noop":
     raise SystemExit(0)
 if len(sys.argv) >= 4 and sys.argv[1] == "cron":
+    import sqlite3
     home = Path(os.environ.get("HERMES_HOME", ""))
     jobs_file = home / "cron" / "jobs.json"
     data = json.loads(jobs_file.read_text(encoding="utf-8"))
     verb, job_id = sys.argv[2], sys.argv[3]
     now = time.time()
     stamp = datetime.fromtimestamp(now).astimezone().isoformat()
+    mode = MODE
     for job in data.get("jobs", []):
         if job.get("id") != job_id:
             continue
@@ -1879,12 +1934,42 @@ if len(sys.argv) >= 4 and sys.argv[1] == "cron":
             job["paused_at"] = None
             job["next_run_at"] = datetime.fromtimestamp(now + 120).astimezone().isoformat()
         elif verb == "run":
-            job["enabled"] = True
-            job["state"] = "scheduled"
-            job["paused_at"] = None
-            job["manual_run_at"] = stamp
-            job["last_run_at"] = stamp
-            job["last_status"] = "ok"
+            if mode in ("completed", "running", "failed", "delivery_failed",
+                        "scheduled_only"):
+                db = home / "cron" / "executions.db"
+                ledger_status = {{"completed": "completed", "running": "running",
+                                  "failed": "failed", "delivery_failed": "completed",
+                                  "scheduled_only": "completed"}}[mode]
+                delivery = "failed" if mode == "delivery_failed" else "delivered"
+                error = "boom" if mode == "failed" else None
+                scheduled = stamp if mode == "scheduled_only" else None
+                if db.exists():
+                    con = sqlite3.connect(db)
+                    con.execute(
+                        "INSERT INTO executions (id, job_id, source, process_id, pid, "
+                        "process_started_at, status, claimed_at, started_at, finished_at, "
+                        "error, delivery_outcome, scheduled_instant) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"exec-{{int(now * 1000)}}", job_id, "direct", "test", 1, None,
+                         ledger_status, stamp, stamp, stamp, error, delivery, scheduled))
+                    con.commit()
+                    con.close()
+                if mode != "running":
+                    job["last_run_at"] = stamp
+                    if mode == "failed":
+                        job["last_status"] = "error"
+                        job["last_error"] = "boom"
+                    elif mode == "delivery_failed":
+                        job["last_status"] = "delivery_failed"
+                        job["last_delivery_error"] = "chat not found"
+                    else:
+                        job["last_status"] = "ok"
+            else:
+                job["enabled"] = True
+                job["state"] = "scheduled"
+                job["paused_at"] = None
+                job["manual_run_at"] = stamp
+                job["last_run_at"] = stamp
+                job["last_status"] = "ok"
     jobs_file.write_text(json.dumps(data), encoding="utf-8")
 if {mode!r} == "fail_after_change":
     raise SystemExit(1)
@@ -2132,7 +2217,8 @@ class HermesJobsTests(unittest.TestCase):
             wait_for_job_action(adapter)
             snapshot = adapter.snapshot()
             self.assertEqual(snapshot.notice,
-                             "Scheduled job run triggered and verified: Morning digest.")
+                             "Scheduled job run accepted for the next scheduler tick: "
+                             "Morning digest.")
             self.assertIn("cron run aaa111bbb222", log.read_text(encoding="utf-8"))
 
     def test_job_actions_fail_closed_on_invalid_targets_and_verification_failures(self):
@@ -2245,6 +2331,503 @@ class HermesJobsTests(unittest.TestCase):
             values = wait_for_jobs(adapter)
             self.assertEqual(values["hermes_jobs_scheduler"], "Stale")
 
+
+
+class HermesJobReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.counter = 0
+
+    def new_home(self):
+        self.counter += 1
+        home = self.root / f"home-{self.counter}"
+        home.mkdir(mode=0o700)
+        return home
+
+    def single_job(self, **overrides):
+        now = time.time()
+        job = {
+            "id": "aaa111bbb222", "name": "Manual job", "prompt": "private prompt text",
+            "enabled": True, "state": "scheduled", "schedule_display": "0 9 * * *",
+            "next_run_at": iso_at(now + 3600), "last_run_at": None, "last_status": None,
+        }
+        job.update(overrides)
+        return job
+
+    def test_run_now_never_accepts_unchanged_next_run_or_prior_manual_stamp(self):
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        now = time.time()
+        write_jobs_store(home, [self.single_job(next_run_at=iso_at(now + 30),
+                                                manual_run_at=iso_at(now - 1))])
+        write_executions_store(home, [])
+        binary = make_fake_job_cli(self.root, mode="noop")
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(RUN_JOB_ACTION, "aaa111bbb222").ok)
+            wait_for_job_action(adapter)
+            notice = adapter.snapshot().notice
+            self.assertIn("could not be confirmed", notice)
+            self.assertNotIn("accepted", notice)
+            self.assertNotIn("completed successfully", notice)
+
+    def test_run_now_distinguishes_completion_observation_failure_and_delivery(self):
+        cases = {
+            "completed": "Scheduled job ran and completed successfully: Manual job.",
+            "running": "Scheduled job run observed in progress: Manual job.",
+            "failed": ("Scheduled job run observed but failed; see last execution/errors: "
+                       "Manual job."),
+            "delivery_failed": ("Scheduled job ran and completed, but delivery failed; see "
+                                "last execution/errors: Manual job."),
+        }
+        for mode, expected in cases.items():
+            with self.subTest(mode=mode):
+                home = self.new_home()
+                write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+                write_jobs_store(home, [self.single_job()])
+                write_executions_store(home, [])
+                mode_root = home / "fake"
+                mode_root.mkdir(mode=0o700)
+                binary = make_fake_job_cli(mode_root, mode=mode)
+                with FakeGateway(home):
+                    adapter = HermesAdapter(home, binary=binary, snapshot_ttl=0,
+                                            auto_refresh_models=False)
+                    wait_for_jobs(adapter)
+                    self.assertTrue(adapter.invoke_choice(RUN_JOB_ACTION,
+                                                          "aaa111bbb222").ok)
+                    wait_for_job_action(adapter)
+                    self.assertEqual(adapter.snapshot().notice, expected)
+
+    def test_unrelated_scheduled_execution_is_not_attributed_to_manual_request(self):
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        now = time.time()
+        write_jobs_store(home, [self.single_job(next_run_at=iso_at(now + 30))])
+        write_executions_store(home, [])
+        binary = make_fake_job_cli(self.root, mode="scheduled_only")
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(RUN_JOB_ACTION, "aaa111bbb222").ok)
+            wait_for_job_action(adapter)
+            notice = adapter.snapshot().notice
+            self.assertIn("not attributed", notice)
+            self.assertNotIn("completed successfully", notice)
+            self.assertNotIn("accepted for the next scheduler tick", notice)
+
+    def test_stale_removed_and_ineligible_job_selections_are_rejected_before_cli(self):
+        for mutation in ("disabled", "removed"):
+            with self.subTest(mutation=mutation):
+                home = self.new_home()
+                write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+                write_jobs_store(home, [self.single_job()])
+                mode_root = home / "fake"
+                mode_root.mkdir(mode=0o700)
+                binary = make_fake_job_cli(mode_root, mode="success")
+                log = mode_root / "job-cli.log"
+                with FakeGateway(home):
+                    adapter = HermesAdapter(home, binary=binary, snapshot_ttl=0,
+                                            auto_refresh_models=False)
+                    wait_for_jobs(adapter)
+                    if mutation == "disabled":
+                        write_jobs_store(home, [self.single_job(
+                            enabled=False, state="paused", paused_at=iso_at(time.time()))])
+                    else:
+                        write_jobs_store(home, [])
+                    self.assertTrue(adapter.invoke_choice(DISABLE_JOB_ACTION,
+                                                          "aaa111bbb222").ok)
+                    wait_for_job_action(adapter)
+                    notice = adapter.snapshot().notice
+                    self.assertIn("selection is no longer valid", notice)
+                    self.assertIn("no action was taken", notice)
+                    self.assertFalse(log.exists() and log.read_text(encoding="utf-8").strip())
+                    self.assertFalse(adapter._job_action_running)
+
+    def test_unexpected_job_worker_exception_cleans_up_and_reports(self):
+        from unittest.mock import patch
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        write_jobs_store(home, [self.single_job()])
+        mode_root = home / "fake"
+        mode_root.mkdir(mode=0o700)
+        binary = make_fake_job_cli(mode_root, mode="success")
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            with patch("menumenu_hermes.adapter._read_jobs_raw",
+                       side_effect=RuntimeError("unexpected")):
+                self.assertTrue(adapter.invoke_choice(DISABLE_JOB_ACTION,
+                                                      "aaa111bbb222").ok)
+                wait_for_job_action(adapter)
+            notice = adapter.snapshot().notice
+            self.assertIn("unexpectedly", notice)
+            self.assertFalse(adapter._job_action_running)
+            self.assertFalse(adapter._job_action_thread.is_alive())
+
+    def test_large_job_inventory_truncation_is_explicit(self):
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        jobs = [{
+            "id": f"j{index:05d}", "name": f"Job {index}", "enabled": False,
+            "state": "paused", "paused_at": iso_at(time.time()),
+            "schedule_display": "every 1h", "next_run_at": None,
+        } for index in range(1001)]
+        write_jobs_store(home, jobs)
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "missing",
+                                    snapshot_ttl=0, auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertIn("1001 jobs (1000 inspected, 1 beyond limit 1000",
+                          values["hermes_jobs_overview"])
+            choices = adapter.choices(ENABLE_JOB_ACTION)
+            self.assertEqual(len(choices), 201)
+            self.assertEqual(choices[-1].id, "__truncated__")
+            self.assertIn("800 more eligible jobs not shown", choices[-1].label)
+            self.assertIn("1 stored records beyond limit 1000", choices[-1].detail)
+
+    def test_prompt_derived_names_and_url_credentials_are_hidden(self):
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        now = time.time()
+        prompt = "Top secret launch plan alpha"
+        write_jobs_store(home, [
+            {"id": "priv0000001", "name": prompt, "prompt": prompt,
+             "enabled": False, "state": "paused", "paused_at": iso_at(now),
+             "schedule_display": "every 1h", "next_run_at": None},
+            {"id": "priv0000002", "name": "Sync https://svc:secretpass@example.com/hook",
+             "prompt": "different prompt", "enabled": False, "state": "paused",
+             "paused_at": iso_at(now), "schedule_display": "every 1h",
+             "next_run_at": None, "last_run_at": iso_at(now - 10),
+             "last_status": "delivery_failed",
+             "last_delivery_error": "posting https://hookuser:hookpass@example.com/x failed"},
+        ])
+        write_executions_store(home, [{
+            "job_id": "priv0000002", "status": "failed", "claimed_at": iso_at(now - 5),
+            "finished_at": iso_at(now - 5),
+            "error": "connect https://dbuser:dbpass@example.com/db failed",
+        }])
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "missing",
+                                    snapshot_ttl=0, auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            combined = repr(values) + repr(adapter.choices(ENABLE_JOB_ACTION))
+            self.assertIn("(prompt-derived name hidden)", values["hermes_jobs_list"])
+            self.assertNotIn("Top secret", combined)
+            self.assertNotIn("launch plan alpha", combined)
+            for secret in ("secretpass", "hookpass", "hookuser", "svc:",
+                           "dbpass", "dbuser"):
+                self.assertNotIn(secret, combined)
+            self.assertIn("[redacted]", values["hermes_jobs_errors"])
+
+    def test_fast_job_and_usage_workers_do_not_get_overwritten_by_pending_notice(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+
+        class ImmediateThread:
+            def __init__(self, target=None, args=(), kwargs=None, **ignored):
+                self._target, self._args, self._kwargs = target, args, kwargs or {}
+
+            def start(self):
+                if self._target is not None:
+                    self._target(*self._args, **self._kwargs)
+
+            def join(self, timeout=None):
+                return None
+
+            def is_alive(self):
+                return False
+
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        write_jobs_store(home, [self.single_job()])
+        write_usage_database(home, [{
+            "id": "session-fast", "model": "m/one", "started_at": time.time() - 5,
+            "last_activity_at": time.time(), "input_tokens": 10, "output_tokens": 2,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "estimated_cost_usd": 0.01, "actual_cost_usd": None,
+            "cost_status": "estimated", "model_config": "{}",
+        }], [])
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "missing", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_jobs=False,
+                                    auto_refresh_usage=False, auto_refresh_activity=False)
+            with patch.object(adapter_module.threading, "Thread", ImmediateThread):
+                result = adapter.invoke(JOBS_ACTION)
+                self.assertEqual(result.message, "Refreshing scheduled jobs...")
+                self.assertEqual(adapter.snapshot().notice, "Scheduled jobs refreshed.")
+                result = adapter.invoke(USAGE_ACTION)
+                self.assertEqual(result.message, "Refreshing usage and context...")
+                self.assertEqual(adapter.snapshot().notice,
+                                 "Usage and context refreshed.")
+
+    def test_overlapping_operations_keep_newest_notice_and_ignore_stale_completion(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+
+        home = self.new_home()
+        write_scheduler_heartbeat(home, age=1.0, pid=os.getpid())
+        write_jobs_store(home, [self.single_job()])
+        write_usage_database(home, [{
+            "id": "session-overlap", "model": "m/one", "started_at": time.time() - 5,
+            "last_activity_at": time.time(), "input_tokens": 10, "output_tokens": 2,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "estimated_cost_usd": 0.01, "actual_cost_usd": None,
+            "cost_status": "estimated", "model_config": "{}",
+        }], [])
+        usage_started, usage_release = threading.Event(), threading.Event()
+        jobs_started, jobs_release = threading.Event(), threading.Event()
+        original_usage = adapter_module._read_usage_database
+        original_jobs = adapter_module._read_jobs_store
+
+        def slow_usage(path, *args, **kwargs):
+            usage_started.set()
+            usage_release.wait(2)
+            return original_usage(path, *args, **kwargs)
+
+        def slow_jobs(current_home, now):
+            jobs_started.set()
+            jobs_release.wait(2)
+            return original_jobs(current_home, now)
+
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "missing", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_jobs=False,
+                                    auto_refresh_usage=False)
+            with patch.object(adapter_module, "_read_usage_database", side_effect=slow_usage), \
+                    patch.object(adapter_module, "_read_jobs_store", side_effect=slow_jobs):
+                self.assertTrue(adapter.invoke(USAGE_ACTION).ok)
+                self.assertTrue(usage_started.wait(2))
+                self.assertTrue(adapter.invoke(JOBS_ACTION).ok)
+                self.assertTrue(jobs_started.wait(2))
+                self.assertEqual(adapter.snapshot().notice,
+                                 "Refreshing scheduled jobs...")
+                usage_release.set()
+                adapter._usage_thread.join(2)
+                self.assertEqual(adapter.snapshot().notice,
+                                 "Refreshing scheduled jobs...")
+                jobs_release.set()
+                adapter._jobs_thread.join(2)
+                self.assertEqual(adapter.snapshot().notice, "Scheduled jobs refreshed.")
+
+
+class HermesUsageDstTests(unittest.TestCase):
+    def test_local_day_bounds_across_dst_transitions(self):
+        from datetime import date, datetime
+        from zoneinfo import ZoneInfo
+        from menumenu_hermes.adapter import _local_day_bounds
+
+        tz = ZoneInfo("Europe/Budapest")
+        for day, hours in ((date(2026, 3, 29), 23), (date(2026, 10, 25), 25),
+                           (date(2026, 6, 15), 24)):
+            midpoint = datetime(day.year, day.month, day.day, 12, 0, tzinfo=tz)
+            start, end = _local_day_bounds(midpoint.timestamp(), tz)
+            self.assertEqual(end - start, hours * 3600, day)
+            self.assertEqual(datetime.fromtimestamp(start, tz).replace(tzinfo=None),
+                             datetime(day.year, day.month, day.day, 0, 0), day)
+            next_day = date.fromordinal(day.toordinal() + 1)
+            self.assertEqual(datetime.fromtimestamp(end, tz).replace(tzinfo=None),
+                             datetime(next_day.year, next_day.month, next_day.day, 0, 0), day)
+            self.assertLess(start, midpoint.timestamp())
+            self.assertLess(midpoint.timestamp(), end)
+
+    def test_usage_day_queries_use_both_bounds_and_dst_midnights(self):
+        from datetime import date, datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from menumenu_hermes.adapter import _read_usage_database
+
+        tz = ZoneInfo("Europe/Budapest")
+        for day, hours in ((date(2026, 3, 29), 23), (date(2026, 10, 25), 25)):
+            with self.subTest(day=day):
+                temp = tempfile.TemporaryDirectory()
+                self.addCleanup(temp.cleanup)
+                home = Path(temp.name) / "home"
+                home.mkdir(mode=0o700)
+                start_dt = datetime(day.year, day.month, day.day, tzinfo=tz)
+                next_day = date.fromordinal(day.toordinal() + 1)
+                end_dt = datetime(next_day.year, next_day.month, next_day.day, tzinfo=tz)
+                start, end = start_dt.timestamp(), end_dt.timestamp()
+                self.assertEqual(end - start, hours * 3600)
+                sessions = [
+                    {"id": "before", "model": "m_before", "started_at": start - 1,
+                     "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0,
+                     "cache_write_tokens": 0, "estimated_cost_usd": 1.0,
+                     "cost_status": "estimated", "model_config": "{}"},
+                    {"id": "inside-start", "model": "m_in", "started_at": start + 1,
+                     "input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 3,
+                     "cache_write_tokens": 4, "estimated_cost_usd": 0.1,
+                     "cost_status": "estimated", "model_config": "{}"},
+                    {"id": "inside-end", "model": "m_in", "started_at": end - 1,
+                     "input_tokens": 20, "output_tokens": 4, "cache_read_tokens": 5,
+                     "cache_write_tokens": 6, "estimated_cost_usd": 0.2,
+                     "actual_cost_usd": 0.2, "cost_status": "actual",
+                     "model_config": "{}"},
+                    {"id": "after", "model": "m_after", "started_at": end + 1,
+                     "input_tokens": 40, "output_tokens": 8, "cache_read_tokens": 0,
+                     "cache_write_tokens": 0, "estimated_cost_usd": 4.0,
+                     "cost_status": "estimated", "model_config": "{}"},
+                ]
+                usage_rows = [
+                    {"session_id": "before", "model": "m_before", "billing_provider": "p_b",
+                     "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0,
+                     "cache_write_tokens": 0},
+                    {"session_id": "inside-start", "model": "m_in", "billing_provider": "p_in",
+                     "input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 3,
+                     "cache_write_tokens": 4},
+                    {"session_id": "inside-end", "model": "m_in", "billing_provider": "p_in",
+                     "input_tokens": 20, "output_tokens": 4, "cache_read_tokens": 5,
+                     "cache_write_tokens": 6},
+                    {"session_id": "after", "model": "m_after", "billing_provider": "p_a",
+                     "input_tokens": 40, "output_tokens": 8, "cache_read_tokens": 0,
+                     "cache_write_tokens": 0},
+                ]
+                database = write_usage_database(home, sessions, usage_rows)
+                midpoint = start + (hours / 2) * 3600
+                values = _read_usage_database(database, now_epoch=midpoint, tz=tz)
+                self.assertEqual(values["hermes_daily_input_tokens"], "30")
+                self.assertEqual(values["hermes_daily_output_tokens"], "6")
+                self.assertEqual(values["hermes_daily_cached_tokens"], "18")
+                self.assertEqual(values["hermes_daily_cost_estimated"], "~$0.30")
+                self.assertEqual(values["hermes_daily_cost_actual"], "$0.20 (partial)")
+                self.assertEqual(values["hermes_usage_by_model"], "m_in 54")
+                self.assertEqual(values["hermes_usage_by_provider"], "p_in 54")
+                self.assertNotIn("m_before", values["hermes_usage_by_model"])
+                self.assertNotIn("m_after", values["hermes_usage_by_model"])
+
+
+class HermesModelRollbackReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.log = self.root / "selection-argv.log"
+        self.state_file = self.root / "config-state.json"
+        self.behavior_file = self.root / "behavior.json"
+        self.binary = make_fake_hermes(self.root, (
+            SELECTION_SCRIPT
+            .replace("LOG", repr(str(self.log)))
+            .replace("STATE", repr(str(self.state_file)))
+            .replace("BEHAVIOR", repr(str(self.behavior_file)))
+        ))
+
+    def write_state(self, state):
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    def read_state(self):
+        return json.loads(self.state_file.read_text(encoding="utf-8"))
+
+    def write_behavior(self, behavior):
+        self.behavior_file.write_text(json.dumps(behavior), encoding="utf-8")
+
+    def log_args(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    @staticmethod
+    def choice_id(provider, model):
+        return json.dumps([provider, model], separators=(",", ":"))
+
+    def test_missing_provider_and_route_are_restored_with_unset(self):
+        initial = {"default": "old/model"}
+        self.write_state(initial)
+        self.write_behavior({"fail_key": "model.default"})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), initial)
+        notice = adapter.snapshot().notice
+        self.assertIn("previous configuration restored and verified.", notice)
+        calls = self.log_args()
+        self.assertIn(["config", "unset", "model.provider"], calls)
+
+    def test_explicit_null_route_fields_are_restored_exactly(self):
+        initial = {"default": "old/model", "provider": "openrouter",
+                   "base_url": None, "api_mode": None}
+        self.write_state(initial)
+        self.write_behavior({"fail_key": "model.default", "clear_route_keys": True})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), initial)
+        self.assertIn("previous configuration restored and verified.",
+                      adapter.snapshot().notice)
+        calls = self.log_args()
+        self.assertIn(["config", "set", "model.base_url", "null"], calls)
+        self.assertIn(["config", "set", "model.api_mode", "null"], calls)
+
+    def test_unrestorable_base_url_credentials_are_rejected_before_writing(self):
+        initial = {"default": "old/model", "provider": "openrouter",
+                   "base_url": "https://user:***@example.com/v1",
+                   "api_mode": "chat_completions"}
+        self.write_state(initial)
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), initial)
+        notice = adapter.snapshot().notice
+        self.assertIn("cannot be restored safely", notice)
+        self.assertIn("credentials", notice)
+        self.assertFalse(any(args[:2] == ["config", "set"] for args in self.log_args()))
+        self.assertFalse(any(args[:2] == ["config", "unset"] for args in self.log_args()))
+
+    def test_unsupported_model_shape_is_rejected_before_writing(self):
+        self.write_state("legacy/model")
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), "legacy/model")
+        notice = adapter.snapshot().notice
+        self.assertIn("cannot be restored safely", notice)
+        self.assertFalse(any(args[:2] in (["config", "set"], ["config", "unset"])
+                             for args in self.log_args()))
+
+    def test_concurrent_external_change_before_rollback_is_detected_not_overwritten(self):
+        initial = {"default": "old/model", "provider": "openrouter",
+                   "base_url": "https://openrouter.ai/api/v1", "api_mode": "chat_completions"}
+        self.write_state(initial)
+        self.write_behavior({"fail_key": "model.default",
+                             "external_change_on_failure": True})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        state = self.read_state()
+        self.assertEqual(state["provider"], "external/prov")
+        notice = adapter.snapshot().notice
+        self.assertIn("concurrent external configuration change detected", notice)
+        self.assertIn("recovery was not attempted", notice)
+        self.assertNotIn("restored and verified", notice)
+        self.assertFalse(any(args == ["config", "set", "model.provider", "openrouter"]
+                             for args in self.log_args()))
+
+    def test_concurrent_external_change_during_rollback_is_detected(self):
+        initial = {"default": "old/model", "provider": "openrouter",
+                   "base_url": "https://openrouter.ai/api/v1", "api_mode": "chat_completions"}
+        self.write_state(initial)
+        self.write_behavior({"fail_key": "model.default",
+                             "external_change_on_provider_restore": True,
+                             "restore_provider_value": "openrouter"})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        notice = adapter.snapshot().notice
+        self.assertIn("concurrent external configuration change detected during rollback",
+                      notice)
+        self.assertNotIn("restored and verified", notice)
+        self.assertEqual(self.read_state().get("api_mode"), "external-mode")
 
 
 class HermesGuiTests(unittest.TestCase):

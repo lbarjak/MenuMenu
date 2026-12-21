@@ -30,7 +30,7 @@ An adapter supplies:
 
 - A catalog containing stable action IDs with human-readable labels, descriptions, and optional hierarchical categories, and stable state-field IDs.
 - A snapshot containing a connection flag, currently enabled action IDs, and field values.
-- An invocation result indicating success/failure and a human-readable message.
+- An invocation result indicating success/failure and a human-readable message. A snapshot may also carry a transient `notice` and an optional monotonic `notice_revision`; the UI publishes notice changes only when the revision changed (or, for older adapters without revision tracking, when the text changed), and replaces the status bar only if it still shows that adapter's previous notice. This keeps background completions race-free (including consecutive identical completion messages) without application-specific UI logic.
 
 The runtime checks both the catalog and snapshot before invoking. The adapter must independently validate availability at execution time because state can change between the checks.
 

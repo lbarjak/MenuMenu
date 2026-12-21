@@ -163,6 +163,7 @@ class PanelWindow:
             raise ValueError("Duplicate application adapter IDs.")
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
         self.adapter_notices = {key: None for key in self.applications}
+        self.adapter_notice_revisions = {key: 0 for key in self.applications}
         self.catalog_nodes = {}
         self.catalog_status = {}
         self.catalog_canvases = {}
@@ -1164,32 +1165,46 @@ class PanelWindow:
         # replace the status bar when it still shows the previous notice, so a
         # later unrelated user action is never overwritten.
         for adapter_id, app in self.applications.items():
-            notice = app.adapter.snapshot().notice
+            snapshot = app.adapter.snapshot()
+            notice = snapshot.notice
             previous = self.adapter_notices.get(adapter_id)
-            if notice != previous:
+            revision = getattr(snapshot, "notice_revision", 0)
+            previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
+            changed = (revision != previous_revision
+                       or (revision == 0 and notice != previous))
+            if changed:
                 if notice is not None and previous is not None and self.status.get() == previous:
                     self.status.set(notice)
                 self.adapter_notices[adapter_id] = notice
+                self.adapter_notice_revisions[adapter_id] = revision
 
     def _show_invoke_result(self, adapter_id: str, result: Result):
         """Show an action result and keep background notices race-free.
 
         A fast background worker can publish its completion notice before the
         first refresh observes the pending one; in that case show the new notice
-        directly instead of leaving the stale progress message on screen.
+        directly instead of leaving the stale progress message on screen. The
+        optional notice revision distinguishes consecutive identical completions.
         """
         self.status.set(result.message)
         app = self.applications.get(adapter_id)
         if app is None:
             return
-        notice = app.adapter.snapshot().notice
+        snapshot = app.adapter.snapshot()
+        notice = snapshot.notice
+        revision = getattr(snapshot, "notice_revision", 0)
         previous = self.adapter_notices.get(adapter_id)
-        if notice is not None and notice != previous:
-            if notice != result.message:
+        previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
+        changed = (revision != previous_revision
+                   or (revision == 0 and notice != previous))
+        if changed:
+            if notice is not None and notice != result.message:
                 self.status.set(notice)
             self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
         elif notice == result.message:
             self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
 
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key

@@ -623,11 +623,19 @@ Without Hermes installed the catalog remains visible and every action is disable
   only safe job metadata, execution ledger status/error/delivery fields and
   scheduler liveness are displayed. Stored prompts, scripts, origins/chat IDs,
   workdirs, base URLs, credentials, model/provider pins and paused reasons are
-  never displayed; error text is redacted and bounded. Hermes' cron store schema
-  is internal and guarded with `Unavailable` fallback. Job creation/editing is
-  excluded because the existing interface has no safe free-text form contract.
-  Run-now may execute the job (including paid inference/scripts) and can time out
-  in the bounded worker; an unverified outcome is reported explicitly.
+  never displayed; error text is redacted and bounded. Prompt-derived automatic
+  job names are hidden, and URL credentials are redacted from names and errors.
+  Hermes' cron store schema is internal and guarded with `Unavailable` fallback.
+  Job creation/editing is excluded because the existing interface has no safe
+  free-text form contract. Run-now may execute the job (including paid
+  inference/scripts) and can time out in the bounded worker; an unverified
+  outcome is reported explicitly. Execution verification distinguishes pre-action
+  state, trigger acceptance, observed ledger execution, successful completion,
+  delivery failure, unrelated scheduled occurrences and uncertain outcomes;
+  an unchanged `next_run_at`/`manual_run_at` is never accepted as proof. Job
+  actions re-read and revalidate the selected job immediately before the CLI
+  command. Inventories beyond the processing/selection limits are reported
+  explicitly rather than silently ignored.
 - No session content, `.env`, `config.yaml` raw text or credential values are read
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
@@ -639,9 +647,13 @@ Without Hermes installed the catalog remains visible and every action is disable
   Named profiles can be targeted by launching MenuMenu with a different
   `HERMES_HOME`; explicit `hermes_home` constructor values are forwarded to CLI
   subprocesses.
-- Gateway and version probes run synchronously inside `snapshot()`/`invoke()` as
-  required by the current MenuMenu adapter contract; model configuration loading
-  and model default changes use bounded background workers inside the adapter.
+- The CLI version probe runs on a bounded background worker with cached display
+  (`Loading...` before first result, `Unavailable` on failure); model
+  configuration loading/changes, activity polling, usage polling, scheduled-job
+  polling and job actions use bounded background workers. Gateway control-socket
+  probes in `snapshot()` and direct refresh/version actions remain synchronous but
+  hard-bounded by short socket/command timeouts (documented as a maintenance
+  limitation in `docs/reports/HERMES-007A.md`).
 - The control-socket protocol is implemented defensively for protocol version 1.
   A future Hermes protocol change is rejected (gateway shows `Stopped`) rather than
   guessed at, while CLI version and model actions continue to work.
@@ -676,6 +688,11 @@ fixture job/execution/incident/heartbeat stores, scheduler states, privacy-safe
 job/error/choice values, permission/schema guards, non-blocking jobs refresh,
 enable/disable/run-now fixed-argv actions with store-updated verification,
 invalid targets, non-zero/timeout/uncertain-result reporting, concurrency
-rejection, and the 1000×800 Scheduled Jobs page fit/scroll/personal-panel check. Model
+rejection, pre-action/manual-vs-scheduled execution verification, stale job
+selection rejection, worker-cleanup, explicit large-inventory truncation,
+prompt-derived-name and URL-credential redaction, fast/overlapping notice races,
+revision-tracked identical completion notices, DST-safe dual-bound day accounting
+and exact missing/null/empty model rollback with concurrent-change detection, and
+the 1000×800 Scheduled Jobs page fit/scroll/personal-panel check. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

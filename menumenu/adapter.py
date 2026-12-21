@@ -66,6 +66,11 @@ class Snapshot:
     # the status bar when the previous notice is still displayed, so background
     # work can report completion without an application-specific callback.
     notice: str | None = None
+    # Optional monotonic revision for the notice. Increment it whenever a new
+    # notice is published (even when the text repeats) so the UI can detect
+    # consecutive identical completions and fast workers reliably. Adapters that
+    # leave it at 0 keep the legacy text-change detection.
+    notice_revision: int = 0
 
 
 @dataclass(frozen=True)

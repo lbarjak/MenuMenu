@@ -687,6 +687,60 @@ class UiTests(unittest.TestCase):
         window.refresh()
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
+    def test_consecutive_identical_completion_notices_with_revisions_are_not_lost(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
+
+        class RevisionNoticeAdapter:
+            def __init__(self):
+                self.notice = None
+                self.revision = 0
+                self.fast = False
+
+            def catalog(self):
+                return Catalog("rev", (Action("refresh", "Refresh", category=("Status",)),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"refresh"}), {}, notice=self.notice,
+                                notice_revision=self.revision)
+
+            def invoke(self, action_id):
+                self.revision += 1
+                self.notice = "Refreshing..."
+                if self.fast:
+                    self.revision += 1
+                    self.notice = "Refreshed."
+                return Result(True, "Refreshing...")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = RevisionNoticeAdapter()
+        window = PanelWindow(root, Path(self.temp.name) / "rev-panel.json",
+                             Path(self.temp.name) / "rev-preferences.json",
+                             applications=(Application("Revision demo", adapter),))
+        window.open_catalog("rev")
+        window.open_catalog_node("action:refresh", "rev")
+        key = "catalog:rev:action:refresh"
+        widget = window.catalog_views[key][1]["action:refresh"]
+        window.refresh()
+        widget.invoke()
+        self.assertEqual(window.status.get(), "Refreshing...")
+        adapter.revision += 1
+        adapter.notice = "Refreshed."
+        window.refresh()
+        self.assertEqual(window.status.get(), "Refreshed.")
+        # Second action completes with the identical text before the first refresh:
+        # revision change must still replace the pending progress text.
+        adapter.fast = True
+        widget.invoke()
+        self.assertEqual(window.status.get(), "Refreshed.")
+        window.refresh()
+        self.assertEqual(window.status.get(), "Refreshed.")
+        window.status.set("Unrelated feedback")
+        adapter.revision += 1
+        adapter.notice = "Later notice"
+        window.refresh()
+        self.assertEqual(window.status.get(), "Unrelated feedback")
+
     def test_favorite_choice_preferences_are_bounded_and_preserve_other_settings(self):
         from menumenu.storage import (load_favorite_choices, load_skin_id, load_tab_mode,
                                       save_favorite_choices, save_skin_id, save_tab_mode)
