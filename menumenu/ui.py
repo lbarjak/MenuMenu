@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
@@ -294,6 +295,7 @@ class PanelWindow:
 
     def change_skin(self):
         self._apply_skin_visuals()
+        self.refresh()
         try:
             save_skin_id(self.settings_path, self.skin_id.get())
         except OSError:
@@ -986,8 +988,33 @@ class PanelWindow:
         self.designer = Designer(self.root, draft, application.adapter.catalog(), apply)
         return self.designer
 
+    def _status_color(self, tone: str) -> str:
+        return {
+            "success": self.palette.success,
+            "warning": self.palette.warning,
+            "danger": self.palette.danger,
+            "info": self.palette.info,
+            "muted": self.palette.muted,
+        }.get(tone, self.palette.fg)
+
+    def _apply_status_tone(self, widget, tone_map, value):
+        for pattern, tone in tone_map:
+            if fnmatchcase(str(value), pattern):
+                widget.configure(foreground=self._status_color(tone))
+                return
+        widget.configure(foreground=self.palette.fg)
+
     def refresh(self):
         """Change properties of existing widgets, never their position or identity."""
+        tone_maps = {}
+        for adapter_id, app in self.applications.items():
+            try:
+                fields = app.adapter.catalog().state_fields
+            except Exception:
+                fields = ()
+            tone_maps[adapter_id] = {
+                item.id: item.tone_map for item in fields if item.tone_map
+            }
         for key, view in self.personal_views.items():
             panel = self.personal_documents[key].panel
             runtime = self._personal_runtime(key)
@@ -1000,6 +1027,9 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
+                        tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
+                        if tones:
+                            self._apply_status_tone(widget, tones, state.value)
             snapshot = runtime.adapter.snapshot()
             if panel.adapter_id == "simulator":
                 view.connection.state(["!disabled"])
@@ -1025,6 +1055,9 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
+                        tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
+                        if tones:
+                            self._apply_status_tone(widget, tones, state.value)
         # Adapters may publish a transient notice for background work. Only
         # replace the status bar when it still shows the previous notice, so a
         # later unrelated user action is never overwritten.

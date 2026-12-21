@@ -26,6 +26,13 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_provider` | Provider (config) | Persistent configuration `model.provider` from the same `model` document. |
 | `hermes_reasoning` | Reasoning (config) | Persistent configuration `agent.reasoning_effort` read with `hermes config get agent.reasoning_effort --json`; supports string values and the `{enabled, effort}` form (`Disabled` when disabled). |
 | `hermes_fallbacks` | Fallbacks (config) | Persistent fallback chain from `fallback_providers` and legacy `fallback_model`, merged and de-duplicated as `provider:model` entries. Empty is `None`; a long chain is shortened to fit 80 characters with `(+N more)`. |
+| `hermes_agent_state` | Agent state | Verified live state from the background `active-work` poll: `Idle` when the gateway is healthy and there are no active work units, `Working` when work units exist, `Waiting for approval` when a unit reports `waiting_for_user`, `Error` when a unit reports `wedged` or the gateway state is degraded/error, and `Unavailable` when the gateway or `active-work` result is unavailable or malformed. Elapsed time is never used to infer state. |
+| `hermes_work_units` | Active work units | Count and bounded kind summary of `active-work` units, e.g. `1 total (chat 1)` or `3 total (chat 2, cron 1)`; `0` when none. |
+| `hermes_current_activity` | Current activity | Safe activity summary for active units: `Tool activity` (or `Tool activity (N chats)`) when a chat unit reports a current tool, `Chat turn (no tool reported)`, a bounded summary of non-chat kinds such as `cron 1`, or `No active work`. Tool names, arguments and session identifiers are not displayed. |
+| `hermes_elapsed` | Elapsed time | Longest verified `elapsed_s` across active units, formatted as seconds/minutes/hours; `None` when there are no units, `Unavailable` when units exist without a valid elapsed value. |
+| `hermes_pending_approvals` | Pending approvals | Number of active units reporting `waiting_for_user` as `N waiting (approval/input)`, `None` when zero, or `Unavailable` without active-work data. Hermes' read-only `active-work` verb exposes one boolean for approval or clarification prompts, so the value names both; MenuMenu never approves anything. |
+| `hermes_last_activity` | Last activity | Most recent `idle_s` across active units, formatted as `<age> ago`; `Unavailable` when the runtime does not report it. It is informational only and never used to classify an agent as idle, stuck or waiting. |
+| `hermes_completion_status` | Completion status | Current verified work status: `No active work`, `In progress (N)`, `Waiting for approval/input`, `Error reported`, `Gateway error`, or `Unavailable`. The read-only interface does not expose a durable last-completed run outcome, so MenuMenu does not invent or retain one. |
 
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
@@ -38,11 +45,12 @@ session model, keeping selected, effective and configuration state distinct.
 
 | Action ID | Label | Transport | Availability |
 | --- | --- | --- | --- |
-| `hermes.refreshStatus` | Refresh gateway status | Control socket `identify` + `status` + `active-work` | Enabled while Hermes is available (binary or gateway). It re-queries the gateway immediately, bypasses the snapshot cache and reports the live state. It is also available when the CLI exists but the gateway is offline, where it reports that the gateway is not running. |
+| `hermes.refreshStatus` | Refresh gateway status | Control socket `identify` + `status` (activity is polled separately) | Enabled while Hermes is available (binary or gateway). It re-queries the gateway immediately, bypasses the snapshot cache and reports the live state. It is also available when the CLI exists but the gateway is offline, where it reports that the gateway is not running. |
 | `hermes.checkVersion` | Check Hermes version | Fixed argv `hermes --version` | Enabled only when a usable Hermes executable exists. It runs the CLI once, refreshes the version cache and the indicator, and works while the gateway is offline. |
 | `hermes.refreshModels` | Refresh model configuration | Fixed read-only `hermes config get ... --json` probes | Enabled only when a usable Hermes executable exists. It starts a background, read-only refresh of the persistent model settings, returns `Refreshing model configuration...`, and publishes a completion notice (`Model configuration refreshed.` or `Model configuration refresh incomplete.`) through the application-neutral `Snapshot.notice` field; the UI replaces the pending message when that notice changes. |
 | `hermes.chooseDefaultModel` | Choose default model... | Generic choice action (`kind="choice"`) | Enabled only when the Hermes CLI exists. Opens a searchable provider/model selector populated from Hermes' local picker caches plus the current configured model, supports MenuMenu-managed favorites, confirms the selected model/provider and persistent-default scope, then applies and verifies `model.default`/`model.provider` in the background. Running sessions are not switched. |
 | `hermes.chooseFavoriteModel` | Use favorite model... | Generic choice action (`kind="choice"`, `favorites_only=true`) | Same as above, but offers only models starred in MenuMenu preferences. If no favorites are saved it reports that and makes no change. |
+| `hermes.refreshActivity` | Refresh agent activity | Read-only control socket `active-work` | Enabled only while the gateway is reachable. Queries `active-work` immediately, updates the cached activity fields and reports the verified agent state (for example `Agent activity refreshed — Waiting for approval.`). It never approves prompts, interrupts work or mutates gateway state. |
 
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
@@ -51,11 +59,43 @@ adapter is still considered connected, so CLI-only actions remain enabled while
 the gateway indicator shows `Stopped` and profile/active-agent/live-session values
 show `Unavailable` (or `No active turn` when the gateway answered).
 
-The default task-oriented taxonomy has four top-level categories: **Status**,
-**Models**, **Gateway** and **Diagnostics**. **Models** contains **Refresh model
+The default task-oriented taxonomy has five top-level categories: **Status**,
+**Agent / Activity**, **Models**, **Gateway** and **Diagnostics**. **Agent /
+Activity** contains **Refresh agent activity** together with the live agent,
+work-unit, model/activity, elapsed, pending-approval, last-activity, completion
+and gateway status fields. **Models** contains **Refresh model
 configuration**, **Choose default model...** and **Use favorite model...** together
 with the five model state fields; **Status**, **Gateway** and **Diagnostics** keep
 their related actions and state fields.
+
+## Live agent monitoring
+
+The **Agent / Activity** category presents verified Hermes runtime data from the
+read-only control-socket `active-work` verb. It never uses elapsed time to infer
+that an agent is idle, stuck or waiting, never distinguishes approval from
+clarification when Hermes only reports one `waiting_for_user` boolean, and never
+simulates completion. Gateway connection and health are shown by the existing
+**Gateway status** (with semantic color tones) and **Profile** fields alongside
+the activity values.
+
+Activity is polled in a bounded daemon worker triggered by snapshots when the
+cache is stale (`activity_ttl = 1.0` s): the snapshot returns immediately with
+`Loading...` on first load or the previous verified values while refreshing, and
+the worker's single `active-work` request uses `activity_timeout = 1.0` s. There
+is no continuous watcher process or loop, no automatic approval, no session
+interruption and no gateway mutation. Failures or malformed responses set the
+activity fields to `Unavailable` (never `Idle`). `auto_refresh_activity=False`
+disables automatic background polling in tests; **Refresh agent activity** still
+performs one explicit read-only query. Only bounded whitelisted fields are used:
+kind, model, current-tool presence, `elapsed_s`, `idle_s`, `waiting_for_user` and
+`wedged`; session keys, routes, tool names, arguments, transcripts and PIDs are
+discarded.
+
+Semantic status presentation is adapter-neutral: a `StateField` may declare
+`tone_map` patterns mapped to `success`, `info`, `warning`, `danger` or `muted`;
+the core colors compact catalog values and personal-panel bindings from the
+active skin palette, including wildcard patterns such as `Waiting*`. Unknown
+values keep the normal foreground color.
 
 ## Model selection and favorites
 
@@ -127,8 +167,11 @@ verified by reading the model block back: the notice reports either
   group or other permission bits, and the socket must be a real Unix socket
   (`lstat`, not a symlink or regular file). Untrusted or ambiguous paths are ignored.
 - Requests are one JSON line: `{"protocol":1,"id":1,"verb":"identify"}`, then the
-  same for `"status"` and `"active-work"`; one response line is read with a bounded
-  deadline (`SOCKET_TIMEOUT = 0.3` s per request) and a 64 KiB response cap.
+  same for `"status"` during a snapshot and `"active-work"` in the bounded
+  background activity worker (or explicitly from **Refresh agent activity**); one
+  response line is read with a bounded deadline (`SOCKET_TIMEOUT = 0.3` s for
+  identify/status, `ACTIVITY_SOCKET_TIMEOUT = 1.0` s for active-work) and a 64 KiB
+  response cap.
 - Responses must be JSON objects with integer `protocol == 1`, boolean `ok == true`,
   matching `id == 1` and an object `result`. `identify` and `status` results must
   carry result `protocol == 1`; the `active-work` result in the installed Hermes
@@ -138,12 +181,14 @@ verified by reading the model block back: the notice reports either
   `runtime_protocol == 1`. Version, profile, state and active-agent fields are
   validated by type and length; unknown or malformed fields become `Unavailable`
   rather than being shown.
-- For `active-work`, only `kind == "chat"` entries and their short `model` strings
-  are inspected. Session keys, PIDs, tool names and any other fields are discarded
-  and never stored or displayed. The work-unit list is bounded at 512 entries.
+- For `active-work`, only bounded whitelisted fields from each work unit are
+  used: `kind`, a short `model` string, current-tool presence, `elapsed_s`,
+  `idle_s`, `waiting_for_user` and `wedged`. Session keys, routes, PIDs, tool
+  names, tool arguments and any other fields are discarded and never stored or
+  displayed. The work-unit list is bounded at 512 entries.
 - Only `identify`, `status` and `active-work` are ever sent. No private verb,
-  `session-ticket`, WebSocket RPC, gateway mutation, auto-start or reconnect loop
-  is used.
+  `session-ticket`, approval or interrupt verb, WebSocket RPC, gateway mutation,
+  auto-start or reconnect loop is used.
 
 ### Fixed CLI allowlist
 
@@ -226,19 +271,24 @@ With Hermes installed and optionally its gateway running:
 python3 -m menumenu
 ```
 
-On Home, select **Hermes Agent**. The **Status overview** tree page shows all nine
+On Home, select **Hermes Agent**. The **Status overview** tree page shows all sixteen
 fields; the default task-oriented taxonomy places **Check Hermes version**,
-**Refresh gateway status**, **Refresh model configuration**, **Choose default
-model...** and **Use favorite model...** under **Status**, **Models**, **Gateway**
-and **Diagnostics**. Each action declares its relevant state fields through the
-adapter-neutral `Action.related_state_fields` metadata, so category and action
-pages show the matching compact label/value rows together with their actions:
-**Models** shows all five model values with the model actions, and **Gateway**
-shows the four gateway fields with **Refresh gateway status**. Multiple placements
-of the same action repeat its state fields on each page. The catalog's **Edit
-command catalog...**, live **Search commands** field, personal panels and skins
-work as for any registered adapter. Personal panels retain their card styling and
-can bind controls to all nine indicator IDs and all action IDs.
+**Refresh gateway status**, **Refresh agent activity**, **Refresh model
+configuration**, **Choose default model...** and **Use favorite model...** under
+**Status**, **Gateway**, **Agent / Activity**, **Models** and **Diagnostics**. Each
+action declares its relevant state fields through the adapter-neutral
+`Action.related_state_fields` metadata, so category and action pages show the
+matching compact label/value rows together with their actions: **Agent /
+Activity** shows the live agent, work-unit, current model/activity, elapsed,
+pending-approval, last-activity, completion and gateway fields with **Refresh agent
+activity**; **Models** shows all five model values with the model actions; and
+**Gateway** shows the four gateway fields with **Refresh gateway status**. Multiple
+placements of the same action repeat its state fields on each page. Status values
+with `tone_map` metadata are colored semantically (success/info/warning/danger/
+muted) from the active skin. The catalog's **Edit command catalog...**, live
+**Search commands** field, personal panels and skins work as for any registered
+adapter. Personal panels retain their card styling and can bind controls to all
+sixteen indicator IDs and all six action IDs.
 
 Without Hermes installed the catalog remains visible and every action is disabled.
 
@@ -248,8 +298,15 @@ Without Hermes installed the catalog remains visible and every action is disable
   confirmed persistent-default model changes (`model.default`, and `model.provider`
   when safe), followed by verification. No prompt submission, session transcript
   access, session tickets, WebSocket RPC, gateway start/stop/restart, running-session
-  model switching, fallback mutation, reasoning writes or arbitrary command
-  execution. No paid model requests are started.
+  model switching, automatic approvals, session interruption, fallback mutation,
+  reasoning writes or arbitrary command execution. No paid model requests are
+  started.
+- Live agent state, pending prompts, elapsed time, last activity and completion
+  status come only from the read-only `active-work` verb. Hermes does not expose a
+  durable last-completed outcome or separate approval/clarify kinds through this
+  interface; MenuMenu reports the current verified work state and names the
+  pending value `approval/input` instead of guessing. A slow, failed or malformed
+  `active-work` query yields `Unavailable`, never an inferred idle or error state.
 - No session content, `.env`, `config.yaml` raw text or credential values are read
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
@@ -281,10 +338,15 @@ shell), version parsing, caching, timeout and output caps, socket
 permission/ownership checks, pointer fallback, malformed protocol responses,
 status states, hanging sockets, background model configuration loading,
 credential-free parsing, refresh actions, reasoning forms, fallback
-merge/truncation, live-session model states from `active-work`, searchable choice
-inventory, same-provider and provider changes, stale-route detection and rollback,
-failure rollback, refusal with endpoint-bound credentials, invalid choices,
-MenuMenu favorites, generic choice dialog/confirmation behavior, personal-panel
-choice invocation, and a graphical catalog/personal-panel smoke test. Model
+merge/truncation, non-blocking background activity polling, verified agent states
+(idle/working/waiting/error/unavailable), work-unit summaries, elapsed/last-activity
+formatting, pending approval/input counts, gateway health error override, no
+state inference from elapsed time, private-field suppression, refresh-activity
+action behavior, semantic tone metadata across catalog and personal panels and
+skin changes, searchable choice inventory, same-provider and provider changes,
+stale-route detection and verified/uncertain rollback, refusal with endpoint-bound
+credentials, invalid choices, MenuMenu favorites, generic choice dialog/
+confirmation behavior, personal-panel choice invocation, and a graphical catalog/
+personal-panel smoke test. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

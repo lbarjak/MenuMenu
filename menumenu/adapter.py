@@ -39,6 +39,9 @@ class Choice:
 class StateField:
     id: str
     label: str
+    # Optional value -> semantic tone patterns (fnmatch style) used by the UI to
+    # color status values generically: success, info, warning, danger, muted.
+    tone_map: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

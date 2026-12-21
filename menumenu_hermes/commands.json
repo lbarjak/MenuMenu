@@ -3,7 +3,7 @@
     "id": "hermes.refreshStatus",
     "label": "Refresh gateway status",
     "category": ["Hermes Agent", "Gateway"],
-    "note": "Queries the local Hermes gateway control socket (identify, status and active-work). Read-only; never starts, stops or reconfigures the gateway.",
+    "note": "Queries the local Hermes gateway control socket (identify and status). Read-only; never starts, stops or reconfigures the gateway.",
     "related_actions": ["hermes.checkVersion"],
     "related_state_fields": ["hermes_version", "hermes_profile", "hermes_gateway", "hermes_active_agents"],
     "transport": "control",
@@ -53,6 +53,19 @@
     "kind": "choice",
     "favorites_only": true,
     "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.refreshActivity",
+    "label": "Refresh agent activity",
+    "category": ["Hermes Agent", "Agent / Activity"],
+    "note": "Queries the local Hermes gateway control socket active-work verb for live agent state, work units, current model/activity, elapsed time, pending user prompts and gateway health. Read-only; never approves requests, interrupts sessions or infers state from elapsed time.",
+    "related_actions": ["hermes.refreshStatus"],
+    "related_state_fields": ["hermes_agent_state", "hermes_active_agents", "hermes_work_units",
+                             "hermes_session_model", "hermes_current_activity", "hermes_elapsed",
+                             "hermes_pending_approvals", "hermes_last_activity",
+                             "hermes_completion_status", "hermes_gateway", "hermes_profile"],
+    "transport": "activity",
     "argv": []
   }
 ]

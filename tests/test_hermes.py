@@ -18,9 +18,11 @@ from menumenu.model import Control, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.taxonomy import default_taxonomy
 from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TRANSPORT,
-                                     CHOICE_ACTIONS, CHOOSE_ACTION, CONTROL_ACTION,
-                                     FAVORITE_ACTION, MODEL_STATE_IDS, MODELS_ACTION,
-                                     SNAPSHOT_TTL, STATE_FIELDS, VERSION_ACTION, HermesAdapter)
+                                     ACTIVITY_ACTION, ACTIVITY_STATE_IDS,
+                                     ACTIVITY_VALUES_IDS, CHOICE_ACTIONS, CHOOSE_ACTION,
+                                     CONTROL_ACTION, FAVORITE_ACTION, MODEL_STATE_IDS,
+                                     MODELS_ACTION, SNAPSHOT_TTL, STATE_FIELDS,
+                                     VERSION_ACTION, HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -178,6 +180,36 @@ def wait_for_model_worker(adapter: HermesAdapter, timeout: float = 5.0) -> None:
             raise AssertionError("Model configuration worker did not finish.")
 
 
+def wait_for_activity(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    """Wait for the background active-work poll, then return its snapshot values."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._activity_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._activity_lock:
+            loaded = adapter._activity_loaded
+            loading = adapter._activity_loading
+        if loading:
+            time.sleep(0.02)
+            continue
+        if not loaded:
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        values = dict(snapshot.values)
+        if all(key in values and values[key] not in {"Loading...", "Not loaded"}
+               for key in ACTIVITY_VALUES_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Agent activity did not finish loading.")
+
+
 def wait_for_apply(adapter: HermesAdapter, timeout: float = 5.0) -> None:
     thread = adapter._apply_thread
     if thread is not None:
@@ -294,10 +326,10 @@ class HermesCatalogTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 5)
+        self.assertEqual(len(ACTIONS), 6)
         self.assertEqual({action.id for action in catalog.actions},
                          {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                          CHOOSE_ACTION, FAVORITE_ACTION})
+                          CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION})
         self.assertEqual({action.id for action in catalog.actions if action.kind == "choice"},
                          {CHOOSE_ACTION, FAVORITE_ACTION})
         favorite_action = next(action for action in catalog.actions if action.id == FAVORITE_ACTION)
@@ -306,16 +338,30 @@ class HermesCatalogTests(unittest.TestCase):
         self.assertEqual([field.id for field in catalog.state_fields],
                          ["hermes_version", "hermes_profile", "hermes_gateway",
                           "hermes_active_agents", "hermes_session_model", "hermes_default_model",
-                          "hermes_provider", "hermes_reasoning", "hermes_fallbacks"])
+                          "hermes_provider", "hermes_reasoning", "hermes_fallbacks",
+                          "hermes_agent_state", "hermes_work_units",
+                          "hermes_current_activity", "hermes_elapsed",
+                          "hermes_pending_approvals", "hermes_last_activity",
+                          "hermes_completion_status"])
+        activity_fields = {field.id: field for field in catalog.state_fields}
+        self.assertIn(("Working", "info"), activity_fields["hermes_agent_state"].tone_map)
+        self.assertIn(("Error", "danger"), activity_fields["hermes_agent_state"].tone_map)
+        self.assertIn(("Running", "success"), activity_fields["hermes_gateway"].tone_map)
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 4)
-        self.assertEqual(len(taxonomy.placements), 8)
+        self.assertEqual(len(taxonomy.categories), 5)
+        self.assertEqual(len(taxonomy.placements), 9)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
         for action_id in (CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION):
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
         for action_id in (CHOOSE_ACTION, FAVORITE_ACTION):
             self.assertEqual({p.category_id for p in taxonomy.placements_for(action_id)},
                              {"hermes-models"})
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(ACTIVITY_ACTION)},
+                         {"hermes-activity"})
+        activity_action = next(action for action in catalog.actions
+                               if action.id == ACTIVITY_ACTION)
+        self.assertTrue(set(ACTIVITY_STATE_IDS) <= set(activity_action.related_state_fields))
+        self.assertEqual(taxonomy.path("hermes-activity"), ("Agent / Activity",))
         self.assertEqual(taxonomy.path("hermes-gateway"), ("Gateway",))
         self.assertEqual(taxonomy.path("hermes-models"), ("Models",))
         self.assertEqual({p.category_id for p in taxonomy.placements_for(MODELS_ACTION)},
@@ -336,13 +382,14 @@ class HermesCatalogTests(unittest.TestCase):
     def test_manifest_is_a_fixed_argv_allowlist(self):
         self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",),
                                        MODELS_ACTION: None, CHOOSE_ACTION: None,
-                                       FAVORITE_ACTION: None})
+                                       FAVORITE_ACTION: None, ACTIVITY_ACTION: None})
         self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
                                             MODELS_ACTION: "model_config",
-                                            CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice"})
+                                            CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice",
+                                            ACTIVITY_ACTION: "activity"})
         self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 9)
+        self.assertEqual(len(STATE_FIELDS), 16)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
@@ -390,6 +437,10 @@ class HermesCliTests(unittest.TestCase):
             "hermes_version": "9.9.9", "hermes_profile": "Unavailable",
             "hermes_gateway": "Stopped", "hermes_active_agents": "Unavailable",
             "hermes_session_model": "Unavailable",
+            "hermes_agent_state": "Unavailable", "hermes_work_units": "Unavailable",
+            "hermes_current_activity": "Unavailable", "hermes_elapsed": "Unavailable",
+            "hermes_pending_approvals": "Unavailable", "hermes_last_activity": "Unavailable",
+            "hermes_completion_status": "Unavailable",
             "hermes_default_model": "Not loaded", "hermes_provider": "Not loaded",
             "hermes_reasoning": "Not loaded", "hermes_fallbacks": "Not loaded",
         })
@@ -526,16 +577,22 @@ class HermesGatewayTests(unittest.TestCase):
             adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
-            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION}))
+            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION}))
             self.assertEqual(snapshot.connection_label, "Connected — gateway running")
-            self.assertEqual(snapshot.values, {
+            values = wait_for_activity(adapter)
+            self.assertEqual(values, {
                 "hermes_version": "1.2.3", "hermes_profile": "test",
                 "hermes_gateway": "Running", "hermes_active_agents": "2",
                 "hermes_session_model": "No active turn",
+                "hermes_agent_state": "Idle", "hermes_work_units": "0",
+                "hermes_current_activity": "No active work", "hermes_elapsed": "None",
+                "hermes_pending_approvals": "None", "hermes_last_activity": "Unavailable",
+                "hermes_completion_status": "No active work",
                 "hermes_default_model": "Unavailable", "hermes_provider": "Unavailable",
                 "hermes_reasoning": "Unavailable", "hermes_fallbacks": "Unavailable",
             })
-            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
+            self.assertIn("active-work", gateway.verbs)
+            self.assertNotIn("session-ticket", gateway.verbs)
             panel = Panel("Hermes", "hermes", 1, (
                 Group("g", "Status", (
                     Control("version", "Hermes version", "indicator", "hermes_version"),
@@ -557,7 +614,7 @@ class HermesGatewayTests(unittest.TestCase):
             result = runtime.invoke(panel, "refresh")
             self.assertTrue(result.ok)
             self.assertEqual(result.message, "Gateway running — profile test.")
-            self.assertEqual(gateway.verbs[-3:], ["identify", "status", "active-work"])
+            self.assertEqual(gateway.verbs[-2:], ["identify", "status"])
 
     def test_gateway_and_cli_actions_coexist(self):
         binary = make_fake_hermes(self.root, "print('Hermes Agent v9.9.9 (test)')\n")
@@ -565,7 +622,8 @@ class HermesGatewayTests(unittest.TestCase):
             adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
-            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION,
+            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION,
+                                                            VERSION_ACTION,
                                                             MODELS_ACTION, CHOOSE_ACTION,
                                                             FAVORITE_ACTION}))
             self.assertEqual(snapshot.values["hermes_version"], "1.2.3")
@@ -588,11 +646,13 @@ class HermesGatewayTests(unittest.TestCase):
             self.assertEqual(gateway.verbs[:2], ["identify", "status"])
         with FakeGateway(self.home, {"status": b"bad\n"}) as gateway:
             adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
+            wait_for_activity(adapter)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.values["hermes_gateway"], "Running")
             self.assertEqual(snapshot.values["hermes_active_agents"], "Unavailable")
-            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
+            self.assertEqual(gateway.verbs[:2], ["identify", "status"])
+            self.assertIn("active-work", gateway.verbs)
 
     def test_malformed_protocol_responses_are_rejected(self):
         cases = {
@@ -674,13 +734,14 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_refresh_bypasses_cache_and_reports_offline(self):
         with FakeGateway(self.home) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=5, auto_refresh_models=False)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=5,
+                                    auto_refresh_models=False, auto_refresh_activity=False)
             self.assertTrue(adapter.snapshot().connected)
-            self.assertEqual(len(gateway.verbs), 3)
+            self.assertEqual(len(gateway.verbs), 2)
             adapter.snapshot()
-            self.assertEqual(len(gateway.verbs), 3)
+            self.assertEqual(len(gateway.verbs), 2)
             self.assertTrue(adapter.invoke(CONTROL_ACTION).ok)
-            self.assertEqual(len(gateway.verbs), 6)
+            self.assertEqual(len(gateway.verbs), 4)
             gateway.close()
             result = adapter.invoke(CONTROL_ACTION)
             self.assertFalse(result.ok)
@@ -725,6 +786,164 @@ class HermesGatewayTests(unittest.TestCase):
         self.assertLess(elapsed, 1.5)
         for connection in accepted:
             connection.close()
+
+
+class HermesActivityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.missing_binary = self.root / "missing" / "hermes"
+
+    def activity_values(self, units, *, active_agents=1, responses=None, timeout=5.0):
+        payload = {"active_agents": active_agents, "active_work": units}
+        all_responses = {
+            "active-work": {"protocol": 1, "id": 1, "ok": True, "result": payload},
+        }
+        if responses:
+            all_responses.update(responses)
+        with FakeGateway(self.home, all_responses) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_activity(adapter, timeout=timeout)
+            self.assertIn("active-work", gateway.verbs)
+            return values
+
+    def test_agent_states_come_from_verified_runtime_flags(self):
+        cases = [
+            ("idle", [], {
+                "hermes_agent_state": "Idle", "hermes_work_units": "0",
+                "hermes_current_activity": "No active work", "hermes_elapsed": "None",
+                "hermes_pending_approvals": "None", "hermes_last_activity": "Unavailable",
+                "hermes_completion_status": "No active work",
+            }),
+            ("working", [{"kind": "chat", "model": "m/x", "current_tool": "terminal",
+                          "elapsed_s": 65.4, "idle_s": 12.2}], {
+                "hermes_agent_state": "Working", "hermes_work_units": "1 total (chat 1)",
+                "hermes_current_activity": "Tool activity", "hermes_elapsed": "1m 5s",
+                "hermes_pending_approvals": "None", "hermes_last_activity": "12s ago",
+                "hermes_completion_status": "In progress (1)",
+            }),
+            ("waiting", [{"kind": "chat", "model": "m/x", "waiting_for_user": True,
+                          "elapsed_s": 3.2}], {
+                "hermes_agent_state": "Waiting for approval",
+                "hermes_work_units": "1 total (chat 1)",
+                "hermes_current_activity": "Chat turn (no tool reported)",
+                "hermes_elapsed": "3.2s", "hermes_pending_approvals": "1 waiting (approval/input)",
+                "hermes_last_activity": "Unavailable",
+                "hermes_completion_status": "Waiting for approval/input",
+            }),
+            ("error", [{"kind": "cron", "wedged": True, "elapsed_s": 120}], {
+                "hermes_agent_state": "Error", "hermes_work_units": "1 total (cron 1)",
+                "hermes_current_activity": "cron 1", "hermes_elapsed": "2m 0s",
+                "hermes_pending_approvals": "None", "hermes_last_activity": "Unavailable",
+                "hermes_completion_status": "Error reported",
+            }),
+        ]
+        for name, units, expected in cases:
+            with self.subTest(name=name):
+                values = self.activity_values(units)
+                for key, value in expected.items():
+                    self.assertEqual(values[key], value, key)
+
+    def test_multiple_chats_report_max_elapsed_recent_activity_and_waiting_count(self):
+        values = self.activity_values([
+            {"kind": "chat", "model": "m/one", "current_tool": "terminal",
+             "elapsed_s": 65.4, "idle_s": 12.2, "waiting_for_user": True},
+            {"kind": "chat", "model": "m/two", "elapsed_s": 130.2, "idle_s": 0.5,
+             "waiting_for_user": True},
+        ])
+        self.assertEqual(values["hermes_session_model"], "Multiple models")
+        self.assertEqual(values["hermes_agent_state"], "Waiting for approval")
+        self.assertEqual(values["hermes_work_units"], "2 total (chat 2)")
+        self.assertEqual(values["hermes_current_activity"], "Tool activity (2 chats)")
+        self.assertEqual(values["hermes_elapsed"], "2m 10s")
+        self.assertEqual(values["hermes_pending_approvals"], "2 waiting (approval/input)")
+        self.assertEqual(values["hermes_last_activity"], "0.5s ago")
+        self.assertEqual(values["hermes_completion_status"], "Waiting for approval/input")
+
+    def test_elapsed_time_never_infers_idle_stuck_or_waiting(self):
+        values = self.activity_values([{"kind": "chat", "model": "m/x", "elapsed_s": 999999,
+                                        "idle_s": 999999}])
+        self.assertEqual(values["hermes_agent_state"], "Working")
+        self.assertEqual(values["hermes_pending_approvals"], "None")
+        self.assertEqual(values["hermes_completion_status"], "In progress (1)")
+        self.assertEqual(values["hermes_elapsed"], "277h 46m")
+        self.assertEqual(values["hermes_last_activity"], "277h 46m ago")
+
+    def test_malformed_active_work_is_unavailable_not_idle(self):
+        with FakeGateway(self.home, {"active-work": {
+                "protocol": 1, "id": 1, "ok": True, "result": {"active_agents": 0}}}) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_activity(adapter)
+            for key in ACTIVITY_VALUES_IDS:
+                self.assertEqual(values[key], "Unavailable", key)
+            self.assertNotEqual(values["hermes_agent_state"], "Idle")
+            self.assertIn("active-work", gateway.verbs)
+
+    def test_gateway_degraded_reports_error_and_refresh_action_verifies(self):
+        responses = {"status": {"protocol": 1, "id": 1, "ok": True, "result": {
+            "protocol": 1, "kind": "hermes-gateway", "gateway_state": "degraded",
+            "active_agents": 1, "code_version": "1.2.3"}}}
+        with FakeGateway(self.home, responses) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_activity(adapter)
+            self.assertEqual(values["hermes_gateway"], "Degraded")
+            self.assertEqual(values["hermes_agent_state"], "Error")
+            self.assertEqual(values["hermes_completion_status"], "Gateway error")
+            self.assertIn(ACTIVITY_ACTION, adapter.snapshot().enabled)
+            result = adapter.invoke(ACTIVITY_ACTION)
+            self.assertTrue(result.ok)
+            self.assertEqual(result.message, "Agent activity refreshed — Error.")
+            self.assertNotIn("session-ticket", gateway.verbs)
+
+    def test_activity_action_enabled_with_gateway_and_disabled_offline_cli(self):
+        with FakeGateway(self.home) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            snapshot = adapter.snapshot()
+            self.assertIn(ACTIVITY_ACTION, snapshot.enabled)
+            result = adapter.invoke(ACTIVITY_ACTION)
+            self.assertTrue(result.ok)
+            self.assertEqual(result.message, "Agent activity refreshed — Idle.")
+            self.assertIn("active-work", gateway.verbs)
+        binary = make_fake_hermes(self.root, "print('Hermes Agent v9.9.9 (test)')\\n")
+        offline = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        snapshot = offline.snapshot()
+        self.assertNotIn(ACTIVITY_ACTION, snapshot.enabled)
+        result = offline.invoke(ACTIVITY_ACTION)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, "Hermes gateway is not running.")
+
+    def test_activity_polling_runs_in_background_without_blocking_snapshot(self):
+        def slow_active_work(connection, request):
+            time.sleep(0.5)
+            body = {"protocol": 1, "id": request.get("id"), "ok": True, "result": {
+                "active_agents": 1, "active_work": [{
+                    "kind": "chat", "model": "live/model", "current_tool": "terminal",
+                    "elapsed_s": 12.5, "idle_s": 1.0}]}}
+            connection.sendall(json.dumps(body).encode("utf-8") + b"\n")
+
+        with FakeGateway(self.home, {"active-work": slow_active_work}) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False, socket_timeout=0.2,
+                                    activity_timeout=2.0)
+            started = time.monotonic()
+            snapshot = adapter.snapshot()
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 0.35)
+            self.assertTrue(snapshot.connected)
+            self.assertEqual(snapshot.values["hermes_agent_state"], "Loading...")
+            values = wait_for_activity(adapter, timeout=3.0)
+            self.assertEqual(values["hermes_agent_state"], "Working")
+            self.assertEqual(values["hermes_session_model"], "live/model")
+            self.assertEqual(values["hermes_elapsed"], "12s")
+            self.assertIn("active-work", gateway.verbs)
 
 
 class HermesModelTests(unittest.TestCase):
@@ -809,6 +1028,7 @@ class HermesModelTests(unittest.TestCase):
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             values = wait_for_models(adapter)
+            values = wait_for_activity(adapter)
             self.assertEqual(values["hermes_default_model"], "default/model")
             self.assertEqual(values["hermes_session_model"], "No active turn")
             self.assertIn("active-work", gateway.verbs)
@@ -908,23 +1128,28 @@ class HermesModelTests(unittest.TestCase):
                 with FakeGateway(self.home, responses) as gateway:
                     adapter = HermesAdapter(self.home, binary=self.missing_binary,
                                             snapshot_ttl=0, auto_refresh_models=False)
-                    values = adapter.snapshot().values
+                    values = wait_for_activity(adapter)
                     self.assertEqual(values["hermes_session_model"], expected)
-                    self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
+                    self.assertEqual(gateway.verbs[:2], ["identify", "status"])
+                    self.assertIn("active-work", gateway.verbs)
 
     def test_active_work_response_validation_and_no_private_fields_are_displayed(self):
         responses = {"active-work": {"protocol": 1, "id": 1, "ok": True, "result": {
-            "active_work": [{"kind": "chat", "model": "live/model-x",
-                             "session": "private-session-key", "current_tool": "secret-tool"}],
+            "active_work": [{"kind": "chat", "model": "live/model-x", "current_tool": "secret-tool",
+                             "session": "private-session-key"}],
             "pid": 123}}}
         with FakeGateway(self.home, responses) as gateway:
             adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
                                     auto_refresh_models=False)
-            text = repr(dict(adapter.snapshot().values))
+            values = wait_for_activity(adapter)
+            text = repr(values)
             self.assertIn("live/model-x", text)
+            self.assertEqual(values["hermes_agent_state"], "Working")
+            self.assertEqual(values["hermes_current_activity"], "Tool activity")
             self.assertNotIn("private-session-key", text)
             self.assertNotIn("secret-tool", text)
-            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
+            self.assertIn("active-work", gateway.verbs)
+            self.assertNotIn("session-ticket", gateway.verbs)
 
 
 class HermesSelectionTests(unittest.TestCase):
@@ -1145,6 +1370,7 @@ class HermesGuiTests(unittest.TestCase):
         with FakeGateway(self.home) as gateway:
             adapter = HermesAdapter(self.home, binary=self.dir / "missing" / "hermes",
                                     snapshot_ttl=0, auto_refresh_models=False)
+            wait_for_activity(adapter)
             vscode = VSCodeAdapter(self.dir / "runtime")
             window = PanelWindow(self.root, self.dir / "panel.json",
                                  self.dir / "preferences.json",
@@ -1157,16 +1383,22 @@ class HermesGuiTests(unittest.TestCase):
             window.open_catalog("hermes")
             nodes = window.catalog_nodes["hermes"]
             self.assertIn("category:hermes-status", nodes)
+            self.assertIn("category:hermes-activity", nodes)
             self.assertIn("category:hermes-models", nodes)
             self.assertIn("category:hermes-gateway", nodes)
             self.assertIn("placement:p-check-version-status", nodes)
+            self.assertIn("placement:p-refresh-activity-activity", nodes)
             self.assertIn("placement:p-refresh-models-models", nodes)
             self.assertEqual(window.catalog_nodes["hermes"]["indicators"][0], "Status overview")
             self.assertEqual([control.binding for control in nodes["indicators"][1]],
                              ["hermes_version", "hermes_profile", "hermes_gateway",
                               "hermes_active_agents", "hermes_session_model",
                               "hermes_default_model", "hermes_provider",
-                              "hermes_reasoning", "hermes_fallbacks"])
+                              "hermes_reasoning", "hermes_fallbacks",
+                              "hermes_agent_state", "hermes_work_units",
+                              "hermes_current_activity", "hermes_elapsed",
+                              "hermes_pending_approvals", "hermes_last_activity",
+                              "hermes_completion_status"])
             self.root.geometry("780x540")
             self.root.update()
             window.open_catalog_node("indicators", "hermes")
@@ -1175,7 +1407,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn(indicators_key, window.workspace.tabs)
             self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
-            self.assertEqual(len(indicators_panel.groups[0].controls), 9)
+            self.assertEqual(len(indicators_panel.groups[0].controls), 16)
             for index, field in enumerate(indicators_panel.groups[0].controls):
                 widget = indicator_widgets[field.id]
                 self.assertEqual(int(widget.grid_info()["column"]), 1)
@@ -1207,6 +1439,24 @@ class HermesGuiTests(unittest.TestCase):
                             "hermes_reasoning", "hermes_fallbacks"]
             gateway_fields = ["hermes_version", "hermes_profile", "hermes_gateway",
                               "hermes_active_agents"]
+            window.open_catalog_node("category:hermes-activity", "hermes")
+            activity_key = window.workspace.active
+            activity_panel, activity_widgets = window.catalog_views[activity_key]
+            activity_fields = ["hermes_agent_state", "hermes_active_agents",
+                               "hermes_work_units", "hermes_session_model",
+                               "hermes_current_activity", "hermes_elapsed",
+                               "hermes_pending_approvals", "hermes_last_activity",
+                               "hermes_completion_status", "hermes_gateway", "hermes_profile"]
+            self.assertEqual([control.binding for control in activity_panel.groups[0].controls],
+                             [ACTIVITY_ACTION, *activity_fields])
+            self.assertFalse(activity_widgets["p-refresh-activity-activity"].instate(["disabled"]))
+            self.assertEqual(activity_widgets["indicator:hermes_agent_state"].cget("text"), "Idle")
+            self.assertEqual(str(activity_widgets["indicator:hermes_agent_state"].cget("foreground")),
+                             window.palette.muted)
+            self.assertEqual(str(activity_widgets["indicator:hermes_gateway"].cget("foreground")),
+                             window.palette.success)
+            getattr(activity_widgets["p-refresh-activity-activity"], "invoke")()
+            self.assertEqual(window.status.get(), "Agent activity refreshed — Idle.")
             window.open_catalog_node("category:hermes-models", "hermes")
             models_key = window.workspace.active
             models_panel, models_widgets = window.catalog_views[models_key]
@@ -1242,6 +1492,9 @@ class HermesGuiTests(unittest.TestCase):
                 Group("status", "Status", (
                     Control("version", "Hermes version", "indicator", "hermes_version"),
                     Control("agents", "Active agents", "indicator", "hermes_active_agents"),
+                    Control("state", "Agent state", "indicator", "hermes_agent_state"),
+                    Control("pending", "Pending approvals", "indicator",
+                            "hermes_pending_approvals"),
                     Control("refresh", "Refresh gateway status", "action", CONTROL_ACTION),
                 )),
             )).validated()
@@ -1252,6 +1505,10 @@ class HermesGuiTests(unittest.TestCase):
             view = window.personal_views[personal_key]
             self.assertEqual(view.widgets["version"].cget("text"), "1.2.3")
             self.assertEqual(view.widgets["agents"].cget("text"), "2")
+            self.assertEqual(view.widgets["state"].cget("text"), "Idle")
+            self.assertEqual(view.widgets["pending"].cget("text"), "None")
+            self.assertEqual(str(view.widgets["state"].cget("foreground")), window.palette.muted)
+            self.assertEqual(str(view.widgets["pending"].cget("foreground")), window.palette.muted)
             self.assertFalse(view.widgets["refresh"].instate(["disabled"]))
             self.assertEqual(view.connection.cget("text"), "Connected — gateway running")
             window.invoke("refresh", personal_key)

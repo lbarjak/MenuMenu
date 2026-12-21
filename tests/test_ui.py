@@ -799,3 +799,58 @@ class UiTests(unittest.TestCase):
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             window.invoke("choose", personal_key)
         self.assertEqual(adapter.invoked[-1], ("choose", "p1"))
+
+    def test_generic_status_tone_metadata_colors_catalog_and_personal_values(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot, StateField
+        from menumenu.model import Control, Group, Panel
+        from menumenu.storage import save_panel
+
+        class ToneAdapter:
+            def catalog(self):
+                return Catalog("tones", (Action("refresh", "Refresh", category=("Status",),
+                                                related_state_fields=("status",)),),
+                               (StateField("status", "Status", (
+                                   ("Idle", "muted"), ("Working", "info"),
+                                   ("Waiting*", "warning"), ("Error*", "danger"),
+                                   ("Done", "success"),
+                               )),))
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"refresh"}), {"status": "Waiting for approval"})
+
+            def invoke(self, action_id):
+                return Result(True, "Refreshed")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "tones-panel.json",
+                             Path(self.temp.name) / "tones-preferences.json",
+                             applications=(Application("Tone demo", ToneAdapter()),))
+        window.open_catalog("tones")
+        window.open_catalog_node("action:refresh", "tones")
+        key = window.workspace.active
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["refresh", "status"])
+        self.assertEqual(widgets["indicator:status"].cget("text"), "Waiting for approval")
+        self.assertEqual(str(widgets["indicator:status"].cget("foreground")),
+                         window.palette.warning)
+        personal = Panel("Tone personal", "tones", 1, (
+            Group("g", "Status", (Control("status", "Status", "indicator", "status"),)),
+        )).validated()
+        target = Path(self.temp.name) / "tones-personal.json"
+        save_panel(target, personal)
+        personal_key = window.open_panel(target)
+        window.refresh()
+        view = window.personal_views[personal_key]
+        self.assertEqual(view.widgets["status"].cget("text"), "Waiting for approval")
+        self.assertEqual(str(view.widgets["status"].cget("foreground")),
+                         window.palette.warning)
+        dark_warning = window.palette.warning
+        window.skin_id.set("light")
+        window.change_skin()
+        self.assertNotEqual(window.palette.warning, dark_warning)
+        self.assertEqual(str(widgets["indicator:status"].cget("foreground")),
+                         window.palette.warning)
+        self.assertEqual(str(view.widgets["status"].cget("foreground")),
+                         window.palette.warning)

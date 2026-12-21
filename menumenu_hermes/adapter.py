@@ -1,16 +1,18 @@
-"""Hermes Agent adapter: read-only status probes plus explicit model selection.
+"""Hermes Agent adapter: status/activity monitoring, explicit model selection.
 
 The adapter never starts the gateway and never uses WebSocket RPC. Gateway state
 comes only from the read-only ``identify``, ``status`` and ``active-work``
-control-socket verbs. Model configuration reads use fixed allowlisted CLI
+control-socket verbs; ``active-work`` is polled in a bounded daemon worker so
+snapshots stay non-blocking. Model configuration reads use fixed allowlisted CLI
 probes; confirmed model-selection choices update only the persistent default in
 Hermes configuration on a background worker and verify the result. Running
-sessions are never switched.
+sessions are never switched, approved or interrupted.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -34,17 +36,21 @@ COMMAND_TIMEOUT = 2.0
 MODEL_COMMAND_TIMEOUT = 6.0
 MAX_COMMAND_OUTPUT = 65536
 SNAPSHOT_TTL = 1.0
+ACTIVITY_CACHE_SECONDS = 1.0
+ACTIVITY_SOCKET_TIMEOUT = 1.0
 VERSION_CACHE_SECONDS = 300.0
 MODEL_CACHE_SECONDS = 300.0
 MAX_MESSAGE = 160
 MAX_MODEL_TEXT = 80
 MAX_FALLBACK_TEXT = 80
+MAX_ACTIVITY_UNITS = 512
 
 CONTROL_ACTION = "hermes.refreshStatus"
 VERSION_ACTION = "hermes.checkVersion"
 MODELS_ACTION = "hermes.refreshModels"
 CHOOSE_ACTION = "hermes.chooseDefaultModel"
 FAVORITE_ACTION = "hermes.chooseFavoriteModel"
+ACTIVITY_ACTION = "hermes.refreshActivity"
 CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 
 MAX_INVENTORY_CHOICES = 2000
@@ -57,6 +63,16 @@ MODEL_STATE_IDS = (
     "hermes_reasoning",
     "hermes_fallbacks",
 )
+ACTIVITY_STATE_IDS = (
+    "hermes_agent_state",
+    "hermes_work_units",
+    "hermes_current_activity",
+    "hermes_elapsed",
+    "hermes_pending_approvals",
+    "hermes_last_activity",
+    "hermes_completion_status",
+)
+ACTIVITY_VALUES_IDS = ("hermes_session_model", *ACTIVITY_STATE_IDS)
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
 MODEL_PROBES = (
@@ -75,6 +91,11 @@ _GATEWAY_LABELS = {
     "draining": "Draining",
     "stopping": "Stopping",
     "stopped": "Stopped",
+    "degraded": "Degraded",
+    "startup_failed": "Error",
+    "failed": "Error",
+    "error": "Error",
+    "unavailable": "Unavailable",
 }
 
 
@@ -90,6 +111,107 @@ def _clean_text(value, limit: int = 80) -> str | None:
 def _message(value: str) -> str:
     text = " ".join(value.split())
     return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE - 3] + "..."
+
+
+def _unavailable_activity_values() -> dict[str, str]:
+    return {key: "Unavailable" for key in ACTIVITY_VALUES_IDS}
+
+
+def _format_duration(seconds) -> str | None:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return None
+    value = float(seconds)
+    if not math.isfinite(value) or value < 0:
+        return None
+    if value < 10:
+        return f"{value:.1f}s"
+    if value < 60:
+        return f"{int(round(value))}s"
+    total = int(round(value))
+    minutes, sec = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes}m {sec}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
+
+
+def _parse_activity_result(result) -> dict[str, str] | None:
+    """Build verified agent/activity display values from one active-work result."""
+    if not isinstance(result, dict):
+        return None
+    raw_units = result.get("active_work")
+    if not isinstance(raw_units, list) or len(raw_units) > MAX_ACTIVITY_UNITS:
+        return None
+    units = [unit for unit in raw_units if isinstance(unit, dict)]
+    waiting = [unit for unit in units if unit.get("waiting_for_user") is True]
+    wedged = [unit for unit in units if unit.get("wedged") is True]
+    chat_units = [unit for unit in units if unit.get("kind") == "chat"]
+    session_model = HermesAdapter._live_session_model(result)
+    # Only whether a tool is active is displayed; tool names and arguments stay private.
+    tool_count = sum(1 for unit in chat_units if _clean_text(unit.get("current_tool"), 40))
+    counts = {}
+    for unit in units:
+        kind = _clean_text(unit.get("kind"), 20)
+        if kind:
+            counts[kind] = counts.get(kind, 0) + 1
+    if tool_count:
+        activity = "Tool activity"
+        if len(chat_units) > 1:
+            activity += f" ({len(chat_units)} chats)"
+    elif chat_units:
+        activity = "Chat turn (no tool reported)"
+    elif units:
+        parts = [f"{kind} {count}" for kind, count in sorted(counts.items())[:2]]
+        activity = ", ".join(parts) if parts else "Active work"
+        if len(counts) > 2:
+            activity += f" (+{len(counts) - 2} kinds)"
+    else:
+        activity = "No active work"
+    raw_elapsed = [float(unit.get("elapsed_s")) for unit in units
+                   if _format_duration(unit.get("elapsed_s")) is not None]
+    if raw_elapsed:
+        # Durations are formatted from verified elapsed_s values; display the longest.
+        elapsed = _format_duration(max(raw_elapsed)) or "Unavailable"
+    else:
+        elapsed = "None" if not units else "Unavailable"
+    idle_values = []
+    for unit in units:
+        value = unit.get("idle_s")
+        if _format_duration(value) is not None:
+            idle_values.append(float(value))
+    last_activity = f"{_format_duration(min(idle_values))} ago" if idle_values else "Unavailable"
+    if wedged:
+        agent_state = "Error"
+        completion = "Error reported"
+    elif waiting:
+        agent_state = "Waiting for approval"
+        completion = "Waiting for approval/input"
+    elif units:
+        agent_state = "Working"
+        completion = f"In progress ({len(units)})"
+    else:
+        agent_state = "Idle"
+        completion = "No active work"
+    if waiting:
+        pending = f"{len(waiting)} waiting (approval/input)"
+    else:
+        pending = "None"
+    if not units:
+        work_units = "0"
+    else:
+        parts = [f"{kind} {count}" for kind, count in sorted(counts.items())[:3]]
+        suffix = f" (+{len(counts) - 3} kinds)" if len(counts) > 3 else ""
+        work_units = f"{len(units)} total" + (f" ({', '.join(parts)}{suffix})" if parts else "")
+    return {
+        "hermes_session_model": session_model,
+        "hermes_agent_state": _clean_text(agent_state, 40) or "Unavailable",
+        "hermes_work_units": _clean_text(work_units, 80) or "Unavailable",
+        "hermes_current_activity": _clean_text(activity, 80) or "Unavailable",
+        "hermes_elapsed": _clean_text(elapsed, 40) or "Unavailable",
+        "hermes_pending_approvals": _clean_text(pending, 80) or "Unavailable",
+        "hermes_last_activity": _clean_text(last_activity, 40) or "Unavailable",
+        "hermes_completion_status": _clean_text(completion, 40) or "Unavailable",
+    }
 
 
 def private_path(path: Path, kind) -> bool:
@@ -129,7 +251,7 @@ def _load_manifest():
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
-        elif transport in {"control", "model_config"}:
+        elif transport in {"control", "model_config", "activity"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
@@ -150,12 +272,14 @@ def _load_manifest():
             or argv_by_id.get(MODELS_ACTION) is not None
             or argv_by_id.get(CHOOSE_ACTION) is not None
             or argv_by_id.get(FAVORITE_ACTION) is not None
+            or argv_by_id.get(ACTIVITY_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
             or transport_by_id.get(FAVORITE_ACTION) != "choice"
+            or transport_by_id.get(ACTIVITY_ACTION) != "activity"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                                   CHOOSE_ACTION, FAVORITE_ACTION}):
+                                   CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -165,13 +289,32 @@ ACTION_IDS = frozenset(ACTION_ARGV)
 STATE_FIELDS = (
     StateField("hermes_version", "Hermes version"),
     StateField("hermes_profile", "Profile"),
-    StateField("hermes_gateway", "Gateway status"),
+    StateField("hermes_gateway", "Gateway status", (
+        ("Running", "success"), ("Starting", "warning"), ("Draining", "warning"),
+        ("Stopping", "warning"), ("Stopped", "muted"), ("Degraded", "danger"),
+        ("Error*", "danger"), ("Unavailable", "muted"),
+    )),
     StateField("hermes_active_agents", "Active agents"),
     StateField("hermes_session_model", "Live session model"),
     StateField("hermes_default_model", "Default model (config)"),
     StateField("hermes_provider", "Provider (config)"),
     StateField("hermes_reasoning", "Reasoning (config)"),
     StateField("hermes_fallbacks", "Fallbacks (config)"),
+    StateField("hermes_agent_state", "Agent state", (
+        ("Idle", "muted"), ("Working", "info"), ("Waiting for approval*", "warning"),
+        ("Error", "danger"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_work_units", "Active work units", (("0", "muted"),)),
+    StateField("hermes_current_activity", "Current activity", (("No active work", "muted"),)),
+    StateField("hermes_elapsed", "Elapsed time", (("None", "muted"),)),
+    StateField("hermes_pending_approvals", "Pending approvals", (
+        ("None", "muted"), ("*waiting*", "warning"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_last_activity", "Last activity", (("Unavailable", "muted"),)),
+    StateField("hermes_completion_status", "Completion status", (
+        ("No active work", "muted"), ("In progress*", "info"),
+        ("Waiting for approval*", "warning"), ("Error*", "danger"), ("Unavailable", "muted"),
+    )),
 )
 _STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
 if any(not set(action.related_state_fields) <= _STATE_FIELD_IDS for action in ACTIONS):
@@ -344,7 +487,10 @@ class HermesAdapter:
                  socket_timeout: float = SOCKET_TIMEOUT, command_timeout: float = COMMAND_TIMEOUT,
                  output_limit: int = MAX_COMMAND_OUTPUT, model_ttl: float = MODEL_CACHE_SECONDS,
                  model_command_timeout: float = MODEL_COMMAND_TIMEOUT,
-                 auto_refresh_models: bool = True):
+                 auto_refresh_models: bool = True,
+                 auto_refresh_activity: bool = True,
+                 activity_ttl: float = ACTIVITY_CACHE_SECONDS,
+                 activity_timeout: float = ACTIVITY_SOCKET_TIMEOUT):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.binary = str(binary) if binary is not None else None
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
@@ -355,9 +501,20 @@ class HermesAdapter:
         self.model_ttl = max(0.0, float(model_ttl))
         self.model_command_timeout = max(0.01, float(model_command_timeout))
         self.auto_refresh_models = bool(auto_refresh_models)
+        self.auto_refresh_activity = bool(auto_refresh_activity)
+        self.activity_ttl = max(0.0, float(activity_ttl))
+        self.activity_timeout = max(0.01, float(activity_timeout))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
+        self._gateway_endpoint = None
+        self._activity_lock = threading.Lock()
+        self._activity_thread = None
+        self._activity_loading = False
+        self._activity_loaded = False
+        self._activity_checked = float("-inf")
+        self._activity_endpoint = None
+        self._activity_values = {}
         self._version = None
         self._version_binary = None
         self._version_checked = float("-inf")
@@ -430,13 +587,15 @@ class HermesAdapter:
     # ── control socket read-only protocol ────────────────────────────────
 
     def _send_control(self, endpoint: Path, verb: str, *,
-                      require_result_protocol: bool = True) -> dict | None:
+                      require_result_protocol: bool = True,
+                      timeout: float | None = None) -> dict | None:
         payload = json.dumps({"protocol": CONTROL_PROTOCOL, "id": 1, "verb": verb},
                              separators=(",", ":")).encode("utf-8") + b"\n"
-        deadline = time.monotonic() + self.socket_timeout
+        effective = self.socket_timeout if timeout is None else max(0.01, float(timeout))
+        deadline = time.monotonic() + effective
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(self.socket_timeout)
+                client.settimeout(effective)
                 client.connect(str(endpoint))
                 client.sendall(payload)
                 data = bytearray()
@@ -504,7 +663,9 @@ class HermesAdapter:
     def _query_gateway(self) -> dict | None:
         endpoint = self._control_socket()
         if endpoint is None:
+            self._gateway_endpoint = None
             return None
+        self._gateway_endpoint = endpoint
         identify = self._send_control(endpoint, "identify")
         if identify is None or identify.get("kind") != "hermes-gateway":
             return None
@@ -517,7 +678,6 @@ class HermesAdapter:
             "profile": _clean_text(identify.get("profile"), 60),
             "state": _clean_text(identify.get("state"), 24),
             "active_agents": None,
-            "session_model": "Unavailable",
         }
         status = self._send_control(endpoint, "status")
         if status is not None:
@@ -534,14 +694,62 @@ class HermesAdapter:
                 agents = status.get("active_agents")
                 if type(agents) is int and 0 <= agents <= 1_000_000:
                     info["active_agents"] = agents
-        active_work = self._send_control(endpoint, "active-work", require_result_protocol=False)
-        info["session_model"] = self._live_session_model(active_work)
         info["state"] = info["state"] or "running"
         label = _GATEWAY_LABELS.get(info["state"].lower())
         if label is None:
             label = info["state"][:1].upper() + info["state"][1:]
         info["label"] = label
         return info
+
+    # ── background activity polling (read-only active-work) ─────────────
+
+    def _activity_display_values(self, gateway_online: bool) -> dict[str, str]:
+        if not gateway_online:
+            return _unavailable_activity_values()
+        with self._activity_lock:
+            if self._activity_loaded:
+                return {key: self._activity_values.get(key, "Unavailable")
+                        for key in ACTIVITY_VALUES_IDS}
+            if self._activity_loading:
+                return {key: "Loading..." for key in ACTIVITY_VALUES_IDS}
+        return {key: "Not loaded" for key in ACTIVITY_VALUES_IDS}
+
+    def _maybe_start_activity_refresh(self, now: float, endpoint: Path) -> None:
+        with self._activity_lock:
+            if self._activity_loading:
+                return
+            if (self._activity_endpoint == endpoint and self._activity_loaded
+                    and now - self._activity_checked < self.activity_ttl):
+                return
+            self._activity_loading = True
+            self._activity_endpoint = endpoint
+            thread = threading.Thread(target=self._activity_worker, args=(endpoint,),
+                                      name="menumenu-hermes-activity", daemon=True)
+            self._activity_thread = thread
+            thread.start()
+
+    def _activity_worker(self, endpoint: Path) -> None:
+        try:
+            payload = self._send_control(endpoint, "active-work",
+                                         require_result_protocol=False,
+                                         timeout=self.activity_timeout)
+            values = _parse_activity_result(payload)
+            if values is None:
+                values = _unavailable_activity_values()
+            with self._activity_lock:
+                self._activity_values = values
+                self._activity_loaded = True
+                self._activity_checked = time.monotonic()
+                self._activity_loading = False
+                self._activity_endpoint = endpoint
+        except Exception:
+            with self._activity_lock:
+                self._activity_values = _unavailable_activity_values()
+                self._activity_loaded = True
+                self._activity_checked = time.monotonic()
+                self._activity_loading = False
+                self._activity_endpoint = endpoint
+        self._checked = float("-inf")
 
     # ── allowlisted CLI probes ───────────────────────────────────────────
 
@@ -744,11 +952,12 @@ class HermesAdapter:
         return default, provider
 
     def _cached_live_model(self) -> str:
-        info = self._gateway_info
-        if isinstance(info, dict):
-            value = info.get("session_model")
-            if isinstance(value, str) and value:
-                return value
+        with self._activity_lock:
+            if self._activity_loaded:
+                value = self._activity_values.get("hermes_session_model")
+                if isinstance(value, str) and value not in ("Unavailable", "Loading...",
+                                                            "Not loaded"):
+                    return value
         return "Unavailable"
 
     def _read_inventory_json(self, relative: str):
@@ -1015,6 +1224,13 @@ class HermesAdapter:
             self._maybe_start_model_refresh(now, binary)
         model_values = self._model_display_values(binary)
         if gateway is not None:
+            if self.auto_refresh_activity and self._gateway_endpoint is not None:
+                self._maybe_start_activity_refresh(now, self._gateway_endpoint)
+            activity_values = self._activity_display_values(True)
+            if gateway["state"].lower() in {"degraded", "startup_failed", "failed", "error"}:
+                activity_values = dict(activity_values)
+                activity_values["hermes_agent_state"] = "Error"
+                activity_values["hermes_completion_status"] = "Gateway error"
             version = gateway["version"]
             if version:
                 self._remember_version(version, binary, now)
@@ -1026,15 +1242,19 @@ class HermesAdapter:
                 "hermes_profile": gateway["profile"] or "Unavailable",
                 "hermes_gateway": gateway["label"],
                 "hermes_active_agents": str(agents) if agents is not None else "Unavailable",
-                "hermes_session_model": gateway["session_model"],
+                **activity_values,
                 **model_values,
             }
-            enabled = {CONTROL_ACTION}
+            enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
             return Snapshot(True, frozenset(enabled), values,
                             f"Connected — gateway {gateway['label'].lower()}",
                             notice=self._notice)
+        with self._activity_lock:
+            self._activity_loaded = False
+            self._activity_checked = float("-inf")
+        activity_values = self._activity_display_values(False)
         if binary:
             version = self._cli_version(now, binary)
             values = {
@@ -1042,7 +1262,7 @@ class HermesAdapter:
                 "hermes_profile": "Unavailable",
                 "hermes_gateway": "Stopped",
                 "hermes_active_agents": "Unavailable",
-                "hermes_session_model": "Unavailable",
+                **activity_values,
                 **model_values,
             }
             return Snapshot(True, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
@@ -1077,6 +1297,31 @@ class HermesAdapter:
             if gateway["profile"]:
                 message += f" — profile {gateway['profile']}"
             return Result(True, _message(message + "."))
+        if action_id == ACTIVITY_ACTION:
+            endpoint = self._control_socket()
+            if endpoint is None:
+                message = ("Hermes gateway is not running." if self._resolve_binary()
+                           else "Hermes is unavailable.")
+                return Result(False, message)
+            payload = self._send_control(endpoint, "active-work",
+                                         require_result_protocol=False,
+                                         timeout=self.activity_timeout)
+            values = _parse_activity_result(payload)
+            if values is None:
+                values = _unavailable_activity_values()
+            with self._activity_lock:
+                self._activity_values = values
+                self._activity_loaded = True
+                self._activity_checked = time.monotonic()
+                self._activity_loading = False
+                self._activity_endpoint = endpoint
+            self._checked = float("-inf")
+            if payload is None or _parse_activity_result(payload) is None:
+                return Result(False, "Agent activity is unavailable.")
+            self._cached = self._discover(time.monotonic())
+            self._checked = time.monotonic()
+            state = self._cached.values.get("hermes_agent_state") or values["hermes_agent_state"]
+            return Result(True, _message(f"Agent activity refreshed — {state}."))
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")

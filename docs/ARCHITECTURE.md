@@ -34,6 +34,8 @@ An adapter supplies:
 
 The runtime checks both the catalog and snapshot before invoking. The adapter must independently validate availability at execution time because state can change between the checks.
 
+State fields may additionally declare `tone_map`: an ordered tuple of `(pattern, tone)` where `pattern` is matched against the displayed value with shell-style wildcards and `tone` is one of `success`, `info`, `warning`, `danger`, `muted` (unknown tones fall back to the normal foreground). The UI colors matching indicator values in both compact catalog pages and personal panels using the active skin palette; this semantic status presentation is entirely adapter-neutral and is reapplied when the skin changes. State fields without `tone_map` keep their existing styling.
+
 Actions may carry optional `related_state_fields` metadata naming declared state field IDs. Catalog category and action pages render those fields together with the associated actions using the compact label/value rows; the rule is adapter-neutral and the same action may appear in several taxonomy placements. Unknown field IDs are ignored, duplicate fields are shown once, and an adapter that declares no related state fields keeps the existing action-only pages. Personal panels keep their own card layout.
 
 ### Choice actions and favorites
