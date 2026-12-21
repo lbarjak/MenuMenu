@@ -280,6 +280,8 @@ class PanelWindow:
         self.catalog_search_refresh = {}
         self.catalog_search_traces = {}
         self._poll = None
+        self.designer = None
+        self.taxonomy_editor = None
         self.about_logo_image = None
         self.theme_dot_image = None
         self.about_logo_label = None
@@ -935,8 +937,12 @@ class PanelWindow:
             self.refresh()
             return True
 
-        self.taxonomy_editor = TaxonomyEditor(self.root, catalog, taxonomy, default, apply)
-        return self.taxonomy_editor
+        def clear_editor():
+            if self.taxonomy_editor is editor:
+                self.taxonomy_editor = None
+        editor = TaxonomyEditor(self.root, catalog, taxonomy, default, apply, on_destroy=clear_editor)
+        self.taxonomy_editor = editor
+        return editor
 
     def open_catalog_node(self, node_id: str, adapter_id: str = "simulator"):
         nodes = self.catalog_nodes.get(adapter_id, {})
@@ -1188,8 +1194,12 @@ class PanelWindow:
             self.status.set(f"Personal panel saved to {candidate.name}")
             return True
 
-        self.designer = Designer(self.root, draft, application.adapter.catalog(), apply)
-        return self.designer
+        def clear_designer():
+            if self.designer is designer:
+                self.designer = None
+        designer = Designer(self.root, draft, application.adapter.catalog(), apply, on_destroy=clear_designer)
+        self.designer = designer
+        return designer
 
     def _status_color(self, tone: str) -> str:
         return {
@@ -1537,15 +1547,22 @@ class PanelWindow:
             self.status.set(f"Layout saved to {document.path.name}")
             return True
 
-        self.designer = Designer(self.root, document.panel, self._personal_catalog(key), apply)
-        return self.designer
+        def clear_designer():
+            if self.designer is designer:
+                self.designer = None
+        designer = Designer(self.root, document.panel, self._personal_catalog(key), apply, on_destroy=clear_designer)
+        self.designer = designer
+        return designer
 
 
 class Designer(tk.Toplevel):
     """A keyboard-accessible tree editor for groups and controls."""
 
-    def __init__(self, root, panel: Panel, catalog: Catalog, apply):
+    def __init__(self, root, panel: Panel, catalog: Catalog, apply, on_destroy=None):
         super().__init__(root)
+        self._trace_ids = []
+        self._on_destroy = on_destroy
+        self._closing = False
         self.title(f"MenuMenu — Edit layout ({catalog.adapter_id})")
         self.geometry("1120x610")
         self.minsize(720, 440)
@@ -1610,15 +1627,40 @@ class Designer(tk.Toplevel):
         self.preview_window = self.preview_canvas.create_window((0, 0), window=self.preview_grid, anchor="nw")
         self.preview_grid.bind("<Configure>", self.resize_preview)
         self.preview_canvas.bind("<Configure>", self.resize_preview)
-        self.panel_title.trace_add("write", self.refresh_preview)
-        self.columns.trace_add("write", self.refresh_preview)
+        self._trace_ids.append((self.panel_title, self.panel_title.trace_add("write", self.refresh_preview)))
+        self._trace_ids.append((self.columns, self.columns.trace_add("write", self.refresh_preview)))
         footer = ttk.Frame(self, padding=10)
         footer.pack(fill="x")
         ttk.Label(footer, text="Changes are applied only when saved.").pack(side="left")
-        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Cancel", command=self.cancel).pack(side="right", padx=4)
         ttk.Button(footer, text="Save layout", command=lambda: self.guard(self.save)).pack(side="right")
         self.tree.bind("<Double-1>", lambda _: self.guard(self.edit_item))
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.rebuild()
+
+    def _remove_traces(self):
+        for variable, trace_id in self._trace_ids:
+            try:
+                variable.trace_remove("write", trace_id)
+            except (tk.TclError, ValueError):
+                pass
+        self._trace_ids.clear()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._remove_traces()
+        try:
+            super().destroy()
+        finally:
+            callback = self._on_destroy
+            self._on_destroy = None
+            if callback is not None:
+                callback()
+
+    def cancel(self):
+        self.destroy()
 
     def guard(self, callback):
         try:
@@ -1738,8 +1780,10 @@ class TaxonomyEditor(tk.Toplevel):
     _UNSET = object()
 
     def __init__(self, root, catalog: Catalog, taxonomy: Taxonomy,
-                 default: Taxonomy, apply):
+                 default: Taxonomy, apply, on_destroy=None):
         super().__init__(root)
+        self._on_destroy = on_destroy
+        self._closing = False
         self.title(f"MenuMenu — Command catalog ({catalog.adapter_id})")
         self.geometry("900x580")
         self.minsize(560, 380)
@@ -1784,14 +1828,30 @@ class TaxonomyEditor(tk.Toplevel):
         footer.pack(fill="x")
         self.draft_message = ttk.Label(footer, text="Changes are applied only when saved.")
         self.draft_message.pack(side="left")
-        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Cancel", command=self.cancel).pack(side="right", padx=4)
         ttk.Button(footer, text="Save catalog", command=lambda: self.guard(self.save)).pack(side="right")
         ttk.Button(footer, text="Reset to default", command=lambda: self.guard(self.reset_default)).pack(
             side="right", padx=4)
         self.tree.bind("<Delete>", lambda _: self.guard(self.remove_reference_or_category))
         self.tree.bind("<Return>", lambda _: self.guard(self.toggle_selected))
         self.tree.bind("<Control-s>", lambda _: self.guard(self.save))
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.rebuild()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            super().destroy()
+        finally:
+            callback = self._on_destroy
+            self._on_destroy = None
+            if callback is not None:
+                callback()
+
+    def cancel(self):
+        self.destroy()
 
     def guard(self, callback):
         try:
@@ -1989,6 +2049,8 @@ class ChoiceActionDialog(tk.Toplevel):
     def __init__(self, parent, action_label: str, choices, favorites,
                  save_favorites, *, favorites_only: bool = False):
         super().__init__(parent)
+        self._trace_ids = []
+        self._closing = False
         self.title(action_label.rstrip(".") or action_label)
         self.geometry(f"660x480+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 30}")
         self.minsize(480, 360)
@@ -2011,7 +2073,7 @@ class ChoiceActionDialog(tk.Toplevel):
         search_row.pack(side="top", fill="x")
         ttk.Label(search_row, text="Search").pack(side="left")
         self.query = tk.StringVar()
-        self.query.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self._trace_ids.append((self.query, self.query.trace_add("write", lambda *_: self._refresh(self._selected_id()))))
         self.search_entry = ttk.Entry(search_row, textvariable=self.query)
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.search_entry.focus_set()
@@ -2020,7 +2082,7 @@ class ChoiceActionDialog(tk.Toplevel):
         ttk.Label(filter_row, text="Filter").pack(side="left")
         groups = sorted({choice.group for choice in self._choices_by_id.values() if choice.group})
         self.group_filter = tk.StringVar(value="All groups")
-        self.group_filter.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self._trace_ids.append((self.group_filter, self.group_filter.trace_add("write", lambda *_: self._refresh(self._selected_id()))))
         self.filter_box = ttk.Combobox(filter_row, textvariable=self.group_filter,
                                        state="readonly", values=("All groups", *groups))
         self.filter_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
@@ -2054,7 +2116,23 @@ class ChoiceActionDialog(tk.Toplevel):
         self.tree.bind("<Double-1>", lambda _: self.confirm())
         self.tree.bind("<Return>", lambda _: self.confirm())
         self.bind("<Escape>", lambda _: self.cancel())
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self._refresh()
+
+    def _remove_traces(self):
+        for variable, trace_id in self._trace_ids:
+            try:
+                variable.trace_remove("write", trace_id)
+            except (tk.TclError, ValueError):
+                pass
+        self._trace_ids.clear()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._remove_traces()
+        super().destroy()
 
     def _search_text(self, choice: Choice) -> str:
         return " ".join((choice.label, choice.group, choice.id)).casefold()

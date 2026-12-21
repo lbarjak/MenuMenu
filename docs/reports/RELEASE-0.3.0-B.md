@@ -134,3 +134,27 @@ The dominant sustained linear RSS growth comes from the Tcl/Tk 9.0 / Tk 9.0.4 ru
 - The app-level About fix removes repeated image decode churn and retained destroyed-widget references; it does not (and should not) mask toolkit growth with periodic garbage collection.
 
 Verification: full regression suite `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 246 tests OK. Commit and GitHub CI results follow the existing branch workflow.
+
+## RELEASE-0.3.0-B4a — Dialog memory leak correction
+
+Continued on `task/hermes-009-skills-tools-mcp` after the B4 report. Reproduced using actual graphical Tk dialogs under isolated XDG configuration/runtime; upstream Tcl/Tk per-widget allocation growth remains a separate documented issue and no periodic GC was introduced.
+
+### Reproduction (before fix)
+
+- 30 actual `Designer` dialogs created/destroyed in one root: Tcl command count 235→295 (+60, two retained trace callbacks per dialog); all 30 weak references stayed alive after `destroy()` and `gc.collect()`.
+- 30 actual `ChoiceActionDialog` dialogs opened/cancelled in one root: Tcl command count 295→355 (+60, two retained trace callbacks per dialog); all 30 weak references stayed alive.
+- Closing a `PanelWindow.edit()` Designer left `window.designer` pointing to the destroyed dialog object (`parent_designer_alive=True`, `parent_designer_attr_set=True`).
+
+### Fix
+
+- `Designer`: stores both trace registration IDs as `(variable, trace_id)` pairs (`panel_title`, `columns`); overrides `destroy()` to remove owned write traces before `super().destroy()`, uses an idempotent closing guard, and routes `WM_DELETE_WINDOW` through `cancel()` so Cancel, Save, direct destroy and window-manager close all clean up.
+- `ChoiceActionDialog`: stores both trace registration IDs (`query`, `group_filter`); overrides `destroy()` to remove traces before destruction; routes `WM_DELETE_WINDOW` through `cancel()`; Confirm/Cancel/Escape all pass through `destroy()`.
+- `PanelWindow`: initializes `designer`/`taxonomy_editor` to `None` and passes destroy callbacks so closed dialogs are not retained by the parent window. `TaxonomyEditor` also gained the same idempotent destroy callback and `WM_DELETE_WINDOW` -> `cancel` routing; its Cancel button now calls `cancel`.
+
+### Verification
+
+- After fix, the same 30+30 dialog reproduction reported: Designer command delta 0, alive refs 0; ChoiceActionDialog command delta 0, alive refs 0; parent Designer alive=False, attr_set=False.
+- New tests: `test_designer_traces_and_dialog_references_release_on_all_close_paths` (20 cycles across Cancel/Save/WM close/direct destroy, preview trace behavior, parent Designer and TaxonomyEditor references, Tcl command count unchanged, weakrefs collected) and `test_choice_action_dialog_traces_and_references_release_on_all_close_paths` (20 cycles across Cancel/Confirm/WM close/direct destroy, query/group filter trace behavior, Tcl command count unchanged, weakrefs collected).
+- Existing Designer preview/save tests, ChoiceActionDialog search/favorites tests and taxonomy editor save/reset tests pass unchanged, confirming dialog functionality remains intact.
+- No other per-dialog trace registrations were found; `PanelWindow.designer`/`taxonomy_editor` were the remaining persistent parent references to closed dialogs.
+- Full regression suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 248 tests OK.

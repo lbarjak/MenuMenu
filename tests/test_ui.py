@@ -937,6 +937,113 @@ class UiTests(unittest.TestCase):
         self.assertEqual(favorite_only._rows, {})
         favorite_only.cancel()
 
+    def test_designer_traces_and_dialog_references_release_on_all_close_paths(self):
+        import gc
+        from weakref import ref
+        base_commands = len(self.root.tk.call("info", "commands"))
+        refs = []
+        saved = []
+        for index in range(20):
+            editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                              lambda draft: saved.append(draft) or True)
+            self.root.update()
+            editor.panel_title.set(f"Dialog title {index}")
+            self.assertEqual(editor.preview_title.cget("text"), f"Dialog title {index}")
+            editor.columns.set("1")
+            self.assertEqual(editor.preview_message.cget("text"), "")
+            editor.columns.set("")
+            self.assertTrue(editor.preview_message.cget("text"))
+            editor.columns.set("1")
+            refs.append(ref(editor))
+            path = index % 4
+            if path == 0:
+                editor.cancel()
+            elif path == 1:
+                editor.panel_title.set(f"Saved title {index}")
+                editor.save()
+                self.assertEqual(saved[-1].title, f"Saved title {index}")
+            elif path == 2:
+                protocol = editor.protocol("WM_DELETE_WINDOW")
+                self.assertTrue(protocol)
+                editor.tk.call(protocol)
+            else:
+                editor.destroy()
+            self.root.update()
+            self.assertEqual(editor._trace_ids, [])
+            del editor
+            gc.collect()
+        self.assertTrue(all(item() is None for item in refs))
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
+        editor = self.window.edit("panel")
+        self.root.update()
+        editor_ref = ref(editor)
+        editor.cancel()
+        self.root.update()
+        self.assertIsNone(self.window.designer)
+        del editor
+        gc.collect()
+        self.assertIsNone(editor_ref())
+
+        if "simulator" in self.window.applications:
+            taxonomy = self.window.edit_taxonomy("simulator")
+            self.root.update()
+            taxonomy_ref = ref(taxonomy)
+            protocol = taxonomy.protocol("WM_DELETE_WINDOW")
+            self.assertTrue(protocol)
+            taxonomy.tk.call(protocol)
+            self.root.update()
+            self.assertIsNone(self.window.taxonomy_editor)
+            del taxonomy
+            gc.collect()
+            self.assertIsNone(taxonomy_ref())
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
+    def test_choice_action_dialog_traces_and_references_release_on_all_close_paths(self):
+        import gc
+        from weakref import ref
+        from menumenu.adapter import Choice
+        from menumenu.ui import ChoiceActionDialog
+        choices = [
+            Choice("p1", "alpha/model", "Detail alpha", "prov-a"),
+            Choice("p2", "beta/model", "Detail beta", "prov-b"),
+            Choice("p3", "gamma/model", "Detail gamma", "prov-a"),
+        ]
+        base_commands = len(self.root.tk.call("info", "commands"))
+        refs = []
+        for index in range(20):
+            dialog = ChoiceActionDialog(self.root, "Choose model...", choices, (), lambda _entries: None)
+            self.root.update()
+            dialog.query.set("gamma")
+            self.assertEqual([choice.id for choice in dialog._rows.values()], ["p3"])
+            dialog.query.set("")
+            dialog.group_filter.set("prov-a")
+            self.assertEqual([choice.id for choice in dialog._rows.values()], ["p1", "p3"])
+            dialog.group_filter.set("All groups")
+            refs.append(ref(dialog))
+            path = index % 4
+            if path == 0:
+                dialog.cancel()
+            elif path == 1:
+                first = dialog.tree.get_children()[0]
+                dialog.tree.selection_set(first)
+                dialog.confirm()
+                self.assertIsNotNone(dialog.result)
+            elif path == 2:
+                protocol = dialog.protocol("WM_DELETE_WINDOW")
+                self.assertTrue(protocol)
+                dialog.tk.call(protocol)
+                self.assertIsNone(dialog.result)
+            else:
+                dialog.destroy()
+                self.assertIsNone(dialog.result)
+            self.root.update()
+            self.assertEqual(dialog._trace_ids, [])
+            del dialog
+            gc.collect()
+        self.assertTrue(all(item() is None for item in refs))
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
     def test_window_choice_action_confirms_scope_and_reuses_favorites(self):
         from unittest.mock import patch
         from menumenu.adapter import Action, Application, Catalog, Choice, Result, Snapshot
