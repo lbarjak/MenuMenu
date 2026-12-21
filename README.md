@@ -89,4 +89,4 @@ The sibling module [menumenu_hermes](menumenu_hermes/README.md) adds an experime
 4. Validate and expand the VS Code reference integration, including real-desktop validation and additional curated capabilities.
 5. Later, explore the optional **Show me** capability for revealing an action in its native application UI without executing it. Reserve the capability boundary in the adapter protocol from the start.
 
-See [Architecture](docs/ARCHITECTURE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).
+See [Architecture](docs/ARCHITECTURE.md), [Branch lifecycle](docs/BRANCH_LIFECYCLE.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Third-party notices](THIRD_PARTY_NOTICES.md), and the [MIT license](LICENSE).
