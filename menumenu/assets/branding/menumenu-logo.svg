@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="208" viewBox="0 0 560 208" role="img" aria-labelledby="title desc">
+  <title id="title">MenuMenu — Your applications. Your interface.</title>
+  <desc id="desc">Original MenuMenu wordmark: blue and white bold lettering on a dark rounded card with the slogan Your applications. Your interface. below.</desc>
+  <rect x="2" y="2" width="556" height="204" rx="24" ry="24" fill="#0f1620" stroke="#2d3c4d" stroke-width="2"/>
+  <text x="46" y="116" font-family="DejaVu Sans, Verdana, sans-serif" font-size="78" font-weight="bold" letter-spacing="-1">
+    <tspan fill="#4ea8ff">Menu</tspan><tspan fill="#f4f8fc">Menu</tspan>
+  </text>
+  <text x="49" y="164" font-family="DejaVu Sans, Verdana, sans-serif" font-size="25" font-weight="normal" fill="#d7e1ec" letter-spacing="0.2">Your applications. Your interface.</text>
+</svg>

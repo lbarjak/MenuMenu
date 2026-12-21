@@ -22,8 +22,11 @@ jobs:
               assert not any(line.startswith(("<<<<<<< ", ">>>>>>> ")) or line == "======="
                              for line in text.splitlines()), f"{filename} contains unresolved merge conflicts"
           readme = Path("README.md").read_text(encoding="utf-8")
-          assert readme.startswith("# MenuMenu\n"), "Missing project heading"
-          assert "VS Code" in readme[:800], "Missing VS Code project introduction"
+          first = next(line for line in readme.splitlines() if line.strip())
+          assert first.startswith("![MenuMenu ") and "Your applications. Your interface." in first, "Missing logo-first README branding"
+          assert "(menumenu/assets/branding/menumenu-logo.png)" in first, "Missing README logo asset"
+          assert Path("menumenu/assets/branding/menumenu-logo.png").is_file(), "Missing README logo file"
+          assert "VS Code" in readme[:900], "Missing VS Code project introduction"
           PY
       - name: Install system packages
         if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
