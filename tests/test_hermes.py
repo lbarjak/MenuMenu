@@ -722,6 +722,7 @@ class HermesModelTests(unittest.TestCase):
         self.assertEqual(values["hermes_default_model"], "changed/model")
         self.assertEqual(values["hermes_provider"], "changedprov")
         self.assertEqual(values["hermes_fallbacks"], "None")
+        self.assertEqual(adapter.snapshot().notice, "Model configuration refreshed.")
 
     def test_configured_default_is_never_shown_as_live_session_model(self):
         with FakeGateway(self.home) as gateway:
@@ -901,6 +902,23 @@ class HermesGuiTests(unittest.TestCase):
                               "hermes_active_agents", "hermes_session_model",
                               "hermes_default_model", "hermes_provider",
                               "hermes_reasoning", "hermes_fallbacks"])
+            self.root.geometry("780x540")
+            self.root.update()
+            window.open_catalog_node("indicators", "hermes")
+            self.root.update()
+            indicators_key = "catalog:hermes:indicators"
+            self.assertIn(indicators_key, window.workspace.tabs)
+            indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
+            self.assertEqual(len(indicators_panel.groups[0].controls), 9)
+            for index, field in enumerate(indicators_panel.groups[0].controls):
+                widget = indicator_widgets[field.id]
+                self.assertEqual(int(widget.grid_info()["column"]), 1)
+                self.assertEqual(int(widget.grid_info()["row"]), index)
+            indicators_canvas = window.catalog_canvases[indicators_key]
+            bbox = indicators_canvas.bbox("all")
+            self.assertIsNotNone(bbox)
+            self.assertLessEqual(bbox[3] - bbox[1], indicators_canvas.winfo_height())
+            self.assertEqual(indicators_canvas.yview(), (0.0, 1.0))
             window.open_catalog_node("category:hermes-status", "hermes")
             key = window.workspace.active
             panel, widgets = window.catalog_views[key]

@@ -36,6 +36,10 @@ class Snapshot:
     enabled: frozenset[str]
     values: Mapping[str, str]
     connection_label: str | None = None
+    # Optional transient adapter feedback. The UI surfaces a changed notice in
+    # the status bar when the previous notice is still displayed, so background
+    # work can report completion without an application-specific callback.
+    notice: str | None = None
 
 
 @dataclass(frozen=True)

@@ -457,3 +457,114 @@ class UiTests(unittest.TestCase):
             window.open_catalog_node("placement:p-reload-window", "vscode")
             leaf, _ = window.catalog_views[window.workspace.active]
             self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])
+
+
+    def test_generic_indicators_page_uses_compact_rows_and_fits_780x540(self):
+        from menumenu.adapter import Application, Catalog, Snapshot, StateField
+        from tkinter import ttk
+
+        labels = ["Version", "Profile", "Gateway status", "Active agents", "Live session model",
+                  "Default model (config)", "Provider (config)", "Reasoning (config)",
+                  "Fallbacks (config)"]
+
+        class IndicatorAdapter:
+            def catalog(self):
+                return Catalog("indicators", (), tuple(
+                    StateField(f"field-{index}", label) for index, label in enumerate(labels)))
+
+            def snapshot(self):
+                return Snapshot(True, frozenset(), {
+                    f"field-{index}": f"Value {index}" for index in range(len(labels))})
+
+            def invoke(self, action_id):
+                raise AssertionError("No action expected.")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "indicators-panel.json",
+                             Path(self.temp.name) / "indicators-preferences.json",
+                             applications=(Application("Indicator demo", IndicatorAdapter()),))
+        root.geometry("780x540")
+        root.update()
+        window.open_catalog("indicators")
+        window.open_catalog_node("indicators", "indicators")
+        root.update()
+        key = "catalog:indicators:indicators"
+        self.assertIn(key, window.workspace.tabs)
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual(len(panel.groups[0].controls), len(labels))
+        plain_font = ttk.Label(root, text="plain").cget("font")
+        for index, label in enumerate(labels):
+            widget = widgets[f"indicator:field-{index}"]
+            self.assertIsInstance(widget, ttk.Label)
+            info = widget.grid_info()
+            self.assertEqual(int(info["row"]), index)
+            self.assertEqual(int(info["column"]), 1)
+            self.assertIn("w", str(info["sticky"]))
+            self.assertEqual(widget.cget("font"), plain_font)
+            frame = widget.master
+            self.assertIsInstance(frame, ttk.LabelFrame)
+            self.assertFalse(any(isinstance(child, ttk.Frame) for child in frame.winfo_children()))
+            row_children = [child for child in frame.winfo_children()
+                            if child.winfo_manager() == "grid" and int(child.grid_info()["row"]) == index]
+            row_labels = [child for child in row_children
+                          if isinstance(child, ttk.Label) and child is not widget]
+            self.assertEqual(len(row_labels), 1)
+            self.assertEqual(row_labels[0].cget("text"), label)
+            self.assertEqual(int(row_labels[0].grid_info()["column"]), 0)
+        canvas = window.catalog_canvases[key]
+        bbox = canvas.bbox("all")
+        self.assertIsNotNone(bbox)
+        self.assertGreater(canvas.winfo_height(), 0)
+        self.assertLessEqual(bbox[3] - bbox[1], canvas.winfo_height())
+        self.assertEqual(canvas.yview(), (0.0, 1.0))
+
+    def test_personal_panel_keeps_card_indicator_styling(self):
+        from tkinter import ttk
+        self.window.open_personal_panel()
+        widget = self.window.widgets["phase-field"]
+        holder = widget.master
+        self.assertIsInstance(holder, ttk.Frame)
+        self.assertEqual(int(holder.cget("width")), 208)
+        self.assertEqual(int(holder.cget("height")), 70)
+        font_spec = str(widget.cget("font"))
+        self.assertIn("14", font_spec)
+        self.assertIn("bold", font_spec)
+
+    def test_background_notice_updates_status_only_while_previous_notice_is_shown(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
+
+        class NoticeAdapter:
+            def __init__(self):
+                self.notice = None
+
+            def catalog(self):
+                return Catalog("notice", (Action("refresh", "Refresh", category=("Status",)),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"refresh"}), {}, notice=self.notice)
+
+            def invoke(self, action_id):
+                self.notice = "Refreshing..."
+                return Result(True, "Refreshing...")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = NoticeAdapter()
+        window = PanelWindow(root, Path(self.temp.name) / "notice-panel.json",
+                             Path(self.temp.name) / "notice-preferences.json",
+                             applications=(Application("Notice demo", adapter),))
+        window.open_catalog("notice")
+        window.open_catalog_node("action:refresh", "notice")
+        key = "catalog:notice:action:refresh"
+        widget = window.catalog_views[key][1]["action:refresh"]
+        window.refresh()
+        widget.invoke()
+        self.assertEqual(window.status.get(), "Refreshing...")
+        adapter.notice = "Refreshed."
+        window.refresh()
+        self.assertEqual(window.status.get(), "Refreshed.")
+        window.status.set("Unrelated feedback")
+        adapter.notice = "Later notice"
+        window.refresh()
+        self.assertEqual(window.status.get(), "Unrelated feedback")

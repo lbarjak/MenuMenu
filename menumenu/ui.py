@@ -21,8 +21,13 @@ from menumenu.theme import ThemePlayer
 from menumenu import skins
 
 
-def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
-    """Render the same control layout in the panel and in its inert preview."""
+def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False) -> dict[str, ttk.Widget]:
+    """Render the same control layout in the panel and in its inert preview.
+
+    ``compact`` is used by catalog pages (including the generic Indicators page)
+    to render state fields as two-column label/value rows with the normal skin
+    typography. Personal panels keep their card styling by leaving it false.
+    """
     for widget in grid.winfo_children():
         widget.destroy()
     widgets = {}
@@ -34,13 +39,23 @@ def render_controls(grid, panel: Panel, invoke=None) -> dict[str, ttk.Widget]:
         frame = ttk.LabelFrame(grid, text=group.label, padding=10, style="Section.TLabelframe")
         frame.grid(row=index // panel.columns, column=index % panel.columns,
                    padx=5, pady=5, sticky="nsew")
-        frame.columnconfigure(0, weight=1)
+        compact_group = compact and any(control.kind != "action" for control in group.controls)
+        frame.columnconfigure(0, weight=0 if compact_group else 1)
+        if compact_group:
+            frame.columnconfigure(1, weight=1)
         for row, control in enumerate(group.controls):
             if control.kind == "action":
                 widget = ttk.Button(frame, text=control.label,
                                     command=(lambda cid=control.id: invoke(cid)) if invoke else None,
                                     takefocus=invoke is not None)
-                widget.grid(row=row, column=0, sticky="ew", pady=4)
+                widget.grid(row=row, column=0, columnspan=2 if compact_group else 1,
+                            sticky="ew", pady=0 if compact_group else 4)
+            elif compact_group:
+                ttk.Label(frame, text=control.label).grid(
+                    row=row, column=0, sticky="w", padx=(2, 14), pady=1)
+                widget = ttk.Label(frame, text="Sample value" if invoke is None else "Unavailable",
+                                   anchor="w", justify="left")
+                widget.grid(row=row, column=1, sticky="w", pady=1)
             else:
                 holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
                 holder.pack_propagate(False)
@@ -113,6 +128,7 @@ class PanelWindow:
         if len(self.applications) != len(registered):
             raise ValueError("Duplicate application adapter IDs.")
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
+        self.adapter_notices = {key: None for key in self.applications}
         self.catalog_nodes = {}
         self.catalog_status = {}
         self.catalog_canvases = {}
@@ -848,7 +864,7 @@ class PanelWindow:
                 self.status.set(runtime.invoke(panel, control_id).message)
                 self.refresh()
 
-            widgets = render_controls(area, panel, invoke)
+            widgets = render_controls(area, panel, invoke, compact=True)
             self.catalog_views[key] = (panel, widgets)
             canvas.yview_moveto(0)
             if note is not None:
@@ -985,6 +1001,16 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
+        # Adapters may publish a transient notice for background work. Only
+        # replace the status bar when it still shows the previous notice, so a
+        # later unrelated user action is never overwritten.
+        for adapter_id, app in self.applications.items():
+            notice = app.adapter.snapshot().notice
+            previous = self.adapter_notices.get(adapter_id)
+            if notice != previous:
+                if notice is not None and previous is not None and self.status.get() == previous:
+                    self.status.set(notice)
+                self.adapter_notices[adapter_id] = notice
 
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key

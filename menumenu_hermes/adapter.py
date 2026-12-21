@@ -287,6 +287,7 @@ class HermesAdapter:
         self._model_checked = float("-inf")
         self._model_binary = None
         self._model_values = {}
+        self._notice = None
 
     def catalog(self) -> Catalog:
         return Catalog(ADAPTER_ID, ACTIONS, STATE_FIELDS, taxonomy=HERMES_TAXONOMY)
@@ -616,6 +617,11 @@ class HermesAdapter:
             self._model_loaded = True
             self._model_checked = time.monotonic()
             self._model_loading = False
+            if all(value != "Unavailable" for value in values.values()):
+                self._notice = "Model configuration refreshed."
+            else:
+                self._notice = "Model configuration refresh incomplete."
+        self._checked = float("-inf")
 
     def _model_display_values(self, binary: str | None) -> dict[str, str]:
         if binary is None:
@@ -655,7 +661,8 @@ class HermesAdapter:
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION))
             return Snapshot(True, frozenset(enabled), values,
-                            f"Connected — gateway {gateway['label'].lower()}")
+                            f"Connected — gateway {gateway['label'].lower()}",
+                            notice=self._notice)
         if binary:
             version = self._cli_version(now, binary)
             values = {
@@ -667,8 +674,8 @@ class HermesAdapter:
                 **model_values,
             }
             return Snapshot(True, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION}), values,
-                            "Hermes CLI available — gateway offline")
-        return Snapshot(False, frozenset(), {}, None)
+                            "Hermes CLI available — gateway offline", notice=self._notice)
+        return Snapshot(False, frozenset(), {}, None, notice=self._notice)
 
     def snapshot(self) -> Snapshot:
         now = time.monotonic()
@@ -701,9 +708,12 @@ class HermesAdapter:
             return Result(False, "Hermes CLI is unavailable.")
         if action_id == MODELS_ACTION:
             started = self._start_model_refresh(binary, force=True)
+            if started or self._model_loading:
+                self._notice = "Refreshing model configuration..."
+                message = self._notice
+            else:
+                message = "Model configuration refresh is already running."
             self._checked = float("-inf")
-            message = ("Refreshing model configuration..." if started
-                       else "Model configuration refresh is already running.")
             return Result(True, message)
         version = self._run_version_check(binary)
         self._remember_version(version, binary, time.monotonic())
