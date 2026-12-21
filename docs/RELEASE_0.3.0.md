@@ -4,8 +4,7 @@ Release checklist. Mark items complete only after verification and record the co
 
 ## HERMES-008A — Project launch
 
-- [ ] Verify a real XFCE Terminal launch in a separate test directory. Confirm the working directory, selected profile and independent session. Verify that the existing session and persistent defaults remain unchanged. Do not send a prompt for this smoke test.
-- [ ] Check saved project reuse, duplicate protection and historical session resume in a disposable test profile. Distinguish terminal launch from confirmed session startup.
+- [x] Verified real XFCE launch, working directory, profile isolation, saved project reuse, duplicate protection and historical resume with home-directory fallback. See the [desktop checkpoint](reports/RELEASE-0.3.0-B.md).
 - [ ] Record owner acceptance and integration into develop.
 
 ## HERMES-009 — Skills, Tools and MCP
@@ -22,6 +21,8 @@ Release checklist. Mark items complete only after verification and record the co
 - [x] Corrected the four release-blocking findings from [the pre-release audit](reports/RELEASE-0.3.0-AUDIT.md): disabled-skill YAML/read-back preservation, named-session title identity and unknown-store refusal, saved-definition capacity/staged persistence, and profile-scope visibility with explicit owning-profile model/cron commands. Also fixed resume recorded working-directory handling and the resource fixture background-worker cleanup regression. See [RELEASE-0.3.0-A](reports/RELEASE-0.3.0-A.md).
 
 ## Release verification
+
+- [ ] Resolve or explicitly disposition the [terminal visibility failure](reports/RELEASE-0.3.0-B.md) and complete outstanding desktop checks.
 
 - [ ] Review adapter isolation, configuration changes, privacy, background operations and GUI responsiveness. Review the deferred HERMES-007A findings.
 - [ ] Run the full regression suite and exercise VS Code commands, existing personal panels, search and the packaged bridge.
