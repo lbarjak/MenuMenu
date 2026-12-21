@@ -258,5 +258,115 @@
     "kind": "choice",
     "transport": "job_action",
     "argv": []
+  },
+  {
+    "id": "hermes.refreshSessions",
+    "label": "Refresh sessions",
+    "category": [
+      "Hermes Agent",
+      "Sessions"
+    ],
+    "note": "Re-reads recent session metadata from the local Hermes session store in read-only mode: newest first, source, start/last activity, known active/inactive/completed state, model/provider and selected-session metrics. Never displays conversation content, titles, credentials or raw session identifiers; never resumes sessions, starts inference or changes Hermes configuration.",
+    "related_actions": [
+      "hermes.selectSession"
+    ],
+    "related_state_fields": [
+      "hermes_sessions_overview",
+      "hermes_sessions_list",
+      "hermes_sessions_active",
+      "hermes_sessions_selected",
+      "hermes_sessions_selected_state",
+      "hermes_sessions_selected_activity",
+      "hermes_sessions_selected_model",
+      "hermes_sessions_selected_input_tokens",
+      "hermes_sessions_selected_output_tokens",
+      "hermes_sessions_selected_cached_tokens",
+      "hermes_sessions_selected_cost_estimated",
+      "hermes_sessions_selected_cost_actual",
+      "hermes_sessions_selected_context_used",
+      "hermes_sessions_selected_context_limit",
+      "hermes_sessions_selected_context_percent",
+      "hermes_sessions_selected_compressions"
+    ],
+    "transport": "sessions",
+    "argv": []
+  },
+  {
+    "id": "hermes.selectSession",
+    "label": "Inspect session...",
+    "category": [
+      "Hermes Agent",
+      "Sessions"
+    ],
+    "note": "Search and filter recent sessions by reference, model, source or state, then inspect the selected session's token, cost, context and compression metrics on the same page. Selection is inspection-only: it does not resume the session, change the active session or write Hermes state.",
+    "related_actions": [
+      "hermes.refreshSessions"
+    ],
+    "related_state_fields": [
+      "hermes_sessions_overview",
+      "hermes_sessions_list",
+      "hermes_sessions_active",
+      "hermes_sessions_selected",
+      "hermes_sessions_selected_state",
+      "hermes_sessions_selected_activity",
+      "hermes_sessions_selected_model",
+      "hermes_sessions_selected_input_tokens",
+      "hermes_sessions_selected_output_tokens",
+      "hermes_sessions_selected_cached_tokens",
+      "hermes_sessions_selected_cost_estimated",
+      "hermes_sessions_selected_cost_actual",
+      "hermes_sessions_selected_context_used",
+      "hermes_sessions_selected_context_limit",
+      "hermes_sessions_selected_context_percent",
+      "hermes_sessions_selected_compressions"
+    ],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.refreshProfiles",
+    "label": "Refresh profiles",
+    "category": [
+      "Hermes Agent",
+      "Profiles"
+    ],
+    "note": "Re-reads the available local Hermes profiles, the current profile and each profile's configured model/provider from guarded local files. Read-only; never switches profiles, restarts services or changes the running Hermes environment.",
+    "related_actions": [
+      "hermes.selectProfile"
+    ],
+    "related_state_fields": [
+      "hermes_profiles_overview",
+      "hermes_profiles_current",
+      "hermes_profiles_current_model",
+      "hermes_profiles_list",
+      "hermes_profiles_selected",
+      "hermes_profiles_selected_status"
+    ],
+    "transport": "profiles",
+    "argv": []
+  },
+  {
+    "id": "hermes.selectProfile",
+    "label": "Inspect profile...",
+    "category": [
+      "Hermes Agent",
+      "Profiles"
+    ],
+    "note": "Search and filter available Hermes profiles and select one for inspection of its model/provider information. Selection is inspection-only: it never runs hermes profile use, switches profiles or changes the running Hermes environment.",
+    "related_actions": [
+      "hermes.refreshProfiles"
+    ],
+    "related_state_fields": [
+      "hermes_profiles_overview",
+      "hermes_profiles_current",
+      "hermes_profiles_current_model",
+      "hermes_profiles_list",
+      "hermes_profiles_selected",
+      "hermes_profiles_selected_status"
+    ],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
   }
 ]

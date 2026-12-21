@@ -1958,6 +1958,15 @@ class ChoiceActionDialog(tk.Toplevel):
         self.search_entry = ttk.Entry(search_row, textvariable=self.query)
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.search_entry.focus_set()
+        filter_row = ttk.Frame(outer)
+        filter_row.pack(side="top", fill="x", pady=(6, 0))
+        ttk.Label(filter_row, text="Filter").pack(side="left")
+        groups = sorted({choice.group for choice in self._choices_by_id.values() if choice.group})
+        self.group_filter = tk.StringVar(value="All groups")
+        self.group_filter.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self.filter_box = ttk.Combobox(filter_row, textvariable=self.group_filter,
+                                       state="readonly", values=("All groups", *groups))
+        self.filter_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
 
         buttons = ttk.Frame(outer)
         buttons.pack(side="bottom", fill="x", pady=(8, 0))
@@ -1995,8 +2004,11 @@ class ChoiceActionDialog(tk.Toplevel):
 
     def _visible_choices(self) -> list[Choice]:
         query = self.query.get().strip().casefold()
+        selected_group = self.group_filter.get()
         choices = [choice for choice in self._choices_by_id.values()
                    if not self.favorites_only or choice.id in self._favorite_ids]
+        if selected_group and selected_group != "All groups":
+            choices = [choice for choice in choices if choice.group == selected_group]
         if query:
             choices = [choice for choice in choices if query in self._search_text(choice)]
         return sorted(choices, key=lambda choice: (

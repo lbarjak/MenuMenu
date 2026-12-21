@@ -9,6 +9,8 @@ _CATEGORIES = [
     ("hermes-models", "Models", None),
     ("hermes-usage", "Usage & Context", None),
     ("hermes-jobs", "Scheduled Jobs", None),
+    ("hermes-sessions", "Sessions", None),
+    ("hermes-profiles", "Profiles", None),
     ("hermes-gateway", "Gateway", None),
     ("hermes-diagnostics", "Diagnostics", None),
 ]
@@ -28,6 +30,10 @@ _PLACEMENTS = [
     ("p-enable-job-jobs", "hermes-jobs", "hermes.enableScheduledJob"),
     ("p-disable-job-jobs", "hermes-jobs", "hermes.disableScheduledJob"),
     ("p-run-job-jobs", "hermes-jobs", "hermes.runScheduledJobNow"),
+    ("p-refresh-sessions-sessions", "hermes-sessions", "hermes.refreshSessions"),
+    ("p-select-session-sessions", "hermes-sessions", "hermes.selectSession"),
+    ("p-refresh-profiles-profiles", "hermes-profiles", "hermes.refreshProfiles"),
+    ("p-select-profile-profiles", "hermes-profiles", "hermes.selectProfile"),
 ]
 
 HERMES_TAXONOMY = {

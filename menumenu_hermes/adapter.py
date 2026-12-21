@@ -52,6 +52,8 @@ ACTIVITY_CACHE_SECONDS = 1.0
 ACTIVITY_SOCKET_TIMEOUT = 1.0
 USAGE_CACHE_SECONDS = 2.0
 JOBS_CACHE_SECONDS = 2.0
+SESSIONS_CACHE_SECONDS = 2.0
+PROFILES_CACHE_SECONDS = 5.0
 VERSION_CACHE_SECONDS = 300.0
 MODEL_CACHE_SECONDS = 300.0
 MAX_MESSAGE = 160
@@ -70,9 +72,16 @@ JOBS_ACTION = "hermes.refreshJobs"
 ENABLE_JOB_ACTION = "hermes.enableScheduledJob"
 DISABLE_JOB_ACTION = "hermes.disableScheduledJob"
 RUN_JOB_ACTION = "hermes.runScheduledJobNow"
+SESSIONS_ACTION = "hermes.refreshSessions"
+SELECT_SESSION_ACTION = "hermes.selectSession"
+PROFILES_ACTION = "hermes.refreshProfiles"
+SELECT_PROFILE_ACTION = "hermes.selectProfile"
 MODEL_CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 JOB_CHOICE_ACTIONS = frozenset({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION, RUN_JOB_ACTION})
-CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS})
+SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION})
+PROFILES_CHOICE_ACTIONS = frozenset({SELECT_PROFILE_ACTION})
+CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS,
+                            *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS})
 
 MAX_INVENTORY_CHOICES = 2000
 MAX_INVENTORY_FILE_BYTES = 2 * 1024 * 1024
@@ -134,6 +143,47 @@ JOBS_STATE_IDS = (
     "hermes_jobs_last",
     "hermes_jobs_errors",
     "hermes_jobs_history",
+)
+MAX_SESSION_ROWS = 200
+MAX_SESSION_CHOICES = 200
+MAX_SESSION_TEXT = 120
+MAX_SESSION_BRIEF = 60
+MAX_SESSIONS_LIST = 2
+SESSION_REF_PATTERN = re.compile(r"^[0-9a-f]{12}$")
+SESSIONS_STATE_IDS = (
+    "hermes_sessions_overview",
+    "hermes_sessions_list",
+    "hermes_sessions_active",
+    "hermes_sessions_selected",
+    "hermes_sessions_selected_state",
+    "hermes_sessions_selected_activity",
+    "hermes_sessions_selected_model",
+    "hermes_sessions_selected_input_tokens",
+    "hermes_sessions_selected_output_tokens",
+    "hermes_sessions_selected_cached_tokens",
+    "hermes_sessions_selected_cost_estimated",
+    "hermes_sessions_selected_cost_actual",
+    "hermes_sessions_selected_context_used",
+    "hermes_sessions_selected_context_limit",
+    "hermes_sessions_selected_context_percent",
+    "hermes_sessions_selected_compressions",
+)
+MAX_PROFILES_TEXT = 120
+MAX_PROFILE_CHOICES = 200
+MAX_PROFILE_ROWS = 200
+MAX_PROFILE_CONFIG_BYTES = 2 * 1024 * 1024
+MAX_ACTIVE_REGISTRY_BYTES = 2 * 1024 * 1024
+MAX_ACTIVE_ENTRIES = 200
+PROFILE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_PROFILE_IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml",
+                             "auth.json", "state.db")
+PROFILES_STATE_IDS = (
+    "hermes_profiles_overview",
+    "hermes_profiles_current",
+    "hermes_profiles_current_model",
+    "hermes_profiles_list",
+    "hermes_profiles_selected",
+    "hermes_profiles_selected_status",
 )
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
@@ -634,6 +684,662 @@ def _read_usage_database(path: Path, now_epoch: float | None = None,
             pass
 
 
+
+
+def _validated_state_db(home: Path) -> Path | None:
+    """Validated private local Hermes state.db path (read-only queries only)."""
+    if not private_path(home, stat.S_ISDIR):
+        return None
+    database = home / "state.db"
+    if not private_path(database, stat.S_ISREG):
+        return None
+    for suffix in ("-wal", "-shm"):
+        sidecar = home / f"state.db{suffix}"
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not private_path(sidecar, stat.S_ISREG):
+            return None
+    return database
+
+
+def _session_reference(raw_id: str) -> str:
+    return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:12]
+
+
+def _extract_context_from_model_config(model_config) -> tuple[int | None, int | None]:
+    """Read only the numeric persisted provider anchor and context length."""
+    if not isinstance(model_config, str) or not model_config:
+        return None, None
+    try:
+        document = json.loads(model_config)
+    except (ValueError, RecursionError):
+        return None, None
+    if not isinstance(document, dict):
+        return None, None
+    used = limit = None
+    anchor = document.get("_usage_anchor")
+    if isinstance(anchor, dict):
+        prompt = _int_nonneg(anchor.get("prompt_tokens"))
+        completion = _int_nonneg(anchor.get("completion_tokens"))
+        if prompt is not None and prompt > 0 and completion is not None:
+            used = prompt + completion
+    route = document.get("_context_route")
+    if isinstance(route, dict):
+        value = _int_nonneg(route.get("context_length"))
+        if value is not None and value > 0:
+            limit = value
+    return used, limit
+
+
+def _process_create_time(pid: int) -> float | None:
+    """Best-effort Linux process creation time for stale-PID checks."""
+    if pid <= 1:
+        return None
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        close = raw.rfind(")")
+        if close < 0:
+            return None
+        fields = raw[close + 2:].split()
+        if len(fields) < 20:
+            return None
+        start_ticks = int(fields[19])
+        stat_lines = Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines()
+        btime = None
+        for line in stat_lines:
+            if line.startswith("btime "):
+                btime = int(line.split()[1])
+                break
+        if btime is None:
+            return None
+        hz = float(os.sysconf("SC_CLK_TCK"))
+        return btime + start_ticks / hz
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _pid_entry_alive(pid, process_start_time=None) -> bool:
+    if type(pid) is not int or pid <= 1:
+        return False
+    if not _pid_alive(pid):
+        return False
+    if process_start_time is None:
+        return True
+    expected = _number_nonneg(process_start_time)
+    if expected is None:
+        return False
+    current = _process_create_time(pid)
+    if current is None:
+        return True
+    return abs(current - expected) <= 2.0
+
+
+def _read_active_sessions(home: Path) -> tuple[str, dict[str, str]]:
+    """Read the guarded active-session lease registry (read-only, liveness checked)."""
+    runtime = home / "runtime"
+    try:
+        runtime_info = runtime.lstat()
+    except FileNotFoundError:
+        return "ok", {}
+    except OSError:
+        return "unavailable", {}
+    if (not stat.S_ISDIR(runtime_info.st_mode) or runtime_info.st_uid != os.getuid()
+            or runtime_info.st_mode & 0o002):
+        return "unavailable", {}
+    path = runtime / "active_sessions.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "ok", {}
+    except OSError:
+        return "unavailable", {}
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o002 or info.st_size > MAX_ACTIVE_REGISTRY_BYTES):
+        return "unavailable", {}
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return "unavailable", {}
+    if len(raw) > MAX_ACTIVE_REGISTRY_BYTES:
+        return "unavailable", {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return "unavailable", {}
+    records = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(records, list) or len(records) > MAX_ACTIVE_ENTRIES:
+        return "unavailable", {}
+    active: dict[str, str] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        session_id = record.get("session_id")
+        if not isinstance(session_id, str) or not session_id or len(session_id) > 256:
+            continue
+        if not _pid_entry_alive(record.get("pid"), record.get("process_start_time")):
+            continue
+        surface = _safe_cli_text(record.get("surface"), 24) or "unknown"
+        active[session_id] = surface
+    return "ok", active
+
+
+def _session_model_text(value, limit: int) -> str:
+    text = _clean_text(value, limit)
+    if not text:
+        return "Not set"
+    token = _safe_token(text, limit)
+    return token if token else "Unavailable"
+
+
+def _read_sessions_store(database: Path, selected_id: str | None = None,
+                         now_epoch: float | None = None) -> dict:
+    """Read recent safe session metadata and selected-session metrics read-only.
+
+    ``database`` is the validated private state.db path (a home directory is
+    also accepted for convenience and resolved through the same guards).
+    """
+    values = {key: "Unavailable" for key in SESSIONS_STATE_IDS}
+    result = {"values": values, "sessions": (), "selected": None, "available": False,
+              "total": 0, "truncated": 0}
+    home = database.parent if database.name == "state.db" else database
+    validated = _validated_state_db(home)
+    if validated is None:
+        return result
+    database = validated
+    try:
+        connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True,
+                                     timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 500")
+    except sqlite3.Error:
+        return result
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "sessions" not in tables:
+            return result
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(sessions)")}
+        if not {"id", "started_at"} <= columns:
+            return result
+        select_columns = ["id", "started_at"]
+        for optional in ("source", "last_activity_at", "ended_at", "end_reason", "model",
+                         "billing_provider", "input_tokens", "output_tokens",
+                         "cache_read_tokens", "cache_write_tokens", "estimated_cost_usd",
+                         "actual_cost_usd", "cost_status", "model_config", "message_count",
+                         "hidden", "archived"):
+            if optional in columns:
+                select_columns.append(optional)
+        conditions = []
+        if "archived" in columns:
+            conditions.append("COALESCE(archived, 0) = 0")
+        if "hidden" in columns:
+            conditions.append("COALESCE(hidden, 0) = 0")
+        where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+        order = ("COALESCE(last_activity_at, started_at, 0)"
+                 if "last_activity_at" in columns else "COALESCE(started_at, 0)")
+        try:
+            total_row = connection.execute(
+                f"SELECT COUNT(*) AS n FROM sessions{where}").fetchone()
+            total = int(total_row["n"] or 0) if total_row is not None else 0
+        except sqlite3.Error:
+            return result
+        try:
+            raw_rows = [dict(row) for row in connection.execute(
+                f"SELECT {', '.join(select_columns)} FROM sessions{where} "
+                f"ORDER BY {order} DESC, started_at DESC LIMIT ?",
+                (MAX_SESSION_ROWS + 1,))]
+        except sqlite3.Error:
+            return result
+        truncated = max(0, len(raw_rows) - MAX_SESSION_ROWS)
+        raw_rows = raw_rows[:MAX_SESSION_ROWS]
+
+        def build_row(raw: dict) -> dict | None:
+            raw_id = raw.get("id")
+            if not isinstance(raw_id, str) or not raw_id or len(raw_id) > 256:
+                return None
+            started = _number_nonneg(raw.get("started_at"))
+            last_activity = _number_nonneg(raw.get("last_activity_at"))
+            ended_at = _number_nonneg(raw.get("ended_at"))
+            end_reason = _safe_cli_text(raw.get("end_reason"), 32)
+            completed = bool((ended_at is not None and ended_at > 0) or end_reason)
+            source = _safe_cli_text(raw.get("source"), 24) or "Unknown"
+            model = _session_model_text(raw.get("model"), 80)
+            provider = _session_model_text(raw.get("billing_provider"), 40)
+            read_cache = _int_nonneg(raw.get("cache_read_tokens"))
+            write_cache = _int_nonneg(raw.get("cache_write_tokens"))
+            cached = (read_cache + write_cache
+                      if read_cache is not None and write_cache is not None else None)
+            estimated, actual = _cost_fields(raw.get("cost_status"),
+                                             raw.get("estimated_cost_usd"),
+                                             raw.get("actual_cost_usd"))
+            context_used, context_limit = _extract_context_from_model_config(
+                raw.get("model_config"))
+            percent = None
+            if context_used is not None and context_limit is not None:
+                percent = min(100, max(0, round(context_used / context_limit * 100)))
+            return {
+                "id": raw_id, "ref": _session_reference(raw_id), "source": source,
+                "started": started, "last_activity": last_activity,
+                "ended_at": ended_at, "end_reason": end_reason, "completed": completed,
+                "model": model, "provider": provider,
+                "input_tokens": _int_nonneg(raw.get("input_tokens")),
+                "output_tokens": _int_nonneg(raw.get("output_tokens")),
+                "cached_tokens": cached,
+                "cost_estimated": estimated, "cost_actual": actual,
+                "context_used": context_used, "context_limit": context_limit,
+                "context_percent": percent, "compressions": None,
+            }
+
+        sessions = [row for row in (build_row(raw) for raw in raw_rows) if row is not None]
+        selected_row = None
+        if isinstance(selected_id, str) and selected_id:
+            selected_row = next((row for row in sessions if row["id"] == selected_id), None)
+            if selected_row is None:
+                try:
+                    raw_selected = connection.execute(
+                        f"SELECT {', '.join(select_columns)} FROM sessions{where} "
+                        + (" AND " if where else " WHERE ") + "id = ?",
+                        (selected_id,)).fetchone()
+                except sqlite3.Error:
+                    raw_selected = None
+                if raw_selected is not None:
+                    selected_row = build_row(dict(raw_selected))
+
+        usage_columns = set()
+        if "session_model_usage" in tables:
+            usage_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(session_model_usage)")}
+        compression_map: dict[str, str | None] = {}
+        all_ids = [row["id"] for row in sessions]
+        if selected_row is not None and selected_row["id"] not in all_ids:
+            all_ids.append(selected_row["id"])
+        if (all_ids and {"session_id", "task", "api_call_count"} <= usage_columns):
+            placeholders = ",".join("?" for _ in all_ids)
+            try:
+                for row in connection.execute(
+                        "SELECT session_id, COUNT(*) AS n, COUNT(CASE WHEN task = "
+                        "'compression' AND api_call_count IS NULL THEN 1 END) AS null_c, "
+                        "COALESCE(SUM(CASE WHEN task = 'compression' THEN "
+                        "COALESCE(api_call_count, 0) ELSE 0 END), 0) AS c "
+                        f"FROM session_model_usage WHERE session_id IN ({placeholders}) "
+                        "GROUP BY session_id", all_ids):
+                    sid = row["session_id"]
+                    if (isinstance(sid, str) and int(row["n"] or 0) > 0
+                            and int(row["null_c"] or 0) == 0):
+                        compression_map[sid] = str(int(row["c"] or 0))
+            except sqlite3.Error:
+                compression_map = {}
+        for row in sessions:
+            row["compressions"] = compression_map.get(row["id"])
+        if selected_row is not None:
+            selected_row["compressions"] = compression_map.get(selected_row["id"])
+
+        active_state, active_map = _read_active_sessions(home)
+        active_ids = set(active_map)
+
+        def state_of(row: dict) -> tuple[str, bool | None]:
+            if row["completed"]:
+                return "Completed", False
+            if active_state != "ok":
+                return "Unknown", None
+            if row["id"] in active_ids:
+                return "Active", True
+            return "Inactive", False
+
+        display = dict(values)
+        display["hermes_sessions_overview"] = "No sessions recorded"
+        display["hermes_sessions_list"] = "No sessions recorded"
+        display["hermes_sessions_active"] = (
+            "Unavailable" if active_state != "ok" else "No active sessions")
+        if total > 0:
+            states = [state_of(row)[0] for row in sessions]
+            base = f"{total} session" + ("" if total == 1 else "s")
+            if truncated:
+                base += f" ({len(sessions)} newest inspected)"
+            if active_state == "ok":
+                counts = {name: states.count(name) for name in ("Active", "Inactive", "Completed")}
+                # Active leases are authoritative even when the live session is not
+                # among the inspected recent rows; keep that count consistent with
+                # the currently-active-session field.
+                base += (f" · {len(active_ids)} active · {counts['Inactive']} inactive"
+                         f" · {counts['Completed']} completed")
+            else:
+                base += (f" · {states.count('Completed')} completed"
+                         " · active status Unavailable")
+            display["hermes_sessions_overview"] = _clean_text(base, MAX_SESSION_TEXT) or "Unavailable"
+            briefs = []
+            for row in sessions[:MAX_SESSIONS_LIST]:
+                state, _is_active = state_of(row)
+                model_part = "" if row["model"] in {"Not set", "Unavailable"} \
+                    else f" · {_clean_text(row['model'], 24)}"
+                briefs.append(_clean_text(
+                    f"ref {row['ref']} · {row['source']} · {state}{model_part}",
+                    MAX_SESSION_BRIEF) or f"ref {row['ref']}")
+            shown = len(briefs)
+            hidden = max(0, total - shown)
+            if hidden:
+                briefs.append(f"+{hidden} more older")
+            display["hermes_sessions_list"] = (_limited_join(briefs, MAX_SESSION_TEXT)
+                                               or "No sessions recorded")
+            if active_state == "ok":
+                if active_ids:
+                    active_briefs = []
+                    seen = set()
+                    for row in sessions:
+                        if row["id"] in active_ids:
+                            active_briefs.append(f"ref {row['ref']} ({row['source']})")
+                            seen.add(row["id"])
+                    for sid in sorted(active_ids - seen):
+                        active_briefs.append(f"ref {_session_reference(sid)} (active)")
+                    shown_active = active_briefs[:MAX_SESSIONS_LIST]
+                    if len(active_briefs) > len(shown_active):
+                        shown_active.append(f"+{len(active_briefs) - len(shown_active)} more")
+                    display["hermes_sessions_active"] = (
+                        _clean_text(" · ".join(shown_active), MAX_SESSION_TEXT)
+                        or "No active sessions")
+        if selected_row is not None:
+            state, _is_active = state_of(selected_row)
+            state_text = {
+                "Active": "Active — currently active",
+                "Inactive": "Inactive — not currently active",
+                "Completed": "Completed — ended",
+                "Unknown": "Unknown — active status unavailable",
+            }[state]
+            started_text = _format_epoch_local(selected_row["started"]) or "Unavailable"
+            activity_text = (_format_epoch_local(selected_row["last_activity"])
+                             if selected_row["last_activity"] is not None else None)
+            display["hermes_sessions_selected"] = _clean_text(
+                f"ref {selected_row['ref']} · {selected_row['source']} · started {started_text}",
+                MAX_SESSION_TEXT) or f"ref {selected_row['ref']}"
+            display["hermes_sessions_selected_state"] = state_text
+            display["hermes_sessions_selected_activity"] = (
+                f"Last activity {activity_text}" if activity_text else "Unavailable")
+            model = selected_row["model"]
+            provider = selected_row["provider"]
+            display["hermes_sessions_selected_model"] = _clean_text(
+                f"{model} · {provider}", 100) or "Unavailable"
+            if selected_row["input_tokens"] is not None:
+                display["hermes_sessions_selected_input_tokens"] = f"{selected_row['input_tokens']:,}"
+            if selected_row["output_tokens"] is not None:
+                display["hermes_sessions_selected_output_tokens"] = f"{selected_row['output_tokens']:,}"
+            if selected_row["cached_tokens"] is not None:
+                display["hermes_sessions_selected_cached_tokens"] = f"{selected_row['cached_tokens']:,}"
+            display["hermes_sessions_selected_cost_estimated"] = selected_row["cost_estimated"]
+            display["hermes_sessions_selected_cost_actual"] = selected_row["cost_actual"]
+            if selected_row["context_used"] is not None:
+                display["hermes_sessions_selected_context_used"] = (
+                    f"{selected_row['context_used']:,} tokens")
+            if selected_row["context_limit"] is not None:
+                display["hermes_sessions_selected_context_limit"] = (
+                    f"{selected_row['context_limit']:,} tokens")
+            if selected_row["context_percent"] is not None:
+                display["hermes_sessions_selected_context_percent"] = (
+                    f"{selected_row['context_percent']}%")
+            if selected_row["compressions"] is not None:
+                display["hermes_sessions_selected_compressions"] = selected_row["compressions"]
+        else:
+            display.update({key: "None selected" for key in SESSIONS_STATE_IDS
+                            if key.startswith("hermes_sessions_selected")})
+        result.update({
+            "values": display, "sessions": tuple(sessions), "selected": selected_row,
+            "available": True, "total": total, "truncated": truncated,
+            "active_state": active_state, "active_ids": active_ids,
+        })
+        return result
+    except sqlite3.Error:
+        return result
+    finally:
+        try:
+            connection.close()
+        except sqlite3.Error:
+            pass
+
+
+# ── Hermes profiles (guarded local profile directories / config model fields) ──
+
+_UNSUPPORTED_VALUE = object()
+
+
+def _profile_yaml_scalar(raw: str):
+    text = raw.strip()
+    if not text:
+        return None
+    # Strip an unquoted trailing comment.
+    quote = None
+    cut = len(text)
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            cut = index
+            break
+    text = text[:cut].strip()
+    if not text:
+        return None
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        inner = text[1:-1]
+        if text[0] == "'":
+            inner = inner.replace("''", "'")
+        return inner
+    if text[0] in "{[]|>&*!":
+        return _UNSUPPORTED_VALUE
+    if text.lower() in {"null", "~"}:
+        return None
+    return text
+
+
+def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
+    path = profile_dir / "config.yaml"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "Not set", "Not set"
+    except OSError:
+        return "Unavailable", "Unavailable"
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_size > MAX_PROFILE_CONFIG_BYTES):
+        return "Unavailable", "Unavailable"
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return "Unavailable", "Unavailable"
+    if len(raw) > MAX_PROFILE_CONFIG_BYTES:
+        return "Unavailable", "Unavailable"
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError:
+        return "Unavailable", "Unavailable"
+    model_present = provider_present = False
+    model_raw = provider_raw = None
+    model_unsupported = provider_unsupported = False
+    in_model = False
+    found_model = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if not in_model:
+            if indent == 0 and re.match(r"^model\s*:", line):
+                found_model = True
+                rest = line.split(":", 1)[1].strip()
+                if rest and not rest.startswith("#"):
+                    value = _profile_yaml_scalar(rest)
+                    if value is _UNSUPPORTED_VALUE:
+                        model_unsupported = True
+                    elif value is not None:
+                        model_present = True
+                        model_raw = value
+                else:
+                    in_model = True
+            continue
+        if indent == 0:
+            break
+        match = re.match(r"^\s+(default|model|provider)\s*:\s*(.*)$", line)
+        if not match:
+            continue
+        key, value = match.group(1), _profile_yaml_scalar(match.group(2))
+        if key in ("default", "model"):
+            if value is _UNSUPPORTED_VALUE:
+                model_unsupported = True
+            else:
+                model_present = True
+                model_raw = value
+        else:
+            if value is _UNSUPPORTED_VALUE:
+                provider_unsupported = True
+            else:
+                provider_present = True
+                provider_raw = value
+
+    def finalize(present: bool, value, unsupported: bool, limit: int) -> str:
+        if unsupported:
+            return "Unavailable"
+        if not present:
+            return "Not set"
+        if value is None:
+            return "Not set"
+        token = _safe_token(value, limit)
+        return token if token else "Unavailable"
+
+    if not found_model:
+        return "Not set", "Not set"
+    return (finalize(model_present, model_raw, model_unsupported, 80),
+            finalize(provider_present, provider_raw, provider_unsupported, 40))
+
+
+def _profiles_root_and_current(home: Path) -> tuple[Path, str]:
+    if home.parent.name == "profiles" and PROFILE_NAME_PATTERN.fullmatch(home.name):
+        root = home.parent.parent
+        if home.is_dir():
+            return root, home.name
+    else:
+        root = home
+    active = "default"
+    active_file = root / "active_profile"
+    try:
+        info = active_file.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_size <= 128):
+            raw = active_file.read_bytes().decode("utf-8-sig", "strict").strip()
+            if PROFILE_NAME_PATTERN.fullmatch(raw):
+                profile_dir = root / "profiles" / raw
+                try:
+                    profile_info = profile_dir.lstat()
+                    if (stat.S_ISDIR(profile_info.st_mode)
+                            and not stat.S_ISLNK(profile_info.st_mode)
+                            and not (root / "profiles" / ".deleted" / raw).exists()):
+                        active = raw
+                except OSError:
+                    pass
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return root, active
+
+
+def _profile_dir_live(profiles_dir: Path, name: str) -> Path | None:
+    if not PROFILE_NAME_PATTERN.fullmatch(name):
+        return None
+    profile_dir = profiles_dir / name
+    try:
+        info = profile_dir.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        return None
+    if (profiles_dir / ".deleted" / name).exists():
+        return None
+    for marker in _PROFILE_IDENTITY_MARKERS:
+        try:
+            marker_info = (profile_dir / marker).lstat()
+            if stat.S_ISREG(marker_info.st_mode) or stat.S_ISLNK(marker_info.st_mode):
+                return profile_dir
+        except OSError:
+            continue
+    return None
+
+
+def _read_profiles_store(home: Path, now: float | None = None) -> dict:
+    values = {key: "Unavailable" for key in PROFILES_STATE_IDS}
+    result = {"values": values, "profiles": (), "current": None, "available": False,
+              "total": 0, "truncated": 0}
+    root, current = _profiles_root_and_current(home)
+    try:
+        root_info = root.lstat()
+    except OSError:
+        return result
+    if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid()
+            or root_info.st_mode & 0o002):
+        return result
+    records = []
+    default_model, default_provider = _read_profile_model(root)
+    records.append({"name": "default", "model": default_model,
+                    "provider": default_provider})
+    profiles_dir = root / "profiles"
+    try:
+        profiles_info = profiles_dir.lstat()
+        profiles_live = (stat.S_ISDIR(profiles_info.st_mode)
+                         and not stat.S_ISLNK(profiles_info.st_mode)
+                         and profiles_info.st_uid == os.getuid()
+                         and not (profiles_info.st_mode & 0o002))
+    except OSError:
+        profiles_live = False
+    total_named = 0
+    if profiles_live:
+        try:
+            entries = sorted(profiles_dir.iterdir(), key=lambda item: item.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not PROFILE_NAME_PATTERN.fullmatch(entry.name):
+                continue
+            profile_dir = _profile_dir_live(profiles_dir, entry.name)
+            if profile_dir is None:
+                continue
+            total_named += 1
+            if len(records) >= MAX_PROFILE_ROWS:
+                continue
+            model, provider = _read_profile_model(profile_dir)
+            records.append({"name": entry.name, "model": model, "provider": provider})
+    total = len(records)
+    # Profiles beyond the row cap are counted explicitly; default is always first.
+    hidden_extra = max(0, total_named - max(0, MAX_PROFILE_ROWS - 1))
+    truncated = hidden_extra
+    if current not in {record["name"] for record in records}:
+        current_dir = root / "profiles" / current if current != "default" else root
+        model, provider = _read_profile_model(current_dir)
+        records.insert(0, {"name": current, "model": model, "provider": provider})
+    display = {key: "Unavailable" for key in PROFILES_STATE_IDS}
+    display["hermes_profiles_overview"] = (
+        f"{len(records)} profile" + ("" if len(records) == 1 else "s")
+        + (f" ({truncated} more not inspected)" if truncated else "")
+        + f" · current: {current}")
+    display["hermes_profiles_current"] = current
+    current_record = next((record for record in records if record["name"] == current), None)
+    if current_record is not None:
+        display["hermes_profiles_current_model"] = _clean_text(
+            f"{current_record['model']} · {current_record['provider']}", 100) or "Unavailable"
+    briefs = []
+    for record in records[:3]:
+        marker = " (current)" if record["name"] == current else ""
+        briefs.append(_clean_text(
+            f"{record['name']}{marker} · {record['model']} · {record['provider']}",
+            80) or record["name"])
+    hidden = max(0, len(records) - len(briefs)) + truncated
+    if hidden:
+        briefs.append(f"+{hidden} more")
+    display["hermes_profiles_list"] = (_limited_join(briefs, MAX_PROFILES_TEXT)
+                                       or "No profiles found")
+    result.update({"values": display, "profiles": tuple(records), "current": current,
+                   "available": True, "total": len(records), "truncated": truncated})
+    return result
 
 
 _JOB_SECRET_PATTERNS = (
@@ -1248,7 +1954,8 @@ def _load_manifest():
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
-        elif transport in {"control", "model_config", "activity", "usage", "jobs"}:
+        elif transport in {"control", "model_config", "activity", "usage", "jobs",
+                           "sessions", "profiles"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
@@ -1275,6 +1982,10 @@ def _load_manifest():
             or argv_by_id.get(ENABLE_JOB_ACTION) is not None
             or argv_by_id.get(DISABLE_JOB_ACTION) is not None
             or argv_by_id.get(RUN_JOB_ACTION) is not None
+            or argv_by_id.get(SESSIONS_ACTION) is not None
+            or argv_by_id.get(SELECT_SESSION_ACTION) is not None
+            or argv_by_id.get(PROFILES_ACTION) is not None
+            or argv_by_id.get(SELECT_PROFILE_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
@@ -1285,10 +1996,16 @@ def _load_manifest():
             or transport_by_id.get(ENABLE_JOB_ACTION) != "job_action"
             or transport_by_id.get(DISABLE_JOB_ACTION) != "job_action"
             or transport_by_id.get(RUN_JOB_ACTION) != "job_action"
+            or transport_by_id.get(SESSIONS_ACTION) != "sessions"
+            or transport_by_id.get(SELECT_SESSION_ACTION) != "choice"
+            or transport_by_id.get(PROFILES_ACTION) != "profiles"
+            or transport_by_id.get(SELECT_PROFILE_ACTION) != "choice"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                                    CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION,
                                    USAGE_ACTION, JOBS_ACTION, ENABLE_JOB_ACTION,
-                                   DISABLE_JOB_ACTION, RUN_JOB_ACTION}):
+                                   DISABLE_JOB_ACTION, RUN_JOB_ACTION,
+                                   SESSIONS_ACTION, SELECT_SESSION_ACTION,
+                                   PROFILES_ACTION, SELECT_PROFILE_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -1365,6 +2082,78 @@ STATE_FIELDS = (
     )),
     StateField("hermes_jobs_history", "Execution history", (
         ("No executions recorded", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_overview", "Sessions overview", (
+        ("No sessions recorded", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_list", "Recent sessions (newest first)", (
+        ("No sessions recorded", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_active", "Currently active session(s)", (
+        ("No active sessions", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_selected", "Selected session (inspection only)", (
+        ("None selected", "muted"), ("Selected session unavailable", "warning"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_selected_state", "Selected session state", (
+        ("Active —*", "info"), ("Inactive —*", "muted"), ("Completed —*", "muted"),
+        ("Unknown —*", "warning"), ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_sessions_selected_activity", "Selected last activity", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_model", "Selected model / provider", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_input_tokens", "Selected: input tokens", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_output_tokens", "Selected: output tokens", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_cached_tokens", "Selected: cached tokens", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_cost_estimated", "Selected: cost (estimated)", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_cost_actual", "Selected: cost (actual)", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_context_used", "Selected: context used", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_context_limit", "Selected: context limit", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_context_percent", "Selected: context utilization", (
+        ("[0-7]*%", "info"), ("[89]*%", "warning"), ("100%", "danger"),
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    ), progress=True),
+    StateField("hermes_sessions_selected_compressions", "Selected: compressions", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_profiles_overview", "Profiles overview", (
+        ("No profiles found", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_profiles_current", "Current profile", (
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_profiles_current_model", "Current profile model / provider", (
+        ("Unavailable", "muted"), ("Not set · Not set", "muted"),
+    )),
+    StateField("hermes_profiles_list", "Available profiles", (
+        ("No profiles found", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_profiles_selected", "Selected profile (inspection only)", (
+        ("None selected", "muted"), ("Selected profile is no longer available", "warning"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_profiles_selected_status", "Selected profile status", (
+        ("Same as current profile", "info"),
+        ("Different from current profile*", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
     )),
 )
 _STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
@@ -1645,7 +2434,11 @@ class HermesAdapter:
                  auto_refresh_jobs: bool = True,
                  jobs_ttl: float = JOBS_CACHE_SECONDS,
                  job_command_timeout: float = JOBS_ACTION_TIMEOUT,
-                 job_run_timeout: float = JOBS_RUN_TIMEOUT):
+                 job_run_timeout: float = JOBS_RUN_TIMEOUT,
+                 auto_refresh_sessions: bool = True,
+                 sessions_ttl: float = SESSIONS_CACHE_SECONDS,
+                 auto_refresh_profiles: bool = True,
+                 profiles_ttl: float = PROFILES_CACHE_SECONDS):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.binary = str(binary) if binary is not None else None
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
@@ -1665,6 +2458,10 @@ class HermesAdapter:
         self.jobs_ttl = max(0.0, float(jobs_ttl))
         self.job_command_timeout = max(0.01, float(job_command_timeout))
         self.job_run_timeout = max(0.01, float(job_run_timeout))
+        self.auto_refresh_sessions = bool(auto_refresh_sessions)
+        self.sessions_ttl = max(0.0, float(sessions_ttl))
+        self.auto_refresh_profiles = bool(auto_refresh_profiles)
+        self.profiles_ttl = max(0.0, float(profiles_ttl))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
@@ -1682,6 +2479,32 @@ class HermesAdapter:
         self._usage_loaded = False
         self._usage_checked = float("-inf")
         self._usage_values = {}
+        self._sessions_lock = threading.Lock()
+        self._sessions_thread = None
+        self._sessions_loading = False
+        self._sessions_loaded = False
+        self._sessions_checked = float("-inf")
+        self._sessions_values = {}
+        self._sessions_catalog = ()
+        self._sessions_available = False
+        self._sessions_total = 0
+        self._sessions_truncated = 0
+        self._sessions_active_state = "unavailable"
+        self._sessions_active_ids = set()
+        self._selected_session_id = None
+        self._sessions_selected_row = None
+        self._profiles_lock = threading.Lock()
+        self._profiles_thread = None
+        self._profiles_loading = False
+        self._profiles_loaded = False
+        self._profiles_checked = float("-inf")
+        self._profiles_values = {}
+        self._profiles_catalog = ()
+        self._profiles_available = False
+        self._profiles_current = None
+        self._profiles_total = 0
+        self._profiles_truncated = 0
+        self._selected_profile_name = None
         self._jobs_lock = threading.Lock()
         self._jobs_thread = None
         self._jobs_loading = False
@@ -1966,17 +2789,7 @@ class HermesAdapter:
     # ── background usage/context polling (read-only local session store) ─
 
     def _state_db_path(self) -> Path | None:
-        home = self._home()
-        if not private_path(home, stat.S_ISDIR):
-            return None
-        database = home / "state.db"
-        if not private_path(database, stat.S_ISREG):
-            return None
-        for suffix in ("-wal", "-shm"):
-            sidecar = home / f"state.db{suffix}"
-            if sidecar.exists() and not private_path(sidecar, stat.S_ISREG):
-                return None
-        return database
+        return _validated_state_db(self._home())
 
     def _usage_display_values(self, available: bool) -> dict[str, str]:
         if not available:
@@ -2021,6 +2834,317 @@ class HermesAdapter:
             self._publish_notice("Usage and context refreshed." if available
                                  else "Usage and context unavailable.", notice_token)
         self._checked = float("-inf")
+
+    # ── background sessions/profile inspection (read-only, off Tk thread) ──
+
+    @staticmethod
+    def _selected_session_display(row: dict | None, active_state: str,
+                                  active_ids: set[str]) -> dict[str, str]:
+        selected_ids = [key for key in SESSIONS_STATE_IDS
+                        if key.startswith("hermes_sessions_selected")]
+        if row is None:
+            return {key: "None selected" for key in selected_ids}
+        display = {key: "Unavailable" for key in selected_ids}
+        if row["completed"]:
+            state, state_text = "Completed", "Completed — ended"
+        elif active_state != "ok":
+            state, state_text = "Unknown", "Unknown — active status unavailable"
+        elif row["id"] in active_ids:
+            state, state_text = "Active", "Active — currently active"
+        else:
+            state, state_text = "Inactive", "Inactive — not currently active"
+        started_text = _format_epoch_local(row["started"]) or "Unavailable"
+        activity = (_format_epoch_local(row["last_activity"])
+                    if row["last_activity"] is not None else None)
+        display["hermes_sessions_selected"] = _clean_text(
+            f"ref {row['ref']} · {row['source']} · started {started_text}",
+            MAX_SESSION_TEXT) or f"ref {row['ref']}"
+        display["hermes_sessions_selected_state"] = state_text
+        display["hermes_sessions_selected_activity"] = (
+            f"Last activity {activity}" if activity else "Unavailable")
+        display["hermes_sessions_selected_model"] = _clean_text(
+            f"{row['model']} · {row['provider']}", 100) or "Unavailable"
+        if row["input_tokens"] is not None:
+            display["hermes_sessions_selected_input_tokens"] = f"{row['input_tokens']:,}"
+        if row["output_tokens"] is not None:
+            display["hermes_sessions_selected_output_tokens"] = f"{row['output_tokens']:,}"
+        if row["cached_tokens"] is not None:
+            display["hermes_sessions_selected_cached_tokens"] = f"{row['cached_tokens']:,}"
+        display["hermes_sessions_selected_cost_estimated"] = row["cost_estimated"]
+        display["hermes_sessions_selected_cost_actual"] = row["cost_actual"]
+        if row["context_used"] is not None:
+            display["hermes_sessions_selected_context_used"] = f"{row['context_used']:,} tokens"
+        if row["context_limit"] is not None:
+            display["hermes_sessions_selected_context_limit"] = f"{row['context_limit']:,} tokens"
+        if row["context_percent"] is not None:
+            display["hermes_sessions_selected_context_percent"] = f"{row['context_percent']}%"
+        if row["compressions"] is not None:
+            display["hermes_sessions_selected_compressions"] = row["compressions"]
+        return display
+
+    def _sessions_display_values(self, available: bool) -> dict[str, str]:
+        if not available:
+            return {key: "Unavailable" for key in SESSIONS_STATE_IDS}
+        with self._sessions_lock:
+            loaded, loading = self._sessions_loaded, self._sessions_loading
+            if not loaded:
+                state = "Loading..." if loading else "Not loaded"
+                return {key: state for key in SESSIONS_STATE_IDS}
+            values = {key: self._sessions_values.get(key, "Unavailable")
+                      for key in SESSIONS_STATE_IDS}
+            selected_id = self._selected_session_id
+            selected_row = self._sessions_selected_row
+            active_state = self._sessions_active_state
+            active_ids = set(self._sessions_active_ids)
+            catalog = self._sessions_catalog
+        if selected_id and (selected_row is None or selected_row.get("id") != selected_id):
+            selected_row = next((row for row in catalog if row.get("id") == selected_id), None)
+        if selected_id and selected_row is None:
+            values["hermes_sessions_selected"] = "Selected session unavailable"
+            values["hermes_sessions_selected_state"] = "Unavailable"
+            values["hermes_sessions_selected_activity"] = "Unavailable"
+            values["hermes_sessions_selected_model"] = "Unavailable"
+            for key in SESSIONS_STATE_IDS:
+                if key.startswith("hermes_sessions_selected") and key not in {
+                        "hermes_sessions_selected", "hermes_sessions_selected_state",
+                        "hermes_sessions_selected_activity", "hermes_sessions_selected_model"}:
+                    values[key] = "Unavailable"
+        else:
+            values.update(self._selected_session_display(selected_row, active_state, active_ids))
+        return values
+
+    def _start_sessions_refresh(self, database: Path, *, force: bool = False,
+                                announce: bool = False,
+                                pending_message: str | None = None) -> bool:
+        with self._sessions_lock:
+            if self._sessions_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._sessions_loaded and now - self._sessions_checked < self.sessions_ttl:
+                return False
+            self._sessions_loading = True
+            selected_id = self._selected_session_id
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(
+                target=self._sessions_worker, args=(database, selected_id, token),
+                name="menumenu-hermes-sessions", daemon=True)
+            self._sessions_thread = thread
+        thread.start()
+        return True
+
+    def _sessions_worker(self, database: Path, selected_id: str | None,
+                         notice_token: int | None = None) -> None:
+        try:
+            state = _read_sessions_store(database, selected_id)
+        except Exception:
+            state = {"values": {key: "Unavailable" for key in SESSIONS_STATE_IDS},
+                     "sessions": (), "selected": None, "available": False,
+                     "total": 0, "truncated": 0}
+        with self._sessions_lock:
+            self._sessions_values = {key: state["values"].get(key, "Unavailable")
+                                     for key in SESSIONS_STATE_IDS}
+            self._sessions_catalog = state.get("sessions", ())
+            self._sessions_available = bool(state.get("available"))
+            self._sessions_total = int(state.get("total", 0) or 0)
+            self._sessions_truncated = int(state.get("truncated", 0) or 0)
+            self._sessions_active_state = state.get("active_state", "unavailable")
+            self._sessions_active_ids = set(state.get("active_ids", ()))
+            self._sessions_loaded = True
+            self._sessions_loading = False
+            self._sessions_checked = time.monotonic()
+            current_selected = self._selected_session_id
+            if current_selected == selected_id:
+                self._sessions_selected_row = state.get("selected")
+            elif current_selected:
+                self._sessions_selected_row = next(
+                    (row for row in self._sessions_catalog if row.get("id") == current_selected),
+                    None)
+            else:
+                self._sessions_selected_row = None
+            available = self._sessions_available
+        if notice_token is not None:
+            self._publish_notice("Sessions refreshed." if available
+                                 else "Session data unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _profiles_display_values(self, available: bool) -> dict[str, str]:
+        if not available:
+            return {key: "Unavailable" for key in PROFILES_STATE_IDS}
+        with self._profiles_lock:
+            loaded, loading = self._profiles_loaded, self._profiles_loading
+            if not loaded:
+                state = "Loading..." if loading else "Not loaded"
+                return {key: state for key in PROFILES_STATE_IDS}
+            values = {key: self._profiles_values.get(key, "Unavailable")
+                      for key in PROFILES_STATE_IDS}
+            profiles = self._profiles_catalog
+            current = self._profiles_current
+            selected = self._selected_profile_name
+        if not selected:
+            values["hermes_profiles_selected"] = "None selected"
+            values["hermes_profiles_selected_status"] = "None selected"
+        else:
+            record = next((item for item in profiles if item["name"] == selected), None)
+            if record is None:
+                values["hermes_profiles_selected"] = "Selected profile is no longer available"
+                values["hermes_profiles_selected_status"] = "Unavailable"
+            else:
+                values["hermes_profiles_selected"] = _clean_text(
+                    f"{record['name']} · model {record['model']} · provider {record['provider']}",
+                    MAX_PROFILES_TEXT) or record["name"]
+                values["hermes_profiles_selected_status"] = (
+                    "Same as current profile" if record["name"] == current
+                    else "Different from current profile — environment unchanged")
+        return values
+
+    def _start_profiles_refresh(self, *, force: bool = False, announce: bool = False,
+                                pending_message: str | None = None) -> bool:
+        with self._profiles_lock:
+            if self._profiles_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._profiles_loaded and now - self._profiles_checked < self.profiles_ttl:
+                return False
+            self._profiles_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._profiles_worker, args=(token,),
+                                      name="menumenu-hermes-profiles", daemon=True)
+            self._profiles_thread = thread
+        thread.start()
+        return True
+
+    def _profiles_worker(self, notice_token: int | None = None) -> None:
+        try:
+            state = _read_profiles_store(self._home())
+        except Exception:
+            state = {"values": {key: "Unavailable" for key in PROFILES_STATE_IDS},
+                     "profiles": (), "current": None, "available": False,
+                     "total": 0, "truncated": 0}
+        with self._profiles_lock:
+            self._profiles_values = {key: state["values"].get(key, "Unavailable")
+                                     for key in PROFILES_STATE_IDS}
+            self._profiles_catalog = state.get("profiles", ())
+            self._profiles_current = state.get("current")
+            self._profiles_available = bool(state.get("available"))
+            self._profiles_total = int(state.get("total", 0) or 0)
+            self._profiles_truncated = int(state.get("truncated", 0) or 0)
+            self._profiles_loaded = True
+            self._profiles_loading = False
+            self._profiles_checked = time.monotonic()
+            available = self._profiles_available
+        if notice_token is not None:
+            self._publish_notice("Profiles refreshed." if available
+                                 else "Profile data unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _session_choices(self) -> tuple[Choice, ...]:
+        with self._sessions_lock:
+            if not self._sessions_loaded or not self._sessions_available:
+                return ()
+            catalog = self._sessions_catalog
+            total = self._sessions_total
+            active_state = self._sessions_active_state
+            active_ids = set(self._sessions_active_ids)
+        choices = []
+        for row in catalog[:MAX_SESSION_CHOICES]:
+            if row["completed"]:
+                state = "Completed"
+            elif active_state != "ok":
+                state = "Unknown"
+            elif row["id"] in active_ids:
+                state = "Active"
+            else:
+                state = "Inactive"
+            label = _clean_text(
+                f"ref {row['ref']} · {row['model']} · {row['source']} · {state}", 80) \
+                or f"ref {row['ref']}"
+            group = _clean_text(f"{row['source']} · {state}", 40) or "Session"
+            started = _format_epoch_local(row["started"]) or "Unavailable"
+            last = (_format_epoch_local(row["last_activity"])
+                    if row["last_activity"] is not None else "Unavailable")
+            detail = _clean_text(
+                f"Started {started} · last activity {last} · provider {row['provider']}. "
+                "Selecting only inspects this session; it is not resumed and the active "
+                "session is unchanged.", 200) or ""
+            choices.append(Choice(row["ref"], label, detail, group))
+        hidden = max(0, total - len(choices))
+        if hidden or len(catalog) > MAX_SESSION_CHOICES:
+            label = _clean_text(
+                f"{hidden} older sessions not listed (limit {MAX_SESSION_ROWS})"
+                if hidden else "More sessions exist beyond the limit", 80) or "More sessions"
+            detail = _clean_text(
+                f"{hidden} older sessions were not inspected; use Hermes CLI for older "
+                f"history. Total stored sessions: {total}.", 200) or ""
+            choices.append(Choice("__truncated__", label, detail, ""))
+        return tuple(choices)
+
+    def _profile_choices(self) -> tuple[Choice, ...]:
+        with self._profiles_lock:
+            if not self._profiles_loaded or not self._profiles_available:
+                return ()
+            profiles = self._profiles_catalog
+            current = self._profiles_current
+            total = self._profiles_total
+            truncated = self._profiles_truncated
+        choices = []
+        for record in profiles[:MAX_PROFILE_CHOICES]:
+            is_current = record["name"] == current
+            label = _clean_text(
+                f"{record['name']}{' (current)' if is_current else ''} · "
+                f"{record['model']} · {record['provider']}", 80) or record["name"]
+            group = "Current" if is_current else "Available"
+            detail = ("Current Hermes profile. Selecting only inspects it; nothing is "
+                      "changed." if is_current else
+                      "Other Hermes profile. Selecting only inspects it; the running "
+                      "environment and active_profile are not changed.")
+            choices.append(Choice(record["name"], label, detail, group))
+        hidden = max(0, total - len(choices))
+        if hidden or truncated or len(profiles) > MAX_PROFILE_CHOICES:
+            label = _clean_text(
+                f"{hidden + truncated} profiles not listed (limit {MAX_PROFILE_ROWS})"
+                if hidden + truncated else "More profiles exist beyond the limit", 80) \
+                or "More profiles"
+            detail = _clean_text(
+                "Additional profiles were not inspected; use Hermes CLI for the full list. "
+                f"Total discovered profiles: {total + truncated}.", 200) or ""
+            choices.append(Choice("__truncated__", label, detail, ""))
+        return tuple(choices)
+
+    def _invoke_session_selection(self, choice_id: str) -> Result:
+        if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
+            return Result(False, "Invalid session selection.")
+        with self._sessions_lock:
+            if not self._sessions_loaded:
+                return Result(False, "Sessions are still loading; try again.")
+            if not self._sessions_available:
+                return Result(False, "Session data is unavailable.")
+            row = next((item for item in self._sessions_catalog
+                        if item["ref"] == choice_id), None)
+            if row is None:
+                return Result(False, "Session is no longer in the recent list.")
+            self._selected_session_id = row["id"]
+            self._sessions_selected_row = row
+        self._checked = float("-inf")
+        return Result(True, _message(
+            f"Inspecting session ref {choice_id}; it was not resumed and the active session "
+            "was not changed."))
+
+    def _invoke_profile_selection(self, choice_id: str) -> Result:
+        if not isinstance(choice_id, str) or not PROFILE_NAME_PATTERN.fullmatch(choice_id):
+            return Result(False, "Invalid profile selection.")
+        with self._profiles_lock:
+            if not self._profiles_loaded:
+                return Result(False, "Profiles are still loading; try again.")
+            if not self._profiles_available:
+                return Result(False, "Profile data is unavailable.")
+            record = next((item for item in self._profiles_catalog
+                           if item["name"] == choice_id), None)
+            if record is None:
+                return Result(False, "Profile is no longer available.")
+            self._selected_profile_name = record["name"]
+        self._checked = float("-inf")
+        return Result(True, _message(
+            f"Inspecting profile {choice_id}; the running Hermes environment was not changed."))
 
     # ── background scheduled-jobs polling (read-only local cron store) ──
 
@@ -2437,6 +3561,10 @@ class HermesAdapter:
     def choices(self, action_id: str) -> tuple[Choice, ...]:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._job_choices(action_id)
+        if action_id in SESSIONS_CHOICE_ACTIONS:
+            return self._session_choices()
+        if action_id in PROFILES_CHOICE_ACTIONS:
+            return self._profile_choices()
         if action_id not in MODEL_CHOICE_ACTIONS:
             return ()
         return self._inventory_choices()
@@ -2957,6 +4085,10 @@ class HermesAdapter:
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._invoke_job_choice(action_id, choice_id)
+        if action_id in SESSIONS_CHOICE_ACTIONS:
+            return self._invoke_session_selection(choice_id)
+        if action_id in PROFILES_CHOICE_ACTIONS:
+            return self._invoke_profile_selection(choice_id)
         if action_id not in MODEL_CHOICE_ACTIONS:
             return Result(False, "Unknown Hermes choice action.")
         binary = self._resolve_binary()
@@ -2995,7 +4127,15 @@ class HermesAdapter:
                 and database is not None:
             self._start_usage_refresh(database)
         usage_values = self._usage_display_values(database is not None)
+        if (gateway is not None or binary is not None) and self.auto_refresh_sessions \
+                and database is not None:
+            self._start_sessions_refresh(database)
+        sessions_values = self._sessions_display_values(database is not None)
         home_private = private_path(self._home(), stat.S_ISDIR)
+        if (gateway is not None or binary is not None) and self.auto_refresh_profiles \
+                and home_private:
+            self._start_profiles_refresh()
+        profiles_values = self._profiles_display_values(home_private)
         cron_present = False
         if home_private:
             try:
@@ -3039,14 +4179,16 @@ class HermesAdapter:
                 "hermes_active_agents": str(agents) if agents is not None else "Unavailable",
                 **activity_values,
                 **usage_values,
+                **sessions_values,
+                **profiles_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
             if database is not None:
-                enabled.add(USAGE_ACTION)
+                enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
-                enabled.add(JOBS_ACTION)
+                enabled.update((JOBS_ACTION, PROFILES_ACTION, SELECT_PROFILE_ACTION))
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
                 enabled.update(job_actions)
@@ -3066,15 +4208,17 @@ class HermesAdapter:
                 "hermes_active_agents": "Unavailable",
                 **activity_values,
                 **usage_values,
+                **sessions_values,
+                **profiles_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                        CHOOSE_ACTION, FAVORITE_ACTION}
             if database is not None:
-                enabled.add(USAGE_ACTION)
+                enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
-                enabled.add(JOBS_ACTION)
+                enabled.update((JOBS_ACTION, PROFILES_ACTION, SELECT_PROFILE_ACTION))
             enabled.update(job_actions)
             return Snapshot(True, frozenset(enabled), values,
                             "Hermes CLI available — gateway offline",
@@ -3161,6 +4305,33 @@ class HermesAdapter:
             if self._jobs_loading:
                 return Result(True, "Scheduled jobs refresh is already running.")
             return Result(False, "Scheduled jobs are unavailable.")
+        if action_id == SESSIONS_ACTION:
+            database = self._state_db_path()
+            if database is None:
+                self._checked = float("-inf")
+                return Result(False, "Session data is unavailable.")
+            pending = "Refreshing sessions..."
+            started = self._start_sessions_refresh(database, force=True, announce=True,
+                                                   pending_message=pending)
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if self._sessions_loading:
+                return Result(True, "Sessions refresh is already running.")
+            return Result(False, "Session data is unavailable.")
+        if action_id == PROFILES_ACTION:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Profile data is unavailable.")
+            pending = "Refreshing profiles..."
+            started = self._start_profiles_refresh(force=True, announce=True,
+                                                   pending_message=pending)
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if self._profiles_loading:
+                return Result(True, "Profiles refresh is already running.")
+            return Result(False, "Profile data is unavailable.")
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")

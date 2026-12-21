@@ -2,13 +2,16 @@
 
 This sibling module integrates the installed
 [Hermes Agent](https://hermes-agent.nousresearch.com/docs) CLI/gateway with
-MenuMenu. Status, activity, usage/context and scheduled-job inspection are
-read-only; the two model selection actions perform an explicit, confirmed,
-verified change to the **persistent default** in Hermes configuration, and three
-explicitly confirmed scheduled-job actions enable, disable or trigger run-now for
-an existing selected job through fixed Hermes CLI subcommands. Running sessions
-are never switched or restarted. It uses the existing MenuMenu adapter contract,
-task-oriented command catalog, live search, personal panels and visual skins.
+MenuMenu. Status, activity, usage/context, session, profile and scheduled-job
+inspection are read-only; the two model selection actions perform an explicit,
+confirmed, verified change to the **persistent default** in Hermes configuration,
+and three explicitly confirmed scheduled-job actions enable, disable or trigger
+run-now for an existing selected job through fixed Hermes CLI subcommands.
+Session and profile selection is inspection-only and changes only adapter-local
+MenuMenu view state; sessions are never resumed or switched, profiles are never
+switched, and the running Hermes environment is never changed or restarted. It
+uses the existing MenuMenu adapter contract, task-oriented command catalog, live
+search, personal panels and visual skins.
 No Hermes installation is required for the core or the simulator.
 
 ## What the adapter exposes
@@ -60,6 +63,29 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_jobs_errors` | Errors | Current job last-error/delivery-error messages plus open durable failure incidents (`cron_incidents` state `detected`/`alerted`) and recent failed/unknown execution errors, e.g. `1 job error · 1 open incident: <job>: <safe error>`. Secret-shaped fragments are redacted; `No errors` when clean; `Unavailable` when the jobs store or execution ledger is unreadable. |
 | `hermes_jobs_history` | Execution history | Newest durable attempts from `$HERMES_HOME/cron/executions.db` (`executions` table) as compact `name status[/delivery] @HH:MM` entries (top entries plus `+N more`, capped 120 characters). Statuses include `completed`, `failed`, `running`/`claimed`, `cancelled`, `missed`, `unknown`; `No executions recorded` when the ledger is absent/empty; `Unavailable` on untrusted or incompatible schema. |
 
+| `hermes_sessions_overview` | Sessions overview | `N session(s)` plus inspected state counts (`X active · Y inactive · Z completed`), or `Z completed · active status Unavailable` when the active-session registry is unreadable; `(K newest inspected)` is shown when older rows exceed the recent-session limit (200); `No sessions recorded` for a readable empty store; `Unavailable` without a trusted session store. State counts use only persisted completion markers and live active-session leases, never elapsed time. |
+| `hermes_sessions_list` | Recent sessions (newest first) | Compact newest-first preview of up to two sessions as `ref <12-hex hash> · <source> · <state> · <model>` followed by `+N more older` when more rows exist; never raw IDs, titles, prompts, workspaces or conversation content. |
+| `hermes_sessions_active` | Currently active session(s) | Live active chat leases from the read-only active-session registry whose owner PID (and process start time when reported) is alive: `ref <hash> (<source>)` for up to two entries plus `+N more`; `No active sessions` when the registry is readable and empty; `Unavailable` when the registry is untrusted or malformed. |
+| `hermes_sessions_selected` | Selected session (inspection only) | `None selected`, or `ref <12-hex hash> · <source> · started <local YYYY-MM-DD HH:MM>`; `Selected session unavailable` if a previously selected session is no longer visible. Selection never resumes or switches a session. |
+| `hermes_sessions_selected_state` | Selected session state | `Active — currently active` (live lease exists), `Inactive — not currently active` (open persisted row with no live lease), `Completed — ended` (persisted `ended_at`/`end_reason`), `Unknown — active status unavailable` (registry unreadable), `None selected`, or `Unavailable`. Never inferred from elapsed time. |
+| `hermes_sessions_selected_activity` | Selected last activity | `Last activity <local YYYY-MM-DD HH:MM>` from `sessions.last_activity_at`; `Unavailable` when absent; `None selected` with no selection. |
+| `hermes_sessions_selected_model` | Selected model / provider | `<model> · <billing_provider>` from the selected session row, or `Not set`/`Unavailable` components; `None selected` with no selection. |
+| `hermes_sessions_selected_input_tokens` | Selected: input tokens | Cumulative stored `sessions.input_tokens` of the selected session formatted with thousands separators; `Unavailable` when null; `None selected` with no selection. |
+| `hermes_sessions_selected_output_tokens` | Selected: output tokens | Cumulative stored `sessions.output_tokens` of the selected session. |
+| `hermes_sessions_selected_cached_tokens` | Selected: cached tokens | Sum of stored `cache_read_tokens + cache_write_tokens` for the selected session; `Unavailable` if either is null. |
+| `hermes_sessions_selected_cost_estimated` | Selected: cost (estimated) | Selected session estimated cost with the same status rules as the Usage & Context dashboard (`~$` estimate, `Included`, otherwise `Unavailable`). |
+| `hermes_sessions_selected_cost_actual` | Selected: cost (actual) | Selected session actual cost only when `cost_status == actual`; never `$0.00` for unreported actual cost. |
+| `hermes_sessions_selected_context_used` | Selected: context used | Last persisted provider anchor (`prompt_tokens + completion_tokens` from `model_config`) for the selected session; `Unavailable` when missing. |
+| `hermes_sessions_selected_context_limit` | Selected: context limit | Persisted `_context_route.context_length` for the selected session; `Unavailable` when missing. |
+| `hermes_sessions_selected_context_percent` | Selected: context utilization | Clamped 0–100% context utilization for the selected session with the reusable compact progress meter; `Unavailable` when usage/limit are missing (never `0%`). |
+| `hermes_sessions_selected_compressions` | Selected: compressions | Sum of `session_model_usage.api_call_count` rows with `task = 'compression'` for the selected session; `0` only when attribution rows exist with no compression; `Unavailable` when no attribution rows exist. |
+| `hermes_profiles_overview` | Profiles overview | `N profile(s) · current: <name>` plus `(K more not inspected)` when the profile row cap is exceeded; `Unavailable` when the Hermes root/profile layout is untrusted or unreadable. |
+| `hermes_profiles_current` | Current profile | Current profile inferred from the active `HERMES_HOME` layout (`default`, a named profile under `profiles/<name>`, or the sticky `active_profile` file when the home is the default root); never changes that environment. |
+| `hermes_profiles_current_model` | Current profile model / provider | `<model> · <provider>` parsed safely from the current profile's `config.yaml` `model` block; `Not set` when absent, `Unavailable` for unreadable/unsupported values. |
+| `hermes_profiles_list` | Available profiles | Compact list of up to three profiles as `<name> [ (current)] · <model> · <provider>` plus `+N more`; includes the default profile and live named profile directories, excludes ghost/tombstoned directories and never reads `.env`, `auth.json` or other credential stores. |
+| `hermes_profiles_selected` | Selected profile (inspection only) | `None selected`, or `<name> · model <model> · provider <provider>` for the profile chosen in MenuMenu; `Selected profile is no longer available` if it disappeared. Selection never runs `hermes profile use` or changes the environment. |
+| `hermes_profiles_selected_status` | Selected profile status | `Same as current profile` or `Different from current profile — environment unchanged`; `None selected`/`Unavailable` otherwise. |
+
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
 the active session model; the tests assert this explicitly. The model-selection
@@ -83,6 +109,11 @@ session model, keeping selected, effective and configuration state distinct.
 | `hermes.disableScheduledJob` | Disable scheduled job... | Generic choice action; fixed `hermes cron pause <job_id>` | Enabled only when the CLI exists and an enabled job is available. Confirms, runs `hermes cron pause <job_id>` in the background, verifies the stored job becomes disabled and publishes a verified or uncertain-result notice. The job is paused, not removed or edited. |
 | `hermes.runScheduledJobNow` | Run scheduled job now... | Generic choice action; fixed `hermes cron run <job_id>` | Enabled only when the CLI exists and an enabled job is available (disabled jobs must be enabled first, because Hermes `cron run` would not actually run a paused job). Each choice warns that run-now may start the job immediately, including scripts or paid model inference; after confirmation it runs `hermes cron run <job_id>` in a bounded background worker (120 s default) and verifies a recent manual-run stamp, last-run update or execution row. If the CLI exits non-zero but the store proves a run/trigger, the notice says so and points to last execution/errors; if verification fails or times out, the notice explicitly says the result could not be verified. |
 
+| `hermes.refreshSessions` | Refresh sessions | Read-only local Hermes session store and active-session lease registry | Enabled while Hermes is connected and a trusted private `state.db` exists. Starts a bounded background read of recent-session metadata, active/inactive/completed classification and selected-session metrics, returns `Refreshing sessions...`, and publishes `Sessions refreshed.` or `Session data unavailable.` through `Snapshot.notice`. Never reads conversation content/titles/credentials, resumes sessions or starts inference. |
+| `hermes.selectSession` | Inspect session... | Generic searchable/filterable choice action over loaded recent sessions | Enabled while a trusted session store exists; opens the searchable list (filter by source/state group), confirms the selected reference and updates inspection fields only. An unchanged active session is kept distinct; MenuMenu never resumes or switches it. |
+| `hermes.refreshProfiles` | Refresh profiles | Read-only local profile directories/config model block | Enabled while `HERMES_HOME` is private. Starts a bounded background read of profile names, current profile and configured model/provider, returns `Refreshing profiles...`, and publishes `Profiles refreshed.` or `Profile data unavailable.`. Never switches profiles, touches `.env`/`auth.json`, restarts services or runs `hermes profile use`. |
+| `hermes.selectProfile` | Inspect profile... | Generic searchable/filterable choice action over loaded profiles | Enabled while `HERMES_HOME` is private; opens the searchable list (filter Current/Available), confirms the selected profile and updates inspection fields only. The running Hermes environment and `active_profile` are never changed. |
+
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
 MenuMenu contract. When the Hermes binary exists but its gateway is offline the
@@ -90,20 +121,26 @@ adapter is still considered connected, so CLI-only actions remain enabled while
 the gateway indicator shows `Stopped` and profile/active-agent/live-session values
 show `Unavailable` (or `No active turn` when the gateway answered).
 
-The default task-oriented taxonomy has seven top-level categories: **Status**,
+The default task-oriented taxonomy has nine top-level categories: **Status**,
 **Agent / Activity**, **Models**, **Usage & Context**, **Scheduled Jobs**,
-**Gateway** and **Diagnostics**. **Agent / Activity** contains **Refresh agent
-activity** together with the live agent, work-unit, model/activity, elapsed,
-pending-approval, last-activity, completion and gateway status fields. **Usage &
-Context** contains **Refresh usage and context** together with the seventeen
-fields: safe session identity, session tokens, sessions-started-today
-tokens/cost/breakdowns, context metrics, and compressions. **Scheduled Jobs**
-places **Refresh scheduled jobs**, **Enable scheduled job...**, **Disable
-scheduled job...** and **Run scheduled job now...** on the same page as the seven
-schedule/overview/next/last/error/history fields. **Models** contains **Refresh
-model configuration**, **Choose default model...** and **Use favorite model...**
-together with the five model state fields; **Status**, **Gateway** and
-**Diagnostics** keep their related actions and state fields.
+**Sessions**, **Profiles**, **Gateway** and **Diagnostics**. **Agent / Activity**
+contains **Refresh agent activity** together with the live agent, work-unit,
+model/activity, elapsed, pending-approval, last-activity, completion and gateway
+status fields. **Usage & Context** contains **Refresh usage and context** together
+with the seventeen fields: safe session identity, session tokens,
+sessions-started-today tokens/cost/breakdowns, context metrics, and compressions
+(the existing dashboard is preserved unchanged). **Scheduled Jobs** places
+**Refresh scheduled jobs**, **Enable scheduled job...**, **Disable scheduled
+job...** and **Run scheduled job now...** on the same page as the seven
+schedule/overview/next/last/error/history fields. **Sessions** places **Refresh
+sessions** and **Inspect session...** together with the overview, active-session,
+newest-first list and selected-session identity/state/activity/model/token/cost/
+context/compression fields. **Profiles** places **Refresh profiles** and
+**Inspect profile...** together with the profile overview, current profile/model,
+available profile list and selected-profile inspection/status fields. **Models**
+contains **Refresh model configuration**, **Choose default model...** and **Use
+favorite model...** together with the five model state fields; **Status**,
+**Gateway** and **Diagnostics** keep their related actions and state fields.
 
 ## Live agent monitoring
 
@@ -308,6 +345,101 @@ execution, errors and execution history).
   publishes a generic failure/timeout notice without exposing raw CLI output.
   The job cache is refreshed from the store before the notice is published.
 
+## Sessions inspection
+
+The **Sessions** category lists recent stored Hermes sessions newest first by
+`COALESCE(last_activity_at, started_at)` from the guarded read-only
+`$HERMES_HOME/state.db` session store. Hidden and archived sessions are excluded;
+the recent list is capped at 200 rows and the overview/list/choice dialog report
+excess rows explicitly rather than silently hiding them. Only whitelisted safe
+metadata is read: source, timestamps, `ended_at`/`end_reason`, model,
+billing provider, numeric token/cost/status columns, `message_count` presence
+and the numeric context anchor/route values from `model_config`. Titles,
+`display_name`, prompts, messages, tool calls, cwd/workspace, session keys,
+chat/user IDs, raw session IDs and credentials are never selected or displayed.
+A raw session ID is used only internally for joins and selection and is shown
+only as the first 12 hex characters of its SHA-256 hash (`ref ...`).
+
+State classification is grounded in persisted/runtime facts, never elapsed time:
+
+- **Completed**: the row carries a persisted `ended_at` or `end_reason`.
+- **Active**: an open persisted row matches a live entry in Hermes'
+  read-only active-session lease registry (`runtime/active_sessions.json`, owner
+  PID alive and matching recorded process start time when present, group-readable
+  as Hermes writes it, no world-write permissions, bounded JSON).
+- **Inactive**: an open persisted row without a live lease when the registry was
+  readable.
+- **Unknown**: the active registry is untrusted/unreadable; non-completed
+  sessions are not guessed as inactive in that case.
+
+The currently active session(s) field is always separate from the selected
+session fields. Selecting **Inspect session...** opens the shared generic
+searchable choice list (search matches the reference, model, source and state;
+the new group filter filters by `source · state`), confirms the selected session
+and updates only adapter-local inspection fields. The selected-session metrics
+use the same truthfulness rules as the Usage & Context dashboard: cumulative
+stored session tokens vs persisted context anchor occupancy, estimated vs actual
+cost, cached-token availability requiring both cache columns, and compression
+counts from `session_model_usage` with `Unavailable` for missing attribution
+rather than invented zero. Selection never resumes the session, changes the
+active session, writes state.db, starts inference or invokes a CLI command.
+
+### Safe session resume investigation (v1.0.4)
+
+Verified interfaces: `hermes sessions` / `hermes sessions browse` are
+interactive terminal pickers (the bare command launches a resume picker with no
+non-interactive target), `hermes --resume <id>` starts/attaches an interactive
+terminal session, and gateway/TUI resume uses ticketed WebSocket/session-attach
+RPC. MenuMenu's fixed-argv/read-only contract does not permit spawning an
+interactive terminal, session tickets, WebSocket RPC or session-attach
+mutations. No safe, non-disruptive, non-interactive session resume interface was
+found, so session resumption is deliberately **not implemented**; the UI
+documents this limitation instead of simulating resume.
+
+## Profiles inspection
+
+The **Profiles** category lists the default profile and live named profile
+directories under the Hermes root (`~/.hermes/profiles/<name>` or `HERMES_HOME`
+root; an explicit named-profile `HERMES_HOME` still discovers the sibling
+profiles at its root). A named directory is listed only when its name matches
+Hermes' profile-id grammar, it is a real directory (not a symlink), it carries a
+Hermes profile identity marker (`config.yaml`, `.env`, `SOUL.md`, `profile.yaml`,
+`auth.json` or `state.db`), and it is not tombstoned under `profiles/.deleted`.
+Ghost directories without identity are excluded, matching Hermes' own listing
+rule.
+
+The current profile is derived read-only from the environment layout: a
+`HERMES_HOME` pointing to `profiles/<name>` identifies that named profile;
+otherwise a valid sticky `active_profile` file (valid name, live named profile,
+not tombstoned) selects the named profile, and otherwise the current profile is
+`default`. Available model/provider information is read from each profile's
+`config.yaml` only: the adapter parses the simple top-level `model:` block for
+`default`/`model` and `provider` scalars with a bounded size, owner/permission
+check and no YAML code execution. Flow maps, anchors or other unsupported forms
+become `Unavailable`; missing keys are `Not set`. `.env`, `auth.json`, API keys,
+base URLs and all other configuration content are never read into display
+values.
+
+**Inspect profile...** uses the shared searchable choice list (search matches
+profile name/model/provider; the generic group filter filters `Current` vs
+`Available`), confirms the selection and shows the selected profile/model/provider
+with an explicit `Same as current profile` or `Different from current profile —
+environment unchanged` status. Selection is MenuMenu adapter-local view state
+only. It never writes `active_profile`, never runs `hermes profile use` or any
+other profile CLI, never restarts services and never changes the running Hermes
+environment.
+
+### Profile switching investigation (v1.0.4)
+
+`hermes profile use <name>` writes the sticky `active_profile` file used by
+future flag-less Hermes invocations; `hermes -p <name>` selects a profile only
+for that invocation; creating/deleting/cloning profiles mutates disk/profile
+state. There is no non-mutating "switch only the running environment" operation
+that preserves the current gateway/sessions safely, and switching during a
+running session would alter which profile future commands target. Profile
+switching is therefore **not implemented** and documented as excluded; selection
+is inspection-only.
+
 ## Model selection and favorites
 
 ### Supported interfaces verified in Hermes v1.0.4
@@ -446,6 +578,34 @@ verified by reading the model block back: the notice reports either
   snapshots never block on JSON/SQLite I/O; the explicit refresh action forces a
   reread and publishes a notice.
 
+### Read-only local session/profile inspection stores
+
+- **Sessions**: the same validated private `state.db` open mode (`mode=ro`, busy
+  timeout) is used for a bounded `sessions` query (newest 200, hidden/archived
+  filtered when those columns exist) plus one aggregate compression query over
+  `session_model_usage` for the fetched session IDs. Query columns are selected
+  only when present in the schema; missing required `id`/`started_at` yields
+  `Unavailable`. No `messages`/content table, title, workspace, prompt, raw ID,
+  route credential or transcript is queried or displayed. The active-session
+  registry at `$HERMES_HOME/runtime/active_sessions.json` is read only when the
+  runtime directory and file are owned by the current user, are not symlinks,
+  are not world-writable and are within the 2 MiB cap; entries require a live
+  owner PID (and matching `/proc` process start time when recorded), are bounded
+  at 200 entries, and only `session_id` (internal join key), `surface` and
+  liveness metadata are consumed. Missing registry/file means no active sessions;
+  malformed/untrusted registry means active status `Unavailable` rather than
+  guessing.
+- **Profiles**: the Hermes root, `profiles` directory and live profile
+  directories are read with owner/regular-file/no-symlink/no-world-write guards
+  and bounded scans; profile `config.yaml` is read as bounded UTF-8 bytes and
+  only the `model` scalar keys are parsed. No CLI process, `.env`, `auth.json`,
+  credentials, profile paths or arbitrary profile metadata are displayed.
+- Both reads run in bounded daemon workers (`SESSIONS_CACHE_SECONDS = 2.0` s,
+  `PROFILES_CACHE_SECONDS = 5.0` s); snapshots show `Loading...`/`Not loaded` or
+  previous values and never block the Tk thread on SQLite/filesystem I/O.
+  Explicit refresh actions force a reread and publish sequenced completion
+  notices. Selection actions update only in-memory inspection state.
+
 ### Fixed CLI allowlist
 
 CLI actions are declared in `commands.json`. `hermes.checkVersion` carries the
@@ -514,6 +674,12 @@ are 15 s for pause/resume and 120 s for run-now, with the shared output cap.
   re-reads the store and publishes a verified or uncertain completion notice.
   `auto_refresh_jobs=False` disables automatic loading while the explicit action
   still works.
+- Sessions are cached for `SESSIONS_CACHE_SECONDS = 2.0` s and profiles for
+  `PROFILES_CACHE_SECONDS = 5.0` s, both loaded on bounded daemon workers;
+  first load shows `Loading...`, explicit refresh forces a reread, and selection
+  actions update adapter-local inspection state immediately. `auto_refresh_sessions=False`
+  and `auto_refresh_profiles=False` disable automatic loading in tests while
+  explicit refresh actions still work.
 - A pending model default change runs on its own daemon worker, publishes an
   `Applying default model ... and verifying...` notice, rejects concurrent
   model changes, prevents an older background refresh from overwriting its result,
@@ -619,6 +785,19 @@ Without Hermes installed the catalog remains visible and every action is disable
   in-flight estimate; compression count reflects recorded compression auxiliary
   calls; model/provider breakdowns cover today's stored usage rows. No guaranteed
   cross-version schema contract is claimed beyond the guarded queries.
+- Sessions and profiles are read-only inspection surfaces. Session choices are
+  limited to the newest 200 visible sessions (excess reported explicitly), hidden
+  and archived rows are excluded, and titles/prompts/messages/raw IDs/workspaces
+  are never queried or shown. Active/inactive/completed classification uses only
+  persisted end markers and the live active-session lease registry; an untrusted
+  registry yields `Unknown`/`Unavailable`, never an inferred inactive/active
+  state. Session resume is not implemented because only interactive/TTY,
+  attach/ticket or WebSocket RPC resume paths were found. Profile selection is
+  inspection-only; profile switching (`hermes profile use`) and any CLI mutation
+  are excluded. Profile model/provider parsing supports simple `config.yaml`
+  `model` mappings; unsupported YAML forms become `Unavailable`. The generic
+  choice dialog now offers a group filter in addition to search (reused by all
+  adapters).
 - Scheduled jobs are read from the guarded local cron store in read-only mode;
   only safe job metadata, execution ledger status/error/delivery fields and
   scheduler liveness are displayed. Stored prompts, scripts, origins/chat IDs,
@@ -692,7 +871,15 @@ rejection, pre-action/manual-vs-scheduled execution verification, stale job
 selection rejection, worker-cleanup, explicit large-inventory truncation,
 prompt-derived-name and URL-credential redaction, fast/overlapping notice races,
 revision-tracked identical completion notices, DST-safe dual-bound day accounting
-and exact missing/null/empty model rollback with concurrent-change detection, and
-the 1000×800 Scheduled Jobs page fit/scroll/personal-panel check. Model
+and exact missing/null/empty model rollback with concurrent-change detection,
+read-only session listing/order/active-inactive-completed classification with
+liveness-checked active leases, selected-session metrics parity and privacy,
+session/profile truncation and unavailable/insecure schema handling, guarded
+profile discovery/current-profile resolution/sticky active_profile/named-home
+detection, safe model/provider parsing and malformed-config degradation,
+inspection-only selection preserving files/CLI/environment, generic choice group
+filtering, responsive reflow of Sessions and Profiles pages at 730×650 and
+1000×800 in both skins, and the 1000×800 Scheduled Jobs page
+fit/scroll/personal-panel check. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

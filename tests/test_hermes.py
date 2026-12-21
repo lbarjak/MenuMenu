@@ -23,9 +23,12 @@ from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TR
                                      ACTIVITY_VALUES_IDS, CHOICE_ACTIONS, CHOOSE_ACTION,
                                      CONTROL_ACTION, DISABLE_JOB_ACTION, ENABLE_JOB_ACTION,
                                      FAVORITE_ACTION, JOBS_ACTION, JOBS_STATE_IDS,
-                                     MODEL_STATE_IDS, MODELS_ACTION, RUN_JOB_ACTION,
-                                     SNAPSHOT_TTL, STATE_FIELDS, USAGE_ACTION,
-                                     USAGE_STATE_IDS, VERSION_ACTION, HermesAdapter)
+                                     MODEL_STATE_IDS, MODELS_ACTION, PROFILES_ACTION,
+                                     PROFILES_STATE_IDS, RUN_JOB_ACTION, SELECT_PROFILE_ACTION,
+                                     SELECT_SESSION_ACTION, SESSIONS_ACTION,
+                                     SESSIONS_STATE_IDS, SNAPSHOT_TTL, STATE_FIELDS,
+                                     USAGE_ACTION, USAGE_STATE_IDS, VERSION_ACTION,
+                                     HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -290,6 +293,91 @@ def wait_for_usage_worker(adapter: HermesAdapter, timeout: float = 5.0) -> None:
             raise AssertionError("Usage worker did not finish.")
 
 
+def hashlib_sha(value: str) -> str:
+    import hashlib
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def wait_for_sessions(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._sessions_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._sessions_lock:
+            loaded = adapter._sessions_loaded
+            loading = adapter._sessions_loading
+        if loading:
+            time.sleep(0.02)
+            continue
+        if not loaded:
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        values = dict(snapshot.values)
+        if all(key in values and values[key] not in {"Loading...", "Not loaded"}
+               for key in SESSIONS_STATE_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Sessions did not finish loading.")
+
+
+def wait_for_profiles(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._profiles_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._profiles_lock:
+            loaded = adapter._profiles_loaded
+            loading = adapter._profiles_loading
+        if loading:
+            time.sleep(0.02)
+            continue
+        if not loaded:
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        values = dict(snapshot.values)
+        if all(key in values and values[key] not in {"Loading...", "Not loaded"}
+               for key in PROFILES_STATE_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Profiles did not finish loading.")
+
+
+def write_active_sessions(home: Path, entries: list[dict], *, file_mode: int = 0o660):
+    runtime = home / "runtime"
+    runtime.mkdir(exist_ok=True, mode=0o770)
+    runtime.chmod(0o770)
+    path = runtime / "active_sessions.json"
+    path.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+    path.chmod(file_mode)
+    return path
+
+
+def write_profile_fixture(root: Path, name: str, config_text: str | None):
+    profile_dir = root / "profiles" / name if name != "default" else root
+    profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if name != "default":
+        (root / "profiles").mkdir(parents=True, exist_ok=True)
+        (root / "profiles").chmod(0o775)
+    if config_text is not None:
+        (profile_dir / "config.yaml").write_text(config_text, encoding="utf-8")
+        (profile_dir / "config.yaml").chmod(0o600)
+    return profile_dir
+
+
 def write_usage_database(home: Path, sessions: list[dict], model_usage: list[dict]) -> Path:
     database = home / "state.db"
     if database.exists():
@@ -298,11 +386,13 @@ def write_usage_database(home: Path, sessions: list[dict], model_usage: list[dic
     connection.executescript("""
         CREATE TABLE sessions (
             id TEXT PRIMARY KEY, source TEXT, model TEXT, started_at REAL,
-            last_activity_at REAL, input_tokens INTEGER, output_tokens INTEGER,
+            last_activity_at REAL, ended_at REAL, end_reason TEXT,
+            billing_provider TEXT, input_tokens INTEGER, output_tokens INTEGER,
             cache_read_tokens INTEGER, cache_write_tokens INTEGER,
             estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT,
-            model_config TEXT, archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0,
-            api_call_count INTEGER DEFAULT 0
+            model_config TEXT, title TEXT, display_name TEXT, session_key TEXT,
+            chat_id TEXT, cwd TEXT, archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0,
+            pinned INTEGER DEFAULT 0, api_call_count INTEGER DEFAULT 0
         );
         CREATE TABLE session_model_usage (
             session_id TEXT, model TEXT, billing_provider TEXT, task TEXT,
@@ -312,16 +402,24 @@ def write_usage_database(home: Path, sessions: list[dict], model_usage: list[dic
     """)
     for row in sessions:
         values = {
-            "id": row["id"], "source": "local", "model": row.get("model"),
+            "id": row["id"], "source": row.get("source", "local"),
+            "model": row.get("model"),
             "started_at": row.get("started_at"), "last_activity_at": row.get("last_activity_at"),
+            "ended_at": row.get("ended_at"), "end_reason": row.get("end_reason"),
+            "billing_provider": row.get("billing_provider"),
             "input_tokens": row.get("input_tokens"), "output_tokens": row.get("output_tokens"),
             "cache_read_tokens": row.get("cache_read_tokens"),
             "cache_write_tokens": row.get("cache_write_tokens"),
             "estimated_cost_usd": row.get("estimated_cost_usd"),
             "actual_cost_usd": row.get("actual_cost_usd"),
             "cost_status": row.get("cost_status"),
-            "model_config": row.get("model_config"), "archived": row.get("archived", 0),
-            "hidden": row.get("hidden", 0), "api_call_count": row.get("api_call_count", 0),
+            "model_config": row.get("model_config"),
+            "title": row.get("title"), "display_name": row.get("display_name"),
+            "session_key": row.get("session_key"), "chat_id": row.get("chat_id"),
+            "cwd": row.get("cwd"),
+            "archived": row.get("archived", 0),
+            "hidden": row.get("hidden", 0), "pinned": row.get("pinned", 0),
+            "api_call_count": row.get("api_call_count", 0),
         }
         columns = ", ".join(values)
         marks = ", ".join("?" for _ in values)
@@ -483,15 +581,17 @@ class HermesCatalogTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 11)
+        self.assertEqual(len(ACTIONS), 15)
         self.assertEqual({action.id for action in catalog.actions},
                          {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                           CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION, USAGE_ACTION,
                           JOBS_ACTION, ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
-                          RUN_JOB_ACTION})
+                          RUN_JOB_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION,
+                          PROFILES_ACTION, SELECT_PROFILE_ACTION})
         self.assertEqual({action.id for action in catalog.actions if action.kind == "choice"},
                          {CHOOSE_ACTION, FAVORITE_ACTION, ENABLE_JOB_ACTION,
-                          DISABLE_JOB_ACTION, RUN_JOB_ACTION})
+                          DISABLE_JOB_ACTION, RUN_JOB_ACTION, SELECT_SESSION_ACTION,
+                          SELECT_PROFILE_ACTION})
         favorite_action = next(action for action in catalog.actions if action.id == FAVORITE_ACTION)
         self.assertTrue(favorite_action.favorites_only)
         self.assertTrue(all(action.category for action in catalog.actions))
@@ -502,7 +602,8 @@ class HermesCatalogTests(unittest.TestCase):
                           "hermes_agent_state", "hermes_work_units",
                           "hermes_current_activity", "hermes_elapsed",
                           "hermes_pending_approvals", "hermes_last_activity",
-                          "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS])
+                          "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS,
+                          *SESSIONS_STATE_IDS, *PROFILES_STATE_IDS])
         activity_fields = {field.id: field for field in catalog.state_fields}
         self.assertIn(("Working", "info"), activity_fields["hermes_agent_state"].tone_map)
         self.assertIn(("Error", "danger"), activity_fields["hermes_agent_state"].tone_map)
@@ -519,8 +620,8 @@ class HermesCatalogTests(unittest.TestCase):
             self.assertTrue(activity_fields[field_id].label.startswith("Started today:"),
                             activity_fields[field_id].label)
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 7)
-        self.assertEqual(len(taxonomy.placements), 14)
+        self.assertEqual(len(taxonomy.categories), 9)
+        self.assertEqual(len(taxonomy.placements), 18)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
         for action_id in (CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION):
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
@@ -539,6 +640,22 @@ class HermesCatalogTests(unittest.TestCase):
         self.assertEqual(set(USAGE_STATE_IDS), set(usage_action.related_state_fields))
         self.assertEqual(taxonomy.path("hermes-usage"), ("Usage & Context",))
         self.assertEqual(taxonomy.path("hermes-jobs"), ("Scheduled Jobs",))
+        self.assertEqual(taxonomy.path("hermes-sessions"), ("Sessions",))
+        self.assertEqual(taxonomy.path("hermes-profiles"), ("Profiles",))
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(SESSIONS_ACTION)},
+                         {"hermes-sessions"})
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(SELECT_SESSION_ACTION)},
+                         {"hermes-sessions"})
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(PROFILES_ACTION)},
+                         {"hermes-profiles"})
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(SELECT_PROFILE_ACTION)},
+                         {"hermes-profiles"})
+        sessions_action = next(action for action in catalog.actions
+                               if action.id == SESSIONS_ACTION)
+        self.assertEqual(set(SESSIONS_STATE_IDS), set(sessions_action.related_state_fields))
+        profiles_action = next(action for action in catalog.actions
+                               if action.id == PROFILES_ACTION)
+        self.assertEqual(set(PROFILES_STATE_IDS), set(profiles_action.related_state_fields))
         for job_action_id in (JOBS_ACTION, ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
                               RUN_JOB_ACTION):
             self.assertEqual({p.category_id for p in taxonomy.placements_for(job_action_id)},
@@ -571,7 +688,9 @@ class HermesCatalogTests(unittest.TestCase):
                                        FAVORITE_ACTION: None, ACTIVITY_ACTION: None,
                                        USAGE_ACTION: None, JOBS_ACTION: None,
                                        ENABLE_JOB_ACTION: None, DISABLE_JOB_ACTION: None,
-                                       RUN_JOB_ACTION: None})
+                                       RUN_JOB_ACTION: None, SESSIONS_ACTION: None,
+                                       SELECT_SESSION_ACTION: None, PROFILES_ACTION: None,
+                                       SELECT_PROFILE_ACTION: None})
         self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
                                             MODELS_ACTION: "model_config",
                                             CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice",
@@ -579,12 +698,17 @@ class HermesCatalogTests(unittest.TestCase):
                                             USAGE_ACTION: "usage", JOBS_ACTION: "jobs",
                                             ENABLE_JOB_ACTION: "job_action",
                                             DISABLE_JOB_ACTION: "job_action",
-                                            RUN_JOB_ACTION: "job_action"})
+                                            RUN_JOB_ACTION: "job_action",
+                                            SESSIONS_ACTION: "sessions",
+                                            SELECT_SESSION_ACTION: "choice",
+                                            PROFILES_ACTION: "profiles",
+                                            SELECT_PROFILE_ACTION: "choice"})
         self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION,
                                                     ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
-                                                    RUN_JOB_ACTION}))
+                                                    RUN_JOB_ACTION, SELECT_SESSION_ACTION,
+                                                    SELECT_PROFILE_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 40)
+        self.assertEqual(len(STATE_FIELDS), 62)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
@@ -621,12 +745,14 @@ class HermesCliTests(unittest.TestCase):
 
     def test_cli_actions_remain_usable_while_gateway_is_offline(self):
         binary = self.fake_version()
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, auto_refresh_models=False)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                auto_refresh_models=False, auto_refresh_profiles=False)
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
         self.assertEqual(snapshot.enabled, frozenset({VERSION_ACTION, CONTROL_ACTION,
                                                       MODELS_ACTION, CHOOSE_ACTION,
-                                                      FAVORITE_ACTION, JOBS_ACTION}))
+                                                      FAVORITE_ACTION, JOBS_ACTION,
+                                                      PROFILES_ACTION, SELECT_PROFILE_ACTION}))
         self.assertEqual(snapshot.connection_label, "Hermes CLI available — gateway offline")
         waited_values = wait_for_version(adapter)
         self.assertEqual(waited_values, {
@@ -639,6 +765,8 @@ class HermesCliTests(unittest.TestCase):
             "hermes_completion_status": "Unavailable",
             **{key: "Unavailable" for key in USAGE_STATE_IDS},
             **EMPTY_JOBS_VALUES,
+            **{key: "Unavailable" for key in SESSIONS_STATE_IDS},
+            **{key: "Not loaded" for key in PROFILES_STATE_IDS},
             "hermes_default_model": "Not loaded", "hermes_provider": "Not loaded",
             "hermes_reasoning": "Not loaded", "hermes_fallbacks": "Not loaded",
         })
@@ -775,11 +903,13 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_gateway_indicators_and_read_only_actions(self):
         with FakeGateway(self.home) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_profiles=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION,
-                                                           JOBS_ACTION}))
+                                                           JOBS_ACTION, PROFILES_ACTION,
+                                                           SELECT_PROFILE_ACTION}))
             self.assertEqual(snapshot.connection_label, "Connected — gateway running")
             values = wait_for_activity(adapter)
             self.assertEqual(values, {
@@ -792,6 +922,8 @@ class HermesGatewayTests(unittest.TestCase):
                 "hermes_completion_status": "No active work",
                 **{key: "Unavailable" for key in USAGE_STATE_IDS},
                 **EMPTY_JOBS_VALUES,
+                **{key: "Unavailable" for key in SESSIONS_STATE_IDS},
+                **{key: "Not loaded" for key in PROFILES_STATE_IDS},
                 "hermes_default_model": "Unavailable", "hermes_provider": "Unavailable",
                 "hermes_reasoning": "Unavailable", "hermes_fallbacks": "Unavailable",
             })
@@ -829,7 +961,9 @@ class HermesGatewayTests(unittest.TestCase):
             self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION,
                                                             VERSION_ACTION,
                                                             MODELS_ACTION, CHOOSE_ACTION,
-                                                            FAVORITE_ACTION, JOBS_ACTION}))
+                                                            FAVORITE_ACTION, JOBS_ACTION,
+                                                            PROFILES_ACTION,
+                                                            SELECT_PROFILE_ACTION}))
             self.assertEqual(snapshot.values["hermes_version"], "1.2.3")
             self.assertTrue(adapter.invoke(VERSION_ACTION).ok)
             self.assertEqual(adapter.invoke(VERSION_ACTION).message, "Hermes 9.9.9")
@@ -1188,7 +1322,8 @@ class HermesModelTests(unittest.TestCase):
         first = adapter.snapshot()
         self.assertTrue(first.connected)
         self.assertEqual(first.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                                                   CHOOSE_ACTION, FAVORITE_ACTION, JOBS_ACTION}))
+                                                   CHOOSE_ACTION, FAVORITE_ACTION, JOBS_ACTION,
+                                                   PROFILES_ACTION, SELECT_PROFILE_ACTION}))
         self.assertEqual(first.connection_label, "Hermes CLI available — gateway offline")
         values = wait_for_models(adapter)
         self.assertEqual(values["hermes_default_model"], "default/model")
@@ -2830,6 +2965,435 @@ class HermesModelRollbackReliabilityTests(unittest.TestCase):
         self.assertEqual(self.read_state().get("api_mode"), "external-mode")
 
 
+class HermesSessionsProfilesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.counter = 0
+
+    def new_home(self):
+        self.counter += 1
+        home = self.root / f"home-{self.counter}"
+        home.mkdir(mode=0o700)
+        return home
+
+    def session_fixture(self):
+        home = self.new_home()
+        now = time.time()
+        raw_active = "raw-session-id-private-active-0001"
+        raw_inactive = "raw-session-id-private-open-0002"
+        raw_completed = "raw-session-id-private-done-0003"
+        raw_hidden = "raw-session-id-private-hidden-0004"
+        raw_archived = "raw-session-id-private-archive-0005"
+        config = json.dumps({
+            "_usage_anchor": {"prompt_tokens": 500, "completion_tokens": 100},
+            "_context_route": {"context_length": 1000},
+            "api_key": "sk-secret-model-config-key",
+            "base_url": "https://user:pass@example.invalid/v1",
+        })
+        sessions = [
+            {"id": raw_active, "source": "cli", "model": "model-alpha",
+             "billing_provider": "prov-a", "started_at": now - 100,
+             "last_activity_at": now - 10, "input_tokens": 1000, "output_tokens": 200,
+             "cache_read_tokens": 30, "cache_write_tokens": 40,
+             "estimated_cost_usd": 0.12, "cost_status": "estimated",
+             "model_config": config, "title": "Private title active",
+             "session_key": "private-session-key-alpha", "chat_id": "private-chat-id",
+             "cwd": "/home/private/project-alpha"},
+            {"id": raw_inactive, "source": "desktop", "model": "model-beta",
+             "billing_provider": "prov-b", "started_at": now - 300,
+             "last_activity_at": now - 200, "input_tokens": 50, "output_tokens": 5,
+             "cache_read_tokens": 0, "cache_write_tokens": 0,
+             "estimated_cost_usd": 0.0, "cost_status": "estimated",
+             "model_config": "{}", "title": "Private title open"},
+            {"id": raw_completed, "source": "telegram", "model": "model-gamma",
+             "billing_provider": "prov-c", "started_at": now - 1000,
+             "last_activity_at": now - 900, "ended_at": now - 800,
+             "end_reason": "tui_close", "input_tokens": 5, "output_tokens": 1,
+             "cache_read_tokens": 1, "cache_write_tokens": 1,
+             "estimated_cost_usd": 0.05, "actual_cost_usd": 0.03,
+             "cost_status": "actual", "model_config": "{}",
+             "title": "Private title completed"},
+            {"id": raw_hidden, "source": "cli", "model": "hidden-model",
+             "started_at": now - 50, "last_activity_at": now - 5,
+             "input_tokens": 999, "output_tokens": 999, "hidden": 1,
+             "title": "Hidden private title"},
+            {"id": raw_archived, "source": "cli", "model": "archived-model",
+             "started_at": now - 60, "last_activity_at": now - 6,
+             "input_tokens": 888, "output_tokens": 888, "archived": 1,
+             "title": "Archived private title"},
+        ]
+        usage = [
+            {"session_id": raw_active, "model": "model-alpha", "billing_provider": "prov-a",
+             "task": "compression", "api_call_count": 2, "input_tokens": 10,
+             "output_tokens": 2, "cache_read_tokens": 1, "cache_write_tokens": 1},
+            {"session_id": raw_active, "model": "model-alpha", "billing_provider": "prov-a",
+             "task": "", "api_call_count": 3, "input_tokens": 30,
+             "output_tokens": 5, "cache_read_tokens": 2, "cache_write_tokens": 2},
+            {"session_id": raw_completed, "model": "model-gamma",
+             "billing_provider": "prov-c", "task": "", "api_call_count": 1,
+             "input_tokens": 5, "output_tokens": 1, "cache_read_tokens": 1,
+             "cache_write_tokens": 1},
+        ]
+        database = write_usage_database(home, sessions, usage)
+        registry = write_active_sessions(home, [
+            {"lease_id": "lease-active", "session_id": raw_active, "pid": os.getpid(),
+             "surface": "cli", "started_at": now - 50},
+            {"lease_id": "lease-dead", "session_id": raw_inactive, "pid": 999999,
+             "surface": "desktop", "started_at": now - 40},
+        ])
+        refs = {name: hashlib_sha(raw)[:12] for name, raw in (
+            ("active", raw_active), ("inactive", raw_inactive),
+            ("completed", raw_completed), ("hidden", raw_hidden),
+            ("archived", raw_archived))}
+        return home, database, registry, refs, {
+            "active": raw_active, "inactive": raw_inactive, "completed": raw_completed,
+            "hidden": raw_hidden, "archived": raw_archived, "now": now,
+        }
+
+    def test_sessions_list_order_active_state_choices_and_selected_metrics(self):
+        home, database, registry, refs, raw = self.session_fixture()
+        db_before = database.read_bytes()
+        registry_before = registry.read_bytes()
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_profiles=False)
+            values = wait_for_sessions(adapter)
+            self.assertEqual(values["hermes_sessions_overview"],
+                             "3 sessions · 1 active · 1 inactive · 1 completed")
+            self.assertIn(f"ref {refs['active']}", values["hermes_sessions_active"])
+            self.assertNotIn(f"ref {refs['inactive']}", values["hermes_sessions_active"])
+            listing = values["hermes_sessions_list"]
+            self.assertIn(f"ref {refs['active']}", listing)
+            self.assertIn(f"ref {refs['inactive']}", listing)
+            self.assertLess(listing.index(f"ref {refs['active']}"),
+                            listing.index(f"ref {refs['inactive']}"))
+            self.assertIn("+1 more older", listing)
+            self.assertEqual(values["hermes_sessions_selected"], "None selected")
+            self.assertNotIn("hidden-model", listing)
+            self.assertNotIn("archived-model", listing)
+            choices = adapter.choices(SELECT_SESSION_ACTION)
+            self.assertEqual([choice.id for choice in choices],
+                             [refs["active"], refs["inactive"], refs["completed"]])
+            self.assertIn("Active", choices[0].group)
+            self.assertIn("Inactive", choices[1].group)
+            self.assertIn("Completed", choices[2].group)
+            self.assertIn("model-alpha", choices[0].label)
+            self.assertIn("prov-a", choices[0].detail)
+            combined = repr(values) + repr(choices)
+            for secret in (raw["active"], raw["inactive"], raw["completed"],
+                           raw["hidden"], raw["archived"], "Private title",
+                           "private-session-key", "private-chat-id",
+                           "/home/private/", "sk-secret-model-config-key",
+                           "user:pass@"):
+                self.assertNotIn(secret, combined)
+            result = adapter.invoke_choice(SELECT_SESSION_ACTION, refs["active"])
+            self.assertTrue(result.ok)
+            self.assertIn(refs["active"], result.message)
+            self.assertNotIn(raw["active"], result.message)
+            values = adapter.snapshot().values
+            self.assertIn(f"ref {refs['active']} · cli · started", values["hermes_sessions_selected"])
+            self.assertEqual(values["hermes_sessions_selected_state"],
+                             "Active — currently active")
+            self.assertIn("Last activity", values["hermes_sessions_selected_activity"])
+            self.assertEqual(values["hermes_sessions_selected_model"], "model-alpha · prov-a")
+            self.assertEqual(values["hermes_sessions_selected_input_tokens"], "1,000")
+            self.assertEqual(values["hermes_sessions_selected_output_tokens"], "200")
+            self.assertEqual(values["hermes_sessions_selected_cached_tokens"], "70")
+            self.assertEqual(values["hermes_sessions_selected_cost_estimated"], "~$0.12")
+            self.assertEqual(values["hermes_sessions_selected_cost_actual"], "Unavailable")
+            self.assertEqual(values["hermes_sessions_selected_context_used"], "600 tokens")
+            self.assertEqual(values["hermes_sessions_selected_context_limit"], "1,000 tokens")
+            self.assertEqual(values["hermes_sessions_selected_context_percent"], "60%")
+            self.assertEqual(values["hermes_sessions_selected_compressions"], "2")
+            # Selecting another session updates both selected state and metric scope,
+            # while the active session fields remain distinct and unchanged.
+            result = adapter.invoke_choice(SELECT_SESSION_ACTION, refs["inactive"])
+            self.assertTrue(result.ok)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_sessions_selected_state"],
+                             "Inactive — not currently active")
+            self.assertIn(f"ref {refs['inactive']}", values["hermes_sessions_selected"])
+            self.assertIn(f"ref {refs['active']}", values["hermes_sessions_active"])
+            self.assertEqual(values["hermes_sessions_selected_input_tokens"], "50")
+            self.assertEqual(values["hermes_sessions_selected_compressions"], "Unavailable")
+            result = adapter.invoke_choice(SELECT_SESSION_ACTION, refs["completed"])
+            self.assertTrue(result.ok)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_sessions_selected_state"], "Completed — ended")
+            self.assertEqual(values["hermes_sessions_selected_cost_actual"], "$0.03")
+            self.assertEqual(values["hermes_sessions_selected_cost_estimated"], "~$0.05")
+            self.assertEqual(values["hermes_sessions_selected_compressions"], "0")
+            self.assertEqual(database.read_bytes(), db_before)
+            self.assertEqual(registry.read_bytes(), registry_before)
+
+    def test_active_registry_dead_entries_and_unavailable_state(self):
+        home, database, registry, refs, raw = self.session_fixture()
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_profiles=False)
+            wait_for_sessions(adapter)
+            self.assertTrue(adapter.invoke_choice(SELECT_SESSION_ACTION, refs["inactive"]).ok)
+            self.assertEqual(adapter.snapshot().values["hermes_sessions_selected_state"],
+                             "Inactive — not currently active")
+            registry.chmod(0o666)
+            adapter.invoke(SESSIONS_ACTION)
+            adapter._sessions_thread.join(3)
+            values = wait_for_sessions(adapter)
+            self.assertIn("active status Unavailable", values["hermes_sessions_overview"])
+            self.assertEqual(values["hermes_sessions_active"], "Unavailable")
+            self.assertEqual(values["hermes_sessions_selected_state"],
+                             "Unknown — active status unavailable")
+
+    def test_sessions_background_loading_and_refresh_do_not_block_snapshot(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        home, database, registry, refs, raw = self.session_fixture()
+        started, release = threading.Event(), threading.Event()
+        original = adapter_module._read_sessions_store
+
+        def slow_read(path, selected_id=None, now_epoch=None):
+            started.set()
+            release.wait(2)
+            return original(path, selected_id, now_epoch)
+
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_sessions=True, auto_refresh_models=False,
+                                    auto_refresh_activity=False, auto_refresh_usage=False,
+                                    auto_refresh_jobs=False, auto_refresh_profiles=False)
+            with patch.object(adapter_module, "_read_sessions_store", side_effect=slow_read):
+                snapshot = adapter.snapshot()
+                self.assertEqual(snapshot.values["hermes_sessions_overview"], "Loading...")
+                self.assertTrue(started.wait(2))
+                release.set()
+                adapter._sessions_thread.join(2)
+            values = wait_for_sessions(adapter)
+            self.assertIn("3 sessions", values["hermes_sessions_overview"])
+            self.assertEqual(len(adapter.choices(SELECT_SESSION_ACTION)), 3)
+        # Explicit refresh with auto-refresh disabled uses the sequenced notice path.
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_sessions=False, auto_refresh_models=False,
+                                    auto_refresh_activity=False, auto_refresh_usage=False,
+                                    auto_refresh_jobs=False, auto_refresh_profiles=False)
+            self.assertEqual(adapter.snapshot().values["hermes_sessions_overview"], "Not loaded")
+            result = adapter.invoke(SESSIONS_ACTION)
+            self.assertEqual(result.message, "Refreshing sessions...")
+            adapter._sessions_thread.join(3)
+            self.assertEqual(adapter.snapshot().notice, "Sessions refreshed.")
+
+    def test_sessions_truncation_explicit_and_unavailable_database(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        home = self.new_home()
+        now = time.time()
+        sessions = [
+            {"id": f"session-raw-id-{index:03d}", "source": "cli", "model": f"m{index}",
+             "billing_provider": "prov", "started_at": now - index * 10,
+             "last_activity_at": now - index, "input_tokens": index,
+             "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+             "cost_status": "estimated", "estimated_cost_usd": 0.0}
+            for index in range(5)
+        ]
+        write_usage_database(home, sessions, [])
+        with FakeGateway(home):
+            with patch.object(adapter_module, "MAX_SESSION_ROWS", 2):
+                adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                        auto_refresh_models=False, auto_refresh_activity=False,
+                                        auto_refresh_usage=False, auto_refresh_jobs=False,
+                                        auto_refresh_profiles=False)
+                values = wait_for_sessions(adapter)
+                self.assertIn("5 sessions (2 newest inspected)", values["hermes_sessions_overview"])
+                choices = adapter.choices(SELECT_SESSION_ACTION)
+                self.assertEqual(len(choices), 3)
+                self.assertEqual(choices[-1].id, "__truncated__")
+                self.assertIn("3 older sessions not listed", choices[-1].label)
+                self.assertTrue(adapter.invoke_choice(SELECT_SESSION_ACTION, "__truncated__").ok is False)
+        (home / "state.db").chmod(0o666)
+        with FakeGateway(home):
+            adapter = HermesAdapter(home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_profiles=False)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_sessions_overview"], "Unavailable")
+            self.assertEqual(adapter.choices(SELECT_SESSION_ACTION), ())
+
+    def profile_fixture(self):
+        root = self.new_home()
+        write_profile_fixture(root, "default", (
+            "model:\n  default: model-one\n  provider: prov-one\n"
+            "  base_url: https://user:pass@example.invalid/v1\n"
+            "api_key: sk-secret-default-profile-key\n"))
+        write_profile_fixture(root, "work", (
+            "model:\n  default: \"model-two\"  # quoted with comment\n"
+            "  provider: 'prov-two'\nsecret: top-secret-work-value\n"))
+        write_profile_fixture(root, "lab", "model:\n  default: model-three\n")
+        (root / ".env").write_text("API_KEY=sk-secret-root-env-value\n", encoding="utf-8")
+        (root / "profiles" / "work" / ".env").write_text(
+            "TOKEN=private-work-token-value\n", encoding="utf-8")
+        ghost = root / "profiles" / "ghost"
+        ghost.mkdir()
+        deleted = root / "profiles" / ".deleted" / "old"
+        deleted.mkdir(parents=True)
+        (deleted / "config.yaml").write_text("model:\n  default: old-model\n", encoding="utf-8")
+        return root
+
+    def test_profiles_list_current_model_provider_selection_and_privacy(self):
+        root = self.profile_fixture()
+        config_files = {path: path.read_bytes() for path in
+                        (root / "config.yaml", root / "profiles" / "work" / "config.yaml",
+                         root / "profiles" / "lab" / "config.yaml")}
+        with FakeGateway(root):
+            adapter = HermesAdapter(root, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_sessions=False)
+            values = wait_for_profiles(adapter)
+            self.assertEqual(values["hermes_profiles_overview"],
+                             "3 profiles · current: default")
+            self.assertEqual(values["hermes_profiles_current"], "default")
+            self.assertEqual(values["hermes_profiles_current_model"], "model-one · prov-one")
+            self.assertIn("default (current)", values["hermes_profiles_list"])
+            self.assertIn("work", values["hermes_profiles_list"])
+            self.assertIn("lab", values["hermes_profiles_list"])
+            self.assertNotIn("ghost", values["hermes_profiles_list"])
+            self.assertNotIn("old-model", values["hermes_profiles_list"])
+            self.assertEqual(values["hermes_profiles_selected"], "None selected")
+            choices = adapter.choices(SELECT_PROFILE_ACTION)
+            self.assertEqual([choice.id for choice in choices], ["default", "lab", "work"])
+            self.assertEqual(choices[0].group, "Current")
+            self.assertEqual(choices[1].group, "Available")
+            self.assertIn("model-three · Not set", choices[1].label)
+            combined = repr(values) + repr(choices)
+            for secret in ("sk-secret-default-profile-key", "sk-secret-root-env-value",
+                           "private-work-token-value", "top-secret-work-value",
+                           "user:pass@", "ghost", "old-model"):
+                self.assertNotIn(secret, combined)
+            self.assertTrue(adapter.invoke_choice(SELECT_PROFILE_ACTION, "work").ok)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_profiles_selected"],
+                             "work · model model-two · provider prov-two")
+            self.assertEqual(values["hermes_profiles_selected_status"],
+                             "Different from current profile — environment unchanged")
+            self.assertEqual(values["hermes_profiles_current"], "default")
+            self.assertFalse((root / "active_profile").exists())
+            self.assertTrue(adapter.invoke_choice(SELECT_PROFILE_ACTION, "default").ok)
+            self.assertEqual(adapter.snapshot().values["hermes_profiles_selected_status"],
+                             "Same as current profile")
+            for path, content in config_files.items():
+                self.assertEqual(path.read_bytes(), content)
+            self.assertFalse(self.root.joinpath("no-cli").exists())
+
+    def test_profiles_current_from_named_profile_home_and_sticky_active_profile(self):
+        root = self.profile_fixture()
+        work_home = root / "profiles" / "work"
+        with FakeGateway(work_home):
+            adapter = HermesAdapter(work_home, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_sessions=False)
+            values = wait_for_profiles(adapter)
+            self.assertEqual(values["hermes_profiles_current"], "work")
+            self.assertEqual(values["hermes_profiles_current_model"], "model-two · prov-two")
+            self.assertIn("default", values["hermes_profiles_list"])
+            self.assertEqual({choice.id for choice in adapter.choices(SELECT_PROFILE_ACTION)},
+                             {"default", "lab", "work"})
+        active_file = root / "active_profile"
+        active_file.write_text("lab\n", encoding="utf-8")
+        active_file.chmod(0o600)
+        with FakeGateway(root):
+            adapter = HermesAdapter(root, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_sessions=False)
+            values = wait_for_profiles(adapter)
+            self.assertEqual(values["hermes_profiles_current"], "lab")
+            self.assertEqual(values["hermes_profiles_current_model"], "model-three · Not set")
+            self.assertTrue(adapter.invoke_choice(SELECT_PROFILE_ACTION, "work").ok)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_profiles_selected_status"],
+                             "Different from current profile — environment unchanged")
+            self.assertEqual(values["hermes_profiles_current"], "lab")
+            self.assertEqual(active_file.read_text(encoding="utf-8"), "lab\n")
+
+    def test_profiles_background_loading_refresh_and_malformed_configs(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        root = self.profile_fixture()
+        bad = root / "profiles" / "broken"
+        bad.mkdir()
+        (bad / "config.yaml").write_bytes(b"\xff\xfe\x00broken")
+        flow = root / "profiles" / "flow"
+        flow.mkdir()
+        (flow / "config.yaml").write_text("model:\n  default: model-flow\n  provider: [bad\n",
+                                          encoding="utf-8")
+        started, release = threading.Event(), threading.Event()
+        original = adapter_module._read_profiles_store
+
+        def slow_read(home, now=None):
+            started.set()
+            release.wait(2)
+            return original(home, now)
+
+        with FakeGateway(root):
+            adapter = HermesAdapter(root, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_activity=False,
+                                    auto_refresh_usage=False, auto_refresh_jobs=False,
+                                    auto_refresh_sessions=False)
+            with patch.object(adapter_module, "_read_profiles_store", side_effect=slow_read):
+                snapshot = adapter.snapshot()
+                self.assertEqual(snapshot.values["hermes_profiles_overview"], "Loading...")
+                self.assertTrue(started.wait(2))
+                release.set()
+                adapter._profiles_thread.join(2)
+            values = wait_for_profiles(adapter)
+            self.assertEqual(values["hermes_profiles_overview"], "5 profiles · current: default")
+            choices = {choice.id: choice for choice in adapter.choices(SELECT_PROFILE_ACTION)}
+            self.assertIn("Unavailable · Unavailable", choices["broken"].label)
+            self.assertIn("model-flow · Unavailable", choices["flow"].label)
+            self.assertTrue(adapter.invoke_choice(SELECT_PROFILE_ACTION, "broken").ok)
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_profiles_selected"],
+                             "broken · model Unavailable · provider Unavailable")
+        with FakeGateway(root):
+            adapter = HermesAdapter(root, binary=self.root / "no-cli", snapshot_ttl=0,
+                                    auto_refresh_profiles=False, auto_refresh_models=False,
+                                    auto_refresh_activity=False, auto_refresh_usage=False,
+                                    auto_refresh_jobs=False, auto_refresh_sessions=False)
+            self.assertEqual(adapter.snapshot().values["hermes_profiles_current"], "Not loaded")
+            result = adapter.invoke(PROFILES_ACTION)
+            self.assertEqual(result.message, "Refreshing profiles...")
+            adapter._profiles_thread.join(3)
+            self.assertEqual(adapter.snapshot().notice, "Profiles refreshed.")
+
+    def test_profiles_truncation_explicit(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        root = self.new_home()
+        write_profile_fixture(root, "default", "model:\n  default: m0\n  provider: p0\n")
+        for index in range(1, 5):
+            write_profile_fixture(root, f"extra{index}",
+                                  f"model:\n  default: m{index}\n  provider: p{index}\n")
+        with FakeGateway(root):
+            with patch.object(adapter_module, "MAX_PROFILE_ROWS", 2):
+                adapter = HermesAdapter(root, binary=self.root / "no-cli", snapshot_ttl=0,
+                                        auto_refresh_models=False, auto_refresh_activity=False,
+                                        auto_refresh_usage=False, auto_refresh_jobs=False,
+                                        auto_refresh_sessions=False)
+                values = wait_for_profiles(adapter)
+                self.assertIn("more not inspected", values["hermes_profiles_overview"])
+                choices = adapter.choices(SELECT_PROFILE_ACTION)
+                self.assertEqual(choices[-1].id, "__truncated__")
+                self.assertIn("profiles not listed", choices[-1].label)
+
+
 class HermesGuiTests(unittest.TestCase):
     def setUp(self):
         assert tk is not None, "Tkinter is unavailable"
@@ -2897,7 +3461,8 @@ class HermesGuiTests(unittest.TestCase):
                               "hermes_agent_state", "hermes_work_units",
                               "hermes_current_activity", "hermes_elapsed",
                               "hermes_pending_approvals", "hermes_last_activity",
-                              "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS])
+                              "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS,
+                         *SESSIONS_STATE_IDS, *PROFILES_STATE_IDS])
             self.root.geometry("780x540")
             self.root.update()
             window.open_catalog_node("indicators", "hermes")
@@ -2906,7 +3471,8 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn(indicators_key, window.workspace.tabs)
             self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
-            self.assertEqual(len(indicators_panel.groups[0].controls), 40)
+            self.assertEqual(len(indicators_panel.groups[0].controls),
+                             min(len(nodes["indicators"][1]), 50))
             for index, field in enumerate(indicators_panel.groups[0].controls):
                 widget = indicator_widgets[field.id]
                 target = widget.master if field.binding == "hermes_context_percent" else widget
@@ -3234,6 +3800,130 @@ class HermesGuiTests(unittest.TestCase):
             self.assertEqual(view.widgets["scheduler"].cget("text"), "Running")
             self.assertEqual(str(view.widgets["scheduler"].cget("foreground")),
                              window.palette.success)
+
+    def test_sessions_and_profiles_pages_keep_info_together_and_reflow(self):
+        from tkinter import ttk
+        from menumenu.ui import ChoiceActionDialog
+
+        now = time.time()
+        sessions = [
+            {"id": "raw-gui-session-active", "source": "cli", "model": "model-alpha",
+             "billing_provider": "prov-a", "started_at": now - 60,
+             "last_activity_at": now - 10, "input_tokens": 100, "output_tokens": 20,
+             "cache_read_tokens": 1, "cache_write_tokens": 2,
+             "estimated_cost_usd": 0.01, "cost_status": "estimated", "model_config": "{}"},
+            {"id": "raw-gui-session-old", "source": "desktop", "model": "model-beta",
+             "billing_provider": "prov-b", "started_at": now - 500,
+             "last_activity_at": now - 400, "ended_at": now - 300, "end_reason": "closed",
+             "input_tokens": 5, "output_tokens": 1, "cache_read_tokens": 0,
+             "cache_write_tokens": 0, "estimated_cost_usd": 0.0,
+             "cost_status": "estimated", "model_config": "{}"},
+        ]
+        write_usage_database(self.home, sessions, [])
+        write_active_sessions(self.home, [
+            {"lease_id": "gui-lease", "session_id": "raw-gui-session-active",
+             "pid": os.getpid(), "surface": "cli", "started_at": now - 50}])
+        write_profile_fixture(self.home, "default",
+                              "model:\n  default: model-one\n  provider: prov-one\n")
+        write_profile_fixture(self.home, "work",
+                              "model:\n  default: model-two\n  provider: prov-two\n")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.dir / "missing",
+                                    snapshot_ttl=0, auto_refresh_models=False,
+                                    auto_refresh_activity=False, auto_refresh_usage=False,
+                                    auto_refresh_jobs=False)
+            wait_for_sessions(adapter)
+            wait_for_profiles(adapter)
+            session_choices = adapter.choices(SELECT_SESSION_ACTION)
+            profile_choices = adapter.choices(SELECT_PROFILE_ACTION)
+            self.assertTrue(adapter.invoke_choice(SELECT_SESSION_ACTION,
+                                                  session_choices[0].id).ok)
+            self.assertTrue(adapter.invoke_choice(SELECT_PROFILE_ACTION, "work").ok)
+            window = PanelWindow(self.root, self.dir / "sp-panel.json",
+                                 self.dir / "sp-preferences.json",
+                                 applications=(Application("Hermes Agent", adapter),))
+            window.open_catalog("hermes")
+            nodes = window.catalog_nodes["hermes"]
+            self.assertIn("category:hermes-sessions", nodes)
+            self.assertIn("category:hermes-profiles", nodes)
+            self.assertIn("placement:p-refresh-sessions-sessions", nodes)
+            self.assertIn("placement:p-select-session-sessions", nodes)
+            self.assertIn("placement:p-refresh-profiles-profiles", nodes)
+            self.assertIn("placement:p-select-profile-profiles", nodes)
+            # Existing Usage & Context category stays present and unchanged.
+            self.assertIn("category:hermes-usage", nodes)
+            for width, height in ((730, 650), (1000, 800), (760, 680)):
+                self.root.geometry(f"{width}x{height}")
+                self.root.update_idletasks()
+                self.root.update()
+                for skin in ("dark", "light"):
+                    window.skin_id.set(skin)
+                    window.change_skin()
+                    self.root.update()
+                    for node_id, required in (
+                        ("category:hermes-sessions",
+                         (SESSIONS_ACTION, SELECT_SESSION_ACTION,
+                          "hermes_sessions_overview", "hermes_sessions_active",
+                          "hermes_sessions_selected", "hermes_sessions_selected_state",
+                          "hermes_sessions_selected_input_tokens",
+                          "hermes_sessions_selected_context_percent")),
+                        ("category:hermes-profiles",
+                         (PROFILES_ACTION, SELECT_PROFILE_ACTION,
+                          "hermes_profiles_overview", "hermes_profiles_current",
+                          "hermes_profiles_selected", "hermes_profiles_selected_status")),
+                    ):
+                        window.open_catalog_node(node_id, "hermes")
+                        self.root.update_idletasks()
+                        self.root.update()
+                        key = f"catalog:hermes:{node_id}"
+                        panel, widgets = window.catalog_views[key]
+                        bindings = [control.binding for control in panel.groups[0].controls]
+                        for binding in required:
+                            self.assertIn(binding, bindings)
+                        self.assertTrue(widgets)
+                        canvas = window.catalog_canvases[key]
+                        self.assertTrue(canvas.cget("yscrollcommand"))
+                        bbox = canvas.bbox("all")
+                        self.assertIsNotNone(bbox)
+                        if bbox[3] - bbox[1] > canvas.winfo_height():
+                            self.assertLess(canvas.yview()[1], 1.0)
+                            canvas.yview_scroll(2, "units")
+                            self.root.update()
+                            self.assertGreater(canvas.yview()[0], 0.0)
+                            canvas.yview_moveto(0)
+                        page = window.workspace.tabs[key].page
+                        self.assertLessEqual(canvas.winfo_width() + 24,
+                                             page.winfo_width() + 24)
+            # Generic choice dialogs are searchable and filter by group.
+            session_dialog = ChoiceActionDialog(
+                self.root, "Inspect session...", session_choices, (), lambda entries: None)
+            self.addCleanup(lambda: session_dialog.destroy()
+                            if session_dialog.winfo_exists() else None)
+            self.root.update_idletasks()
+            self.assertEqual([choice.id for choice in session_dialog._rows.values()],
+                             [choice.id for choice in session_choices])
+            session_dialog.query.set(session_choices[0].id)
+            self.assertEqual([choice.id for choice in session_dialog._rows.values()],
+                             [session_choices[0].id])
+            session_dialog.query.set("")
+            session_dialog.group_filter.set(session_choices[0].group)
+            self.assertTrue(session_dialog._rows)
+            self.assertTrue(all(choice.group == session_choices[0].group
+                                for choice in session_dialog._rows.values()))
+            session_dialog.cancel()
+            profile_dialog = ChoiceActionDialog(
+                self.root, "Inspect profile...", profile_choices, (), lambda entries: None)
+            self.addCleanup(lambda: profile_dialog.destroy()
+                            if profile_dialog.winfo_exists() else None)
+            self.root.update_idletasks()
+            profile_dialog.group_filter.set("Current")
+            self.assertEqual([choice.id for choice in profile_dialog._rows.values()],
+                             ["default"])
+            profile_dialog.group_filter.set("All groups")
+            profile_dialog.query.set("work")
+            self.assertEqual([choice.id for choice in profile_dialog._rows.values()],
+                             ["work"])
+            profile_dialog.cancel()
 
 
 if __name__ == "__main__":
