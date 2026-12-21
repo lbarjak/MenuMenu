@@ -589,6 +589,7 @@ class UiTests(unittest.TestCase):
             self.assertFalse(start.instate(["disabled"]))
             self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
             start.invoke()
+            self.assertTrue(window.wait_for_commands())
             invoke.assert_called_once()
             self.assertEqual(invoke.call_args.args[0], start_id)
             snapshot.return_value = active
@@ -596,6 +597,7 @@ class UiTests(unittest.TestCase):
             self.assertFalse(reload.instate(["disabled"]))
             self.assertTrue(start.instate(["disabled"]))
             reload.invoke()
+            self.assertTrue(window.wait_for_commands())
             self.assertEqual(invoke.call_args.args[0], reload_id)
             self.wait_status(window)
             window.open_catalog_node("placement:p-reload-window", "vscode")
