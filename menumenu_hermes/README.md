@@ -459,12 +459,17 @@ Verified CLI options in Hermes v1.0.4 before implementation:
   per-invocation overrides; they do not change persistent model configuration
   and are passed only for new sessions.
 - There is no dedicated `--session-title/--session-name` flag. The supported
-  title interface is `hermes chat -c <name> --create-if-missing`; it creates a
-  fresh titled session only when no session with that title exists, otherwise it
-  attaches to the existing title. MenuMenu therefore refuses a new-session
-  launch when the target profile's guarded session store already contains that
-  exact title (checked on the background launch worker), preventing accidental
-  duplicate attachment instead of silently resuming an existing session.
+  title interface is `hermes chat -c <name> --create-if-missing`; it resolves an
+  existing session by exact session ID, exact title, or a `<name> #N` numbered
+  continuation (verified against Hermes v1.0.4 `resolve_session_by_title`), and
+  creates a fresh titled session only when none resolves. MenuMenu therefore
+  distinguishes `found`, `absent` and `unknown` for the target profile's guarded
+  store on the background launch worker: existing matches are refused, an
+  unreadable/locked/malformed/incompatible store (`unknown`) refuses named launch
+  without touching the terminal, and unnamed launch stays available. Pending and
+  live named launches for the same profile/name are also refused concurrently.
+  Session names are normalized like Hermes stored titles (control/zero-width/bidi
+  removed, whitespace collapsed, max 80 characters).
 - `hermes chat --resume <session_id>` resumes a historical session; Hermes
   freezes the session launch route and rejects model/provider overrides on
   resume, so MenuMenu passes none and uses the raw ID only internally from the
@@ -483,7 +488,11 @@ New session and resume actions:
   stores credentials or conversation content. Selecting a saved project fills
   the form for editing or starting; editing updates the definition; deleting a
   saved definition only removes it from MenuMenu preferences and never touches
-  project files or directories.
+  project files or directories. Stored definitions are capped at 100: adding a
+  101st is refused explicitly without dropping existing entries, while editing at
+  capacity still works. Form create/edit/delete stage their changes and publish
+  them to the in-memory list and selector only after preferences persistence
+  succeeds, so a failed write leaves the previous selection and definitions intact.
 - **Start** validates the existing accessible working directory (Unicode and
   spaces allowed), a live profile, optional valid provider/model pair, session
   name syntax/uniqueness and validated absolute Hermes/terminal executable
@@ -504,7 +513,10 @@ New session and resume actions:
   when untrusted or when the session became active), rejects unavailable
   profiles, and tracks pending launches plus live launched terminal processes to
   refuse duplicate attachment. It launches
-  `hermes -p <profile> chat --resume <session_id>` in a new terminal and reports
+  `hermes -p <profile> chat --resume <session_id>` in a new terminal, preferring
+  the session's recorded working directory when it still exists and is accessible
+  (Hermes v1.0.4 also restores a recorded session cwd when present), otherwise
+  opening the home directory and saying so in the launch notice. It reports
   launch separately from unverified startup. Completed/inactive sessions are
   not resumed automatically; only the explicitly confirmed action launches.
 - Session rows read optional `profile_name`, `project_id` and `cwd` metadata in
@@ -1062,9 +1074,18 @@ Without Hermes installed the catalog remains visible and every action is disable
   only update global `skills.disabled` for the owning profile (not per-platform
   `platform_disabled`) and cannot individually enable an ambiguous duplicate whose
   declared name is disabled; that case is refused rather than guessing. The
-  installed Hermes `config set skills.disabled` command emits a non-fatal
-  "not a recognized config key" notice for this runtime key, but saves the list
-  and the skill loader reads it; MenuMenu verifies the actual file contents.
+  guarded `skills.disabled` YAML reader accepts both block-sequence indentation
+  forms and simple flow lists, ignores nested sibling `disabled` keys, and refuses
+  duplicate direct keys, conflicting top-level `skills` keys, tabs, flow mappings
+  and malformed/ambiguous structure as `Unknown` instead of guessing. Before a
+  toggle writes, the list is re-read and compared with the revalidated snapshot;
+  a concurrent edit is reported as a conflict without writing. After the CLI
+  command the entire resulting disabled set is read back and compared, so an
+  incomplete write or unrelated-entry loss is reported as unverified/conflict
+  rather than success. The installed Hermes `config set skills.disabled` command
+  emits a non-fatal "not a recognized config key" notice for this runtime key,
+  but saves the list and the skill loader reads it; MenuMenu verifies the actual
+  file contents.
 - Tools are listed at Hermes' configurable toolset granularity (the official
   `tools list` interface; plugin toolsets included) with concise descriptions;
   individual built-in tool membership and dependency/setup availability are not
@@ -1081,7 +1102,13 @@ Without Hermes installed the catalog remains visible and every action is disable
 - One local profile is inspected at a time: `HERMES_HOME` (default `~/.hermes`).
   Named profiles can be targeted by launching MenuMenu with a different
   `HERMES_HOME`; explicit `hermes_home` constructor values are forwarded to CLI
-  subprocesses.
+  subprocesses. Resource, model and scheduled-job CLI commands pass the owning
+  profile explicitly with `-p <profile>` so a sticky `active_profile` in the root
+  home cannot redirect writes or verification to another profile. When the
+  discovered sticky/current profile differs from the owning resource target, both
+  are shown explicitly in scope/overview values, resource choice details and
+  notices; confirmation, execution and read-back keep using the same captured
+  target profile.
 - The CLI version probe runs on a bounded background worker with cached display
   (`Loading...` before first result, `Unavailable` on failure); model
   configuration loading/changes, activity polling, usage polling, scheduled-job

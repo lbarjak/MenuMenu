@@ -17,6 +17,10 @@ Release checklist. Mark items complete only after verification and record the co
 - [x] Test with isolated fixtures, both skins, resizing, empty and unavailable data, stale selections and failed operations. — Automated fake-CLI/fixture regression coverage includes both skins and 730×650/1000×800 resizing, empty stores, failed list refresh, stale/removed selections, essential-skill refusal, unverified/mismatched CLI outcomes; unsupported cases documented in `menumenu_hermes/README.md`.
 - [ ] Record owner feedback and acceptance for HERMES-009.
 
+## Pre-release audit corrections (RELEASE-0.3.0-A)
+
+- [x] Corrected the four release-blocking findings from [the pre-release audit](reports/RELEASE-0.3.0-AUDIT.md): disabled-skill YAML/read-back preservation, named-session title identity and unknown-store refusal, saved-definition capacity/staged persistence, and profile-scope visibility with explicit owning-profile model/cron commands. Also fixed resume recorded working-directory handling and the resource fixture background-worker cleanup regression. See [RELEASE-0.3.0-A](reports/RELEASE-0.3.0-A.md).
+
 ## Release verification
 
 - [ ] Review adapter isolation, configuration changes, privacy, background operations and GUI responsiveness. Review the deferred HERMES-007A findings.

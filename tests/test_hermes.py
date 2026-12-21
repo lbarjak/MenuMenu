@@ -215,6 +215,12 @@ EMPTY_JOBS_VALUES = {
 }
 
 
+def wait_for_adapter_workers(adapter: HermesAdapter, timeout: float = 10.0) -> None:
+    """Fixture cleanup: join all adapter background workers before temp deletion."""
+    if not adapter.wait_for_background_workers(timeout):
+        raise AssertionError("Hermes adapter background workers did not finish before cleanup.")
+
+
 def wait_for_version(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -569,9 +575,10 @@ def wait_for_apply(adapter: HermesAdapter, timeout: float = 5.0) -> None:
 SELECTION_SCRIPT = """
 import json, sys
 from pathlib import Path
-args = sys.argv[1:]
+raw_args = sys.argv[1:]
 with Path(LOG).open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(args) + "\\n")
+    stream.write(json.dumps(raw_args) + "\\n")
+args = raw_args[2:] if len(raw_args) >= 2 and raw_args[0] == "-p" else raw_args
 state_path = Path(STATE)
 behavior_path = Path(BEHAVIOR)
 marker = state_path.with_suffix(".after-set")
@@ -649,7 +656,8 @@ args = sys.argv[1:]
 with Path(LOG).open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\\n")
 responses = json.loads(Path(RESPONSES).read_text(encoding="utf-8"))
-item = responses.get(" ".join(args), {"stdout": "Hermes Agent v9.9.9 (test)\\n"})
+lookup_args = args[2:] if len(args) >= 2 and args[0] == "-p" else args
+item = responses.get(" ".join(lookup_args), {"stdout": "Hermes Agent v9.9.9 (test)\\n"})
 if item.get("sleep"):
     time.sleep(item["sleep"])
 sys.stdout.write(item.get("stdout", ""))
@@ -661,7 +669,8 @@ sys.exit(item.get("code", 0))
 MODEL_SCRIPT = """
 import json, sys
 from pathlib import Path
-args = sys.argv[1:]
+raw_args = sys.argv[1:]
+args = raw_args[2:] if len(raw_args) >= 2 and raw_args[0] == "-p" else raw_args
 if args == ["--version"]:
     print("Hermes Agent v9.9.9 (test) · local abc")
 elif args == ["config", "get", "model", "--json"]:
@@ -1517,8 +1526,12 @@ class HermesModelTests(unittest.TestCase):
         allowed = {"--version", "config get model --json",
                    "config get agent.reasoning_effort --json",
                    "config get fallback_providers --json", "config get fallback_model --json"}
-        self.assertTrue(all(" ".join(args) in allowed for args in seen), seen)
-        self.assertIn(["config", "get", "model", "--json"], seen)
+        for args in seen:
+            if args == ["--version"]:
+                continue
+            self.assertEqual(args[:2], ["-p", "default"], args)
+            self.assertIn(" ".join(args[2:]), allowed)
+        self.assertIn(["-p", "default", "config", "get", "model", "--json"], seen)
 
     def test_refresh_action_reloads_changed_configuration(self):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
@@ -1669,6 +1682,21 @@ class HermesModelTests(unittest.TestCase):
             self.assertNotIn("session-ticket", gateway.verbs)
 
 
+    def test_sticky_active_profile_does_not_redirect_model_cli_target(self):
+        work_home = self.home / "profiles" / "work"
+        work_home.mkdir(mode=0o700, parents=True)
+        (work_home / "config.yaml").write_text("model:\n  default: work/model\n", encoding="utf-8")
+        (work_home / "config.yaml").chmod(0o600)
+        active = self.home / "active_profile"
+        active.write_text("work\n", encoding="utf-8")
+        active.chmod(0o600)
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        wait_for_models(adapter)
+        seen = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        model_calls = [args for args in seen if args[:1] != ["--version"]]
+        self.assertTrue(model_calls)
+        self.assertTrue(all(args[:2] == ["-p", "default"] for args in model_calls), model_calls)
+
 class HermesSelectionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -1703,8 +1731,14 @@ class HermesSelectionTests(unittest.TestCase):
     def write_behavior(self, behavior):
         self.behavior_file.write_text(json.dumps(behavior), encoding="utf-8")
 
-    def log_args(self):
+    def raw_log_args(self):
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def log_args(self):
+        calls = []
+        for args in self.raw_log_args():
+            calls.append(args[2:] if len(args) >= 2 and args[0] == "-p" else args)
+        return calls
 
     @staticmethod
     def choice_id(provider, model):
@@ -2214,8 +2248,10 @@ from datetime import datetime
 from pathlib import Path
 MODE = {mode!r}
 log = Path({str(log)!r})
+raw_args = sys.argv[1:]
 with log.open("a", encoding="utf-8") as handle:
-    handle.write(" ".join(sys.argv[1:]) + "\\n")
+    handle.write(" ".join(raw_args) + "\\n")
+args = raw_args[2:] if len(raw_args) >= 2 and raw_args[0] == "-p" else raw_args
 if {mode!r} == "fail":
     print("boom: private detail")
     raise SystemExit(1)
@@ -2224,12 +2260,12 @@ if {mode!r} == "sleep":
     raise SystemExit(0)
 if {mode!r} == "noop":
     raise SystemExit(0)
-if len(sys.argv) >= 4 and sys.argv[1] == "cron":
+if len(args) >= 3 and args[0] == "cron":
     import sqlite3
     home = Path(os.environ.get("HERMES_HOME", ""))
     jobs_file = home / "cron" / "jobs.json"
     data = json.loads(jobs_file.read_text(encoding="utf-8"))
-    verb, job_id = sys.argv[2], sys.argv[3]
+    verb, job_id = args[1], args[2]
     now = time.time()
     stamp = datetime.fromtimestamp(now).astimezone().isoformat()
     mode = MODE
@@ -2644,6 +2680,30 @@ class HermesJobsTests(unittest.TestCase):
             self.assertEqual(values["hermes_jobs_scheduler"], "Stale")
 
 
+    def test_job_action_explicitly_targets_owning_profile_when_sticky_differs(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        work_home = self.home / "profiles" / "work"
+        work_home.mkdir(mode=0o700, parents=True)
+        (work_home / "config.yaml").write_text("model:\n  default: work/model\n", encoding="utf-8")
+        (work_home / "config.yaml").chmod(0o600)
+        active = self.home / "active_profile"
+        active.write_text("work\n", encoding="utf-8")
+        active.chmod(0o600)
+        binary = make_fake_job_cli(self.root)
+        log = self.root / "job-cli.log"
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            result = adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertTrue(result.ok)
+            wait_for_job_action(adapter)
+            self.assertIn("Scheduled job disabled and verified", adapter.snapshot().notice)
+        self.assertIn("-p default cron pause aaa111bbb222", log.read_text(encoding="utf-8"))
+        self.assertNotIn("-p work", log.read_text(encoding="utf-8"))
+
+
 
 class HermesJobReliabilityTests(unittest.TestCase):
     def setUp(self):
@@ -3038,10 +3098,16 @@ class HermesModelRollbackReliabilityTests(unittest.TestCase):
     def write_behavior(self, behavior):
         self.behavior_file.write_text(json.dumps(behavior), encoding="utf-8")
 
-    def log_args(self):
+    def raw_log_args(self):
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def log_args(self):
+        calls = []
+        for args in self.raw_log_args():
+            calls.append(args[2:] if len(args) >= 2 and args[0] == "-p" else args)
+        return calls
 
     @staticmethod
     def choice_id(provider, model):
@@ -4176,6 +4242,8 @@ class HermesSessionActionsTests(unittest.TestCase):
             auto_refresh_usage=False, auto_refresh_jobs=False)
         wait_for_sessions(self.adapter)
         wait_for_profiles(self.adapter)
+        self.addCleanup(self.cleanup_processes)
+        self.addCleanup(wait_for_adapter_workers, self.adapter)
 
     @staticmethod
     def ref(raw_id: str) -> str:
@@ -4384,6 +4452,132 @@ class HermesSessionActionsTests(unittest.TestCase):
         self.assertFalse(self.adapter.invoke_choice(RESUME_SESSION_ACTION, other_ref).ok)
         self.assertEqual(self.adapter.choices(RESUME_SESSION_ACTION), ())
         self.assertEqual(len(wait_for_terminal_log(self.terminal_log)), 1)
+
+    def test_named_session_title_status_distinguishes_found_absent_unknown(self):
+        from menumenu_hermes.adapter import _validated_state_db
+        self.assertEqual(self.adapter._session_title_status("default", "Existing Title"), "found")
+        self.assertEqual(self.adapter._session_title_status(
+            "default", "raw-session-inactive"), "found")
+        self.assertEqual(self.adapter._session_title_status("default", "Fresh Name"), "absent")
+        # Hermes CLI also resolves "title #N" continuation names.
+        database = self.home / "state.db"
+        connection = sqlite3.connect(database)
+        connection.execute(
+            "INSERT INTO sessions (id, source, model, started_at, title, cwd) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("raw-numbered", "cli", "qwen3-coder", 1_800_000_100.0,
+             "Existing Title #2", None))
+        connection.commit()
+        connection.close()
+        self.assertEqual(
+            self.adapter._session_title_status("default", "Existing Title"), "found")
+        # Locked store -> unknown.
+        connection = sqlite3.connect(database)
+        connection.execute("BEGIN EXCLUSIVE")
+        try:
+            self.assertEqual(self.adapter._session_title_status(
+                "default", "Fresh Name"), "unknown")
+        finally:
+            connection.rollback()
+            connection.close()
+        # Unreadable store -> unknown.
+        database.chmod(0o000)
+        try:
+            self.assertEqual(self.adapter._session_title_status(
+                "default", "Fresh Name"), "unknown")
+        finally:
+            database.chmod(0o600)
+        # Genuinely new profile (no state.db) -> absent; malformed/incompatible -> unknown.
+        fresh_home = self.root / "fresh-home"
+        fresh_home.mkdir(mode=0o700)
+        fresh = HermesAdapter(fresh_home, binary=self.binary, terminal=self.terminal,
+                              snapshot_ttl=0, auto_refresh_models=False,
+                              auto_refresh_activity=False, auto_refresh_usage=False,
+                              auto_refresh_jobs=False, auto_refresh_sessions=False,
+                              auto_refresh_profiles=False)
+        self.assertEqual(fresh._session_title_status("default", "Fresh Name"), "absent")
+        malformed = fresh_home / "state.db"
+        malformed.write_text("not a sqlite database", encoding="utf-8")
+        malformed.chmod(0o600)
+        self.assertEqual(fresh._session_title_status("default", "Fresh Name"), "unknown")
+        malformed.unlink()
+        connection = sqlite3.connect(malformed)
+        connection.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL)")
+        connection.commit()
+        connection.close()
+        malformed.chmod(0o600)
+        self.assertEqual(fresh._session_title_status("default", "Fresh Name"), "unknown")
+
+    def test_named_launch_refuses_unknown_store_and_keeps_unnamed_launch(self):
+        good = {"project_name": "Unknown Store", "working_directory": str(self.project_dir),
+                "profile": "default", "model": "", "session_name": "New Named Session"}
+        database = self.home / "state.db"
+        original = database.read_bytes()
+        database.write_text("malformed database contents", encoding="utf-8")
+        database.chmod(0o600)
+        result = self.adapter.invoke_form(NEW_SESSION_ACTION, good)
+        self.assertTrue(result.ok)
+        wait_for_launch(self.adapter)
+        notice = self.adapter.snapshot().notice
+        self.assertIn("Could not verify", notice)
+        self.assertIn("named launch was refused", notice)
+        self.assertFalse(self.terminal_log.exists())
+        # Unnamed launch remains available even when the store cannot be verified.
+        unnamed = dict(good, project_name="Unnamed Launch", session_name="")
+        result = self.adapter.invoke_form(NEW_SESSION_ACTION, unnamed)
+        self.assertTrue(result.ok)
+        wait_for_launch(self.adapter)
+        self.assertEqual(len(wait_for_terminal_log(self.terminal_log)), 1)
+        self.assertIn("Session startup is not verified", self.adapter.snapshot().notice)
+        self.cleanup_processes()
+        database.write_bytes(original)
+        database.chmod(0o600)
+
+    def test_named_launch_concurrent_requests_and_fresh_profile(self):
+        good = {"project_name": "Concurrent", "working_directory": str(self.project_dir),
+                "profile": "default", "model": "", "session_name": "Concurrent Name"}
+        first = self.adapter.invoke_form(NEW_SESSION_ACTION, good)
+        second = self.adapter.invoke_form(NEW_SESSION_ACTION, good)
+        self.assertTrue(first.ok)
+        self.assertFalse(second.ok)
+        self.assertIn("already", second.message)
+        wait_for_launch(self.adapter)
+        self.assertEqual(len(wait_for_terminal_log(self.terminal_log)), 1)
+        self.cleanup_processes()
+        # A genuinely new profile without state.db has no existing session titles.
+        write_profile_fixture(self.home, "fresh", "model:\n  default: qwen3-coder\n")
+        values = {"project_name": "Fresh Profile", "working_directory": str(self.project_dir),
+                  "profile": "fresh", "model": "", "session_name": "Fresh Named"}
+        result = self.adapter.invoke_form(NEW_SESSION_ACTION, values)
+        self.assertTrue(result.ok)
+        wait_for_launch(self.adapter)
+        entries = wait_for_terminal_log(self.terminal_log, minimum=2)
+        self.assertEqual(len(entries), 2)
+        self.assertIn("-p", entries[1]["argv"][4:])
+        self.assertIn("fresh", entries[1]["argv"][4:])
+        self.assertIn("Terminal launched", self.adapter.snapshot().notice)
+        self.cleanup_processes()
+
+    def test_resume_uses_recorded_working_directory_or_warns_and_falls_back(self):
+        recorded_ref = self.ref("raw-session-cwd-project")
+        recorded = self.project_dir / "sub"
+        recorded.mkdir()
+        result = self.adapter.invoke_choice(RESUME_SESSION_ACTION, recorded_ref)
+        self.assertTrue(result.ok)
+        wait_for_launch(self.adapter)
+        entries = wait_for_terminal_log(self.terminal_log)
+        self.assertEqual(entries[0]["cwd"], str(recorded.resolve()))
+        self.assertIn(f"--working-directory={recorded.resolve()}", entries[0]["argv"])
+        self.assertIn("Recorded working directory", self.adapter.snapshot().notice)
+        self.cleanup_processes()
+        no_cwd_ref = self.ref("raw-session-no-project")
+        result = self.adapter.invoke_choice(RESUME_SESSION_ACTION, no_cwd_ref)
+        self.assertTrue(result.ok)
+        wait_for_launch(self.adapter)
+        entries = wait_for_terminal_log(self.terminal_log, minimum=2)
+        self.assertEqual(entries[1]["cwd"], str(Path.home().resolve()))
+        self.assertIn("home directory", self.adapter.snapshot().notice)
+        self.cleanup_processes()
 
     def test_resume_rejects_unavailable_profile_and_missing_terminal(self):
         unknown_ref = self.ref("raw-session-unknown-project")
@@ -4659,6 +4853,7 @@ class HermesResourcesTests(unittest.TestCase):
             auto_refresh_sessions=False, auto_refresh_profiles=False,
             auto_refresh_skills=True, auto_refresh_tools=True, auto_refresh_mcp=True,
             resource_command_timeout=2.0)
+        self.addCleanup(wait_for_adapter_workers, self.adapter)
 
     def cli_calls(self) -> list[list[str]]:
         if not self.log.exists():
@@ -4722,13 +4917,9 @@ class HermesResourcesTests(unittest.TestCase):
                              auto_refresh_sessions=False, auto_refresh_profiles=False,
                              auto_refresh_skills=True, auto_refresh_tools=False,
                              auto_refresh_mcp=False, resource_command_timeout=2.0)
+        self.addCleanup(wait_for_adapter_workers, work)
         work.snapshot()
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            thread = work._skills_thread
-            if thread is not None and not thread.is_alive():
-                break
-            time.sleep(0.02)
+        wait_for_adapter_workers(work)
         vals = work.snapshot().values
         self.assertIn("Profile work", vals["hermes_skills_scope"])
         self.assertIn("1 installed", vals["hermes_skills_overview"])
@@ -4925,6 +5116,101 @@ class HermesResourcesTests(unittest.TestCase):
         self.assertNotIn(DISABLE_MCP_ACTION, snap.enabled)
         self.assertNotIn("TOPSECRET", json.dumps(snap.values))
 
+
+    def test_disabled_skills_yaml_forms_nested_ambiguous_and_preserved_toggle(self):
+        from menumenu_hermes.resources import _read_disabled_skills_text
+
+        self.assertEqual(_read_disabled_skills_text(
+            "skills:\n  disabled:\n  - alpha\n  - beta\n"), (True, {"alpha", "beta"}))
+        self.assertEqual(_read_disabled_skills_text(
+            "skills:\n  disabled:\n    - alpha\n    - beta\n"), (True, {"alpha", "beta"}))
+        self.assertEqual(_read_disabled_skills_text(
+            "skills:\n  disabled: [alpha, beta] # note\n"), (True, {"alpha", "beta"}))
+        self.assertEqual(_read_disabled_skills_text(
+            "skills:\n  nested:\n    disabled:\n      - hidden\n  disabled:\n  - alpha\n"),
+            (True, {"alpha"}))
+        self.assertFalse(_read_disabled_skills_text(
+            "skills:\n  disabled:\n    - a\n  disabled:\n    - b\n")[0])
+        self.assertFalse(_read_disabled_skills_text(
+            "skills: {disabled: [a]}\n")[0])
+        self.assertFalse(_read_disabled_skills_text(
+            "skills:\n  disabled:\n    - a\n   - b\n")[0])
+        self.assertFalse(_read_disabled_skills_text(
+            "skills:\n  other:\n    disabled:\n      - nested\n  disabled:\n    - alpha\n"
+            "skills:\n  disabled: [beta]\n")[0])
+        # Both YAML block forms preserve unrelated disabled entries during a toggle.
+        config = self.home / "config.yaml"
+        config.write_text(
+            "model:\n  default: qwen3-coder\nskills:\n  other:\n    disabled:\n"
+            "      - nested-only\n  disabled:\n  - beta-skill\n", encoding="utf-8")
+        config.chmod(0o600)
+        self.assertTrue(self.adapter.invoke(SKILLS_ACTION).ok)
+        wait_for_resources(self.adapter)
+        values = self.adapter.snapshot().values
+        self.assertIn("1 disabled", values["hermes_skills_overview"])
+        result = self.adapter.invoke_choice(DISABLE_SKILL_ACTION, "alpha-skill")
+        self.assertTrue(result.ok)
+        notice = wait_for_resource_action(self.adapter)
+        self.assertIn("verified", notice)
+        self.assertIn("preserved", notice)
+        _, disabled = _read_disabled_skills_text(config.read_text(encoding="utf-8"))
+        self.assertIn("beta-skill", disabled)
+        self.assertIn("alpha-skill", disabled)
+        self.assertNotIn("nested-only", disabled)
+        # A concurrent disabled-list edit before the write is reported, not overwritten.
+        from unittest.mock import patch
+        from menumenu_hermes import resources as resource_module
+        original = resource_module.read_disabled_skills
+        calls = {"n": 0}
+
+        def concurrent_read(home):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return original(home)
+            return "ok", {"beta-skill", "alpha-skill", "concurrent-skill"}
+
+        before = config.read_text(encoding="utf-8")
+        set_calls_before = len([call for call in self.cli_calls()
+                                if "skills.disabled" in call and "set" in call])
+        with patch.object(resource_module, "read_disabled_skills", side_effect=concurrent_read):
+            result = self.adapter.invoke_choice(DISABLE_SKILL_ACTION, "third-skill")
+            self.assertTrue(result.ok)
+            notice = wait_for_resource_action(self.adapter)
+        self.assertIn("conflict", notice)
+        self.assertIn("no action was taken", notice)
+        self.assertEqual(config.read_text(encoding="utf-8"), before)
+        self.assertEqual(len([call for call in self.cli_calls()
+                              if "skills.disabled" in call and "set" in call]), set_calls_before)
+
+    def test_sticky_current_profile_is_shown_with_owning_resource_target(self):
+        work_home = self.home / "profiles" / "work"
+        work_home.mkdir(mode=0o700, parents=True)
+        (work_home / "config.yaml").write_text(
+            "model:\n  default: deepseek-chat\nskills:\n  disabled: []\n", encoding="utf-8")
+        (work_home / "config.yaml").chmod(0o600)
+        active = self.home / "active_profile"
+        active.write_text("work\n", encoding="utf-8")
+        active.chmod(0o600)
+        values = wait_for_resources(self.adapter)
+        for key in ("hermes_skills_scope", "hermes_tools_scope", "hermes_mcp_scope"):
+            self.assertIn("Profile default", values[key], key)
+            self.assertIn("Hermes current profile work", values[key], key)
+        choices = self.adapter.choices(DISABLE_SKILL_ACTION)
+        alpha = next(choice for choice in choices if choice.id == "alpha-skill")
+        self.assertIn("target Profile default", alpha.detail)
+        self.assertIn("Hermes current profile work", alpha.detail)
+        result = self.adapter.invoke_choice(DISABLE_SKILL_ACTION, "alpha-skill")
+        self.assertTrue(result.ok)
+        notice = wait_for_resource_action(self.adapter)
+        self.assertIn("profile default", notice)
+        self.assertIn("Hermes current profile work", notice)
+        for call in self.cli_calls():
+            if call[:2] == ["-p", "work"]:
+                self.fail(f"resource toggle targeted sticky profile: {call}")
+        self.assertIn(["config", "set", "skills.disabled", '["alpha-skill","beta-skill"]'],
+                      [c[2:] for c in self.cli_calls()])
+        self.assertIn("alpha-skill", (self.home / "config.yaml").read_text(encoding="utf-8"))
+        self.assertNotIn("alpha-skill", (work_home / "config.yaml").read_text(encoding="utf-8"))
 
     def test_resource_categories_gui_both_skins_resizing_and_choice_dialog(self):
         if tk is None:

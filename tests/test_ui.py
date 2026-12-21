@@ -1582,3 +1582,125 @@ class UiTests(unittest.TestCase):
             self.assertEqual(load_saved_forms(prefs, "formapp", "formapp.new"), [])
         finally:
             root.destroy()
+
+    def test_saved_form_capacity_and_failed_persistence_stage_changes(self):
+        from unittest.mock import patch
+        from menumenu.adapter import FormField, FormSpec
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import FormDialog
+
+        prefs = Path(self.temp.name) / "capacity-preferences.json"
+        entries = [{"id": f"p{i}", "label": f"Project {i}",
+                    "values": {"name": f"Project {i}", "folder": self.temp.name}}
+                   for i in range(100)]
+        save_saved_forms(prefs, "demo", "new", entries)
+        self.assertEqual(len(load_saved_forms(prefs, "demo", "new")), 100)
+        before = prefs.read_bytes()
+        extra = entries + [{"id": "p100", "label": "Overflow",
+                            "values": {"name": "Overflow", "folder": self.temp.name}}]
+        with self.assertRaises(ValueError) as raised:
+            save_saved_forms(prefs, "demo", "new", extra)
+        self.assertIn("limited to 100", str(raised.exception))
+        self.assertEqual(prefs.read_bytes(), before)
+        self.assertEqual(len(load_saved_forms(prefs, "demo", "new")), 100)
+        # Editing at capacity is allowed and persists without adding an entry.
+        edited = [dict(entry) for entry in entries]
+        edited[0] = {"id": "p0", "label": "Edited at capacity",
+                     "values": {"name": "Edited at capacity", "folder": self.temp.name}}
+        save_saved_forms(prefs, "demo", "new", edited)
+        loaded = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(loaded), 100)
+        self.assertEqual(loaded[0]["label"], "Edited at capacity")
+        self.assertTrue(Path(self.temp.name).is_dir())
+
+        prefs2 = Path(self.temp.name) / "dialog-preferences.json"
+        directory = Path(self.temp.name) / "Saved Project"
+        directory.mkdir()
+        spec = FormSpec("New demo entry", (
+            FormField("name", "Name", "text", required=True, max_length=40),
+            FormField("folder", "Folder", "directory", required=True),
+        ), submit_label="Start", saved_label="project")
+        initial = [{"id": "p1", "label": "First",
+                    "values": {"name": "First", "folder": str(directory)}}]
+        save_saved_forms(prefs2, "demo", "new", initial)
+        dialog = FormDialog(self.root, "New...", spec,
+                            load_saved_forms(prefs2, "demo", "new"),
+                            lambda rows: save_saved_forms(prefs2, "demo", "new", rows))
+        self.root.update()
+        try:
+            dialog.vars["name"].set("Failed Create")
+            dialog.vars["folder"].set(str(directory))
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(dialog.saved_entries[0]["label"], "First")
+            self.assertEqual(dialog.saved_combo.current(), 0)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+            # Retry succeeds after the persistence failure.
+            dialog.save_definition()
+            self.assertEqual(len(dialog.saved_entries), 2)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 2)
+            # Failed edit leaves the old definition in place; retry updates it.
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            dialog.vars["name"].set("Edit Attempt")
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            self.assertEqual(dialog.saved_entries[0]["label"], "First")
+            self.assertEqual(load_saved_forms(prefs2, "demo", "new")[0]["label"], "First")
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            dialog.save_definition()
+            loaded = load_saved_forms(prefs2, "demo", "new")
+            self.assertEqual(loaded[0]["label"], "Edit Attempt")
+            self.assertEqual(len(loaded), 2)
+        finally:
+            dialog.destroy()
+
+        dialog = FormDialog(self.root, "New...", spec,
+                            load_saved_forms(prefs2, "demo", "new"),
+                            lambda rows: save_saved_forms(prefs2, "demo", "new", rows))
+        self.root.update()
+        try:
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            with patch("menumenu.ui.messagebox.askyesno", return_value=True), \
+                    patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.delete_definition()
+                error.assert_called_once()
+            self.assertEqual(len(dialog.saved_entries), 2)
+            self.assertEqual(dialog.saved_entries[0]["label"], "Edit Attempt")
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 2)
+            # Retry deletes only the selected definition; directory remains intact.
+            with patch("menumenu.ui.messagebox.askyesno", return_value=True):
+                dialog.delete_definition()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+            self.assertEqual(dialog.saved_combo.current(), 0)
+            self.assertTrue(directory.is_dir())
+            # Cancelled delete changes nothing.
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            with patch("menumenu.ui.messagebox.askyesno", return_value=False):
+                dialog.delete_definition()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            # Failed create followed by cancel publishes no staged state.
+            dialog.saved_combo.current(0)
+            dialog.vars["name"].set("Cancelled Create")
+            dialog.vars["folder"].set(str(directory))
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            dialog.cancel()
+            self.assertIsNone(dialog.result)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+        finally:
+            if dialog.winfo_exists():
+                dialog.destroy()

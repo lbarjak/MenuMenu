@@ -264,8 +264,10 @@ def save_saved_forms(path: Path, adapter_id: str, action_id: str, entries) -> No
             continue
         seen.add(item["id"])
         cleaned.append(item)
-        if len(cleaned) >= MAX_SAVED_FORMS:
-            break
+        if len(cleaned) > MAX_SAVED_FORMS:
+            raise ValueError(
+                f"Saved definitions are limited to {MAX_SAVED_FORMS}; remove one before "
+                "adding another. Existing saved definitions were preserved.")
     data = load_preferences(path)
     book = data.get("saved_forms")
     if not isinstance(book, dict):

@@ -2391,19 +2391,22 @@ class FormDialog(tk.Toplevel):
         if not label:
             label = f"Saved {self.spec.saved_label.strip()}"
         index = self.saved_combo.current() if self.saved_combo is not None else 0
+        staged = [{"id": entry["id"], "label": entry["label"],
+                   "values": dict(entry["values"])} for entry in self.saved_entries]
         if index > 0:
-            entry_id = self.saved_entries[index - 1]["id"]
-            self.saved_entries[index - 1] = {"id": entry_id, "label": label[:200],
-                                             "values": values}
+            entry_id = staged[index - 1]["id"]
+            staged[index - 1] = {"id": entry_id, "label": label[:200],
+                                 "values": dict(values)}
         else:
             entry_id = uuid.uuid4().hex[:12]
-            self.saved_entries.append({"id": entry_id, "label": label[:200],
-                                       "values": values})
+            staged.append({"id": entry_id, "label": label[:200],
+                           "values": dict(values)})
         try:
-            self.save_callback(self.saved_entries)
+            self.save_callback(staged)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Save failed", str(exc), parent=self)
             return
+        self.saved_entries = staged
         self._refresh_saved_combo(entry_id)
 
     def delete_definition(self) -> None:
@@ -2423,12 +2426,16 @@ class FormDialog(tk.Toplevel):
                 "Only the MenuMenu definition is removed. Files and directories are not deleted.",
                 parent=self):
             return
-        del self.saved_entries[index - 1]
+        staged = [{"id": item["id"], "label": item["label"],
+                   "values": dict(item["values"])}
+                  for position, item in enumerate(self.saved_entries, start=1)
+                  if position != index]
         try:
-            self.save_callback(self.saved_entries)
+            self.save_callback(staged)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Delete failed", str(exc), parent=self)
             return
+        self.saved_entries = staged
         self._refresh_saved_combo()
 
     def submit(self) -> None:

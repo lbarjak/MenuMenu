@@ -215,83 +215,241 @@ def _parse_skill_document(text: str) -> tuple[dict, str]:
     return _parse_simple_yaml("\n".join(lines[1:end])), "\n".join(lines[end + 1:])
 
 
-def _read_disabled_skills_text(text: str) -> tuple[bool, set[str]]:
-    """Parse top-level skills.disabled from config.yaml text."""
-    lines = text.splitlines()
-    index = 0
-    found_skills = False
+def _yaml_indent(line: str) -> int | None:
+    """Leading-space indentation; None when a tab appears in indentation."""
+    count = 0
+    for char in line:
+        if char == " ":
+            count += 1
+        elif char == "\t":
+            return None
+        else:
+            break
+    return count
+
+
+def _yaml_direct_key(stripped: str) -> tuple[str | None, str | None]:
+    """Return (normalized key, rest) for a simple mapping line, or (None, None)."""
+    if ":" not in stripped:
+        return None, None
+    raw_key, rest = stripped.split(":", 1)
+    raw_key = raw_key.strip()
+    if not raw_key:
+        return None, None
+    if raw_key[0] in ("'", '"'):
+        if len(raw_key) < 2 or raw_key[-1] != raw_key[0]:
+            return None, None
+        key = _yaml_scalar(raw_key)
+        if not isinstance(key, str) or not key:
+            return None, None
+        return key, rest
+    if any(ch in raw_key for ch in "[]{}"):
+        return None, None
+    return raw_key, rest
+
+
+def _parse_flow_name_list(raw: str) -> tuple[bool, set[str]]:
+    """Parse a simple YAML flow list of skill names, including plain scalars."""
+    cleaned = _yaml_scalar(raw)
+    if not isinstance(cleaned, str) or not cleaned.startswith("[") or not cleaned.endswith("]"):
+        return False, set()
+    try:
+        parsed = ast.literal_eval(cleaned)
+    except (ValueError, SyntaxError):
+        parsed = None
+    if isinstance(parsed, list):
+        if not all(isinstance(value, str) for value in parsed):
+            return False, set()
+        return True, {value.strip() for value in parsed if value.strip()}
+    inner = cleaned[1:-1].strip()
+    if not inner:
+        return True, set()
+    items: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for char in inner:
+        if quote:
+            current.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            current.append(char)
+        elif char == ",":
+            items.append("".join(current).strip())
+            current = []
+        elif char in "[]{}":
+            return False, set()
+        else:
+            current.append(char)
+    if quote:
+        return False, set()
+    items.append("".join(current).strip())
+    values: set[str] = set()
+    for item in items:
+        if not item:
+            return False, set()
+        scalar = _yaml_scalar(item)
+        if not isinstance(scalar, str) or not scalar.strip():
+            return False, set()
+        values.add(scalar.strip())
+    return True, values
+
+
+def _parse_disabled_block(lines: list[str], index: int, child_indent: int) -> tuple[bool, set[str], int]:
+    """Parse the value of a direct skills.disabled key starting at ``index``."""
+    values: set[str] = set()
+    seq_indent: int | None = None
     while index < len(lines):
         line = lines[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        indent = _yaml_indent(line)
+        if indent is None:
+            return False, set(), index
+        if indent == 0:
+            break
+        if indent < child_indent:
+            return False, set(), index
+        stripped = line.strip()
+        is_item = stripped == "-" or stripped.startswith("- ") or stripped.startswith("-\t")
+        if not is_item:
+            if indent == child_indent:
+                break
+            # Nested content inside a disabled list is not a supported skill name list.
+            return False, set(), index
+        if stripped == "-" or stripped == "-" or not stripped.startswith("- "):
+            return False, set(), index
+        if seq_indent is None:
+            seq_indent = indent
+        elif indent != seq_indent:
+            return False, set(), index
+        item = _yaml_scalar(stripped[2:])
+        if not isinstance(item, str) or not item.strip():
+            return False, set(), index
+        values.add(item.strip())
         index += 1
+    return True, values, index
+
+
+def _read_disabled_skills_text(text: str) -> tuple[bool, set[str]]:
+    """Parse top-level ``skills.disabled`` conservatively from config YAML text.
+
+    Both YAML block-sequence indentation forms are accepted: items at the same
+    indentation as ``disabled:`` and items indented below it. Nested ``disabled``
+    keys, duplicate direct keys, tabs in indentation, flow mappings and other
+    ambiguous or malformed structure return unavailable rather than a guessed
+    set so a later toggle can never discard unrelated entries.
+    """
+    lines = text.splitlines()
+    # Detect duplicate top-level skills keys first; either one could be authoritative.
+    skills_lines: list[int] = []
+    for number, line in enumerate(lines):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        indent = len(line) - len(line.lstrip(" "))
+        indent = _yaml_indent(line)
+        if indent is None:
+            return False, set()
         if indent != 0:
             continue
+        key, rest = _yaml_direct_key(line.strip())
+        if key == "skills":
+            skills_lines.append(number)
+    if len(skills_lines) > 1:
+        return False, set()
+    if not skills_lines:
+        return True, set()
+
+    start = skills_lines[0]
+    head = lines[start].strip()
+    if ":" not in head:
+        return False, set()
+    rest = head.split(":", 1)[1].strip()
+    if rest and not rest.startswith("#"):
+        if rest.lower() in {"null", "~", "[]"}:
+            return True, set()
+        # Flow mappings or scalars are refused; never guess disabled entries.
+        return False, set()
+
+    index = start + 1
+    child_indent: int | None = None
+    disabled_values: set[str] | None = None
+    disabled_seen = False
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            index += 1
+            continue
+        indent = _yaml_indent(line)
+        if indent is None:
+            return False, set()
+        if indent == 0:
+            break
+        if child_indent is None:
+            child_indent = indent
+        if indent != child_indent:
+            return False, set()
         stripped = line.strip()
-        if stripped.startswith("skills:") or stripped == "skills":
-            found_skills = True
-            rest = stripped[len("skills:"):].strip() if ":" in stripped else ""
-            if rest and not rest.startswith("#"):
-                if rest.lower() in {"null", "~", "[]", "{}"}:
-                    return True, set()
-                # Flow mappings are not needed for skills.disabled; report unknown.
-                return False, set()
-            # Scan the skills block.
-            disabled_found = False
-            disabled_indent = 0
+        key, rest = _yaml_direct_key(stripped)
+        if key is None:
+            return False, set()
+        index += 1
+        rest = (rest or "").strip()
+        if key != "disabled":
+            # Skip nested content belonging to this sibling key; any nested
+            # ``disabled`` key is therefore never mistaken for skills.disabled.
             while index < len(lines):
-                inner = lines[index]
-                if not inner.strip() or inner.lstrip().startswith("#"):
+                nxt = lines[index]
+                if not nxt.strip() or nxt.lstrip().startswith("#"):
                     index += 1
                     continue
-                inner_indent = len(inner) - len(inner.lstrip(" "))
-                if inner_indent <= 0:
+                nxt_indent = _yaml_indent(nxt)
+                if nxt_indent is None:
+                    return False, set()
+                if nxt_indent <= child_indent:
                     break
-                inner_stripped = inner.strip()
-                if inner_stripped.startswith("disabled:") or inner_stripped == "disabled":
-                    disabled_found = True
-                    disabled_indent = inner_indent
-                    rest = inner_stripped[len("disabled:"):].strip() if ":" in inner_stripped else ""
-                    index += 1
-                    if rest and not rest.startswith("#"):
-                        if rest.lower() in {"null", "~"}:
-                            return True, set()
-                        if rest.startswith("["):
-                            try:
-                                parsed = ast.literal_eval(rest)
-                            except (ValueError, SyntaxError):
-                                return False, set()
-                            if not isinstance(parsed, list) or not all(isinstance(v, str) for v in parsed):
-                                return False, set()
-                            return True, {v.strip() for v in parsed if v.strip()}
-                        # Hermes treats a bare scalar as one name.
-                        scalar = _yaml_scalar(rest)
-                        return True, {scalar.strip()} if isinstance(scalar, str) and scalar.strip() else set()
-                    values: set[str] = set()
-                    while index < len(lines):
-                        item_line = lines[index]
-                        if not item_line.strip() or item_line.lstrip().startswith("#"):
-                            index += 1
-                            continue
-                        item_indent = len(item_line) - len(item_line.lstrip(" "))
-                        if item_indent <= disabled_indent:
-                            break
-                        item_stripped = item_line.strip()
-                        if item_stripped == "-" or not item_stripped.startswith("- "):
-                            return False, set()
-                        item = _yaml_scalar(item_stripped[2:])
-                        if not isinstance(item, str) or not item.strip():
-                            return False, set()
-                        values.add(item.strip())
-                        index += 1
-                    return True, values
                 index += 1
-            if found_skills and not disabled_found:
-                return True, set()
-            return True, set()
-    return True, set()
-
+            continue
+        if disabled_seen:
+            return False, set()
+        disabled_seen = True
+        if rest and not rest.startswith("#"):
+            if rest.lower() in {"null", "~", "[]"}:
+                disabled_values = set()
+            elif rest.startswith("["):
+                ok, disabled_values = _parse_flow_name_list(rest)
+                if not ok:
+                    return False, set()
+            else:
+                if rest.lstrip().startswith(("{", "|", ">")):
+                    return False, set()
+                scalar = _yaml_scalar(rest)
+                if not isinstance(scalar, str) or not scalar.strip():
+                    return False, set()
+                disabled_values = {scalar.strip()}
+            # Inline values cannot continue onto indented child lines.
+            while index < len(lines):
+                nxt = lines[index]
+                if not nxt.strip() or nxt.lstrip().startswith("#"):
+                    index += 1
+                    continue
+                nxt_indent = _yaml_indent(nxt)
+                if nxt_indent is None:
+                    return False, set()
+                if nxt_indent > child_indent:
+                    return False, set()
+                break
+        else:
+            ok, disabled_values, index = _parse_disabled_block(lines, index, child_indent)
+            if not ok:
+                return False, set()
+    return True, disabled_values if disabled_values is not None else set()
 
 def read_disabled_skills(home: Path) -> tuple[str, set[str]]:
     """Return (state, disabled names): ok, missing or unavailable."""
@@ -447,10 +605,20 @@ def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]]]:
     return "ok", rows
 
 
-def scan_skills(home: Path, profile: str) -> dict:
+def profile_scope_text(profile: str, current_profile: str | None = None) -> str:
+    """Explicit target profile, plus Hermes' sticky current profile when it differs."""
+    label = f"Profile {profile}"
+    current = current_profile.strip() if isinstance(current_profile, str) else ""
+    if current and current != profile:
+        label += f" · Hermes current profile {current}"
+    return label
+
+
+def scan_skills(home: Path, profile: str, current_profile: str | None = None) -> dict:
     """Safe installed-skill inventory for one profile home."""
     profile = profile if isinstance(profile, str) and profile else "default"
-    scope = f"Profile {profile} · skills.disabled (all platforms) · future sessions"
+    profile_label = profile_scope_text(profile, current_profile)
+    scope = f"{profile_label} · skills.disabled (all platforms) · future sessions"
     result = {
         "available": False,
         "rows": (),
@@ -501,7 +669,7 @@ def scan_skills(home: Path, profile: str) -> dict:
     values = {key: "Unavailable" for key in SKILLS_STATE_IDS}
     values["hermes_skills_scope"] = scope
     if state == "missing" or total == 0:
-        values["hermes_skills_overview"] = f"No installed skills · Profile {profile}"
+        values["hermes_skills_overview"] = _clean(f"No installed skills · {profile_label}", MAX_RESOURCE_TEXT) or "Unavailable"
         values["hermes_skills_list"] = "No installed skills"
     else:
         enabled = sum(1 for row in rows if row["status"] == "Enabled")
@@ -512,7 +680,7 @@ def scan_skills(home: Path, profile: str) -> dict:
             parts.append(f"{disabled} disabled")
         if unknown:
             parts.append(f"{unknown} unknown (status unavailable)")
-        parts.append(f"Profile {profile}")
+        parts.append(profile_label)
         values["hermes_skills_overview"] = _clean(" · ".join(parts), MAX_RESOURCE_TEXT) or "Unavailable"
         shown = [_clean(f"{row['name']} · {row['category']} · {row['status']}", 70)
                  or row["name"] for row in rows[:3]]
@@ -563,9 +731,10 @@ def skill_choice(row: dict) -> tuple[str, str, str]:
     return row["id"], detail, group
 
 
-def parse_tools_output(text: str, profile: str) -> dict:
+def parse_tools_output(text: str, profile: str, current_profile: str | None = None) -> dict:
     profile = profile if isinstance(profile, str) and profile else "default"
-    scope = f"Profile {profile} · CLI platform · platform_toolsets (config.yaml) · future sessions"
+    profile_label = profile_scope_text(profile, current_profile)
+    scope = f"{profile_label} · CLI platform · platform_toolsets (config.yaml) · future sessions"
     result = {
         "available": False,
         "rows": (),
@@ -621,7 +790,7 @@ def parse_tools_output(text: str, profile: str) -> dict:
     values["hermes_tools_selected_dependencies"] = (
         "Not evaluated (managed by Hermes; may require credentials or optional components)")
     if total == 0:
-        values["hermes_tools_overview"] = f"No toolsets reported · Profile {profile}"
+        values["hermes_tools_overview"] = _clean(f"No toolsets reported · {profile_label}", MAX_RESOURCE_TEXT) or "Unavailable"
         values["hermes_tools_list"] = "No toolsets reported"
     else:
         enabled = sum(1 for row in rows if row["status"] == "Enabled")
@@ -630,7 +799,7 @@ def parse_tools_output(text: str, profile: str) -> dict:
         plugin = total - builtin
         kind_text = f"{builtin} built-in" + (f", {plugin} plugin" if plugin else "")
         values["hermes_tools_overview"] = _clean(
-            f"{total} toolsets ({kind_text}) · {enabled} enabled · {disabled} disabled · Profile {profile}",
+            f"{total} toolsets ({kind_text}) · {enabled} enabled · {disabled} disabled · {profile_label}",
             MAX_RESOURCE_TEXT) or "Unavailable"
         shown = [_clean(f"{row['name']} · {row['status']}", 60) or row["name"] for row in rows[:3]]
         hidden = max(0, total - len(shown))
@@ -670,9 +839,10 @@ def tool_choice(row: dict) -> tuple[str, str, str]:
     return row["name"], detail, f"{row['kind']} · {row['status']}"
 
 
-def parse_mcp_list(text: str, profile: str) -> dict:
+def parse_mcp_list(text: str, profile: str, current_profile: str | None = None) -> dict:
     profile = profile if isinstance(profile, str) and profile else "default"
-    scope = f"Profile {profile} · config.yaml mcp_servers · future sessions; no server is started"
+    profile_label = profile_scope_text(profile, current_profile)
+    scope = f"{profile_label} · config.yaml mcp_servers · future sessions; no server is started"
     result = {
         "available": False,
         "rows": (),
@@ -712,13 +882,13 @@ def parse_mcp_list(text: str, profile: str) -> dict:
     values = {key: "Unavailable" for key in MCP_STATE_IDS}
     values["hermes_mcp_scope"] = scope
     if total == 0:
-        values["hermes_mcp_overview"] = f"No MCP servers configured · Profile {profile}"
+        values["hermes_mcp_overview"] = _clean(f"No MCP servers configured · {profile_label}", MAX_RESOURCE_TEXT) or "Unavailable"
         values["hermes_mcp_list"] = "No MCP servers configured"
     else:
         enabled = sum(1 for row in rows if row["enabled"])
         disabled = total - enabled
         values["hermes_mcp_overview"] = _clean(
-            f"{total} configured · {enabled} enabled · {disabled} disabled · runtime not probed · Profile {profile}",
+            f"{total} configured · {enabled} enabled · {disabled} disabled · runtime not probed · {profile_label}",
             MAX_RESOURCE_TEXT) or "Unavailable"
         shown = [_clean(f"{row['name']} · {row['transport']} · {row['status']}", 70)
                  or row["name"] for row in rows[:3]]
