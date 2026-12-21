@@ -3663,6 +3663,10 @@ class HermesGuiTests(unittest.TestCase):
             probe.close()
             (self.home / "probe.sock").unlink()
 
+    def refresh_status(self, window):
+        window.request_status_refresh()
+        self.assertTrue(window.wait_for_status())
+
     def test_catalog_indicators_and_personal_panel_reuse(self):
         from menumenu.storage import save_panel
 
@@ -3678,6 +3682,7 @@ class HermesGuiTests(unittest.TestCase):
                                      Application("Hermes Agent", adapter),
                                  ))
             self.root.update_idletasks()
+            self.assertTrue(window.wait_for_status())
             self.assertEqual(set(window.applications), {"simulator", "vscode", "hermes"})
             window.open_catalog("hermes")
             nodes = window.catalog_nodes["hermes"]
@@ -3745,7 +3750,7 @@ class HermesGuiTests(unittest.TestCase):
                               "hermes_active_agents", "hermes_session_model",
                               "hermes_default_model", "hermes_provider",
                               "hermes_reasoning", "hermes_fallbacks"])
-            window.refresh()
+            self.refresh_status(window)
             self.assertEqual(window.catalog_status[key][1].cget("text"),
                              "Connected — gateway running")
             self.assertTrue(widgets["p-check-version-status"].instate(["disabled"]))
@@ -3851,7 +3856,7 @@ class HermesGuiTests(unittest.TestCase):
             target = self.dir / "hermes-personal.json"
             save_panel(target, personal)
             personal_key = window.open_panel(target)
-            window.refresh()
+            self.refresh_status(window)
             view = window.personal_views[personal_key]
             self.assertEqual(view.widgets["version"].cget("text"), "1.2.3")
             self.assertEqual(view.widgets["agents"].cget("text"), "2")
@@ -3892,6 +3897,7 @@ class HermesGuiTests(unittest.TestCase):
             window = PanelWindow(self.root, self.dir / "usage-panel.json",
                                  self.dir / "usage-preferences.json",
                                  applications=(Application("Hermes Agent", adapter),))
+            self.assertTrue(window.wait_for_status())
             self.root.geometry("1000x800")
             self.root.update()
             window.open_catalog("hermes")
@@ -3954,7 +3960,7 @@ class HermesGuiTests(unittest.TestCase):
             target = self.dir / "usage-personal.json"
             save_panel(target, personal)
             personal_key = window.open_panel(target)
-            window.refresh()
+            self.refresh_status(window)
             self.root.update()
             view = window.personal_views[personal_key]
             self.assertEqual(view.widgets["percent"].cget("text"), "32%")
@@ -3988,6 +3994,7 @@ class HermesGuiTests(unittest.TestCase):
             window = PanelWindow(self.root, self.dir / "jobs-panel.json",
                                  self.dir / "jobs-preferences.json",
                                  applications=(Application("Hermes Agent", adapter),))
+            self.assertTrue(window.wait_for_status())
             self.root.geometry("1000x800")
             self.root.update()
             window.open_catalog("hermes")
@@ -4036,7 +4043,7 @@ class HermesGuiTests(unittest.TestCase):
             target = self.dir / "jobs-personal.json"
             save_panel(target, personal)
             personal_key = window.open_panel(target)
-            window.refresh()
+            self.refresh_status(window)
             self.root.update()
             view = window.personal_views[personal_key]
             self.assertEqual(view.widgets["overview"].cget("text"),
@@ -4086,6 +4093,7 @@ class HermesGuiTests(unittest.TestCase):
             window = PanelWindow(self.root, self.dir / "sp-panel.json",
                                  self.dir / "sp-preferences.json",
                                  applications=(Application("Hermes Agent", adapter),))
+            self.assertTrue(window.wait_for_status())
             window.open_catalog("hermes")
             nodes = window.catalog_nodes["hermes"]
             self.assertIn("category:hermes-sessions", nodes)
@@ -5231,6 +5239,7 @@ class HermesResourcesTests(unittest.TestCase):
         window = PanelWindow(root, self.root / "res-panel.json",
                              self.root / "res-preferences.json",
                              applications=(Application("Hermes Agent", self.adapter),))
+        self.assertTrue(window.wait_for_status())
         window.open_catalog("hermes")
         nodes = window.catalog_nodes["hermes"]
         for node in ("category:hermes-skills", "category:hermes-tools",
