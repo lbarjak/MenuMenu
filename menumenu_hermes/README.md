@@ -111,7 +111,10 @@ back before publishing `Default model set to ... and verified. Running sessions
 were not changed.`; failures publish a bounded failure notice and best-effort
 rollback. Every `config set` runs without a shell on a daemon background thread
 with bounded time and output; the GUI thread is never blocked. No inference
-request is started by selection or verification.
+request is started by selection or verification. After a failure the rollback is
+verified by reading the model block back: the notice reports either
+`previous configuration restored and verified.` or explicitly
+`recovery could not be verified; check Hermes configuration manually.`
 
 ## Local interface used
 

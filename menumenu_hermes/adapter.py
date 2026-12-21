@@ -847,7 +847,8 @@ class HermesAdapter:
                                  self.model_command_timeout, self.output_limit)
 
     def _restore_model_config(self, binary: str, old: dict, *, provider_changed: bool,
-                              default_changed: bool) -> None:
+                              default_changed: bool) -> bool:
+        """Best-effort restore, then verify the pre-change model block; False means uncertain."""
         try:
             if provider_changed and old.get("provider"):
                 self._run_config_set(binary, "model.provider", old["provider"])
@@ -856,10 +857,27 @@ class HermesAdapter:
                     self._run_config_set(binary, "model.base_url", base_url)
                 if old.get("api_mode"):
                     self._run_config_set(binary, "model.api_mode", old["api_mode"])
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            pass
+        try:
             if default_changed and old.get("default"):
                 self._run_config_set(binary, "model.default", old["default"])
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
             pass
+        state, value = self._config_get_model(binary)
+        if state != "ok":
+            return False
+        restored = _extract_model_config(value)
+
+        def route(value):
+            return (value or "").strip().rstrip("/")
+
+        return (
+            (restored["default"] or "") == (old.get("default") or "")
+            and (restored["provider"] or "").lower() == (old.get("provider") or "").lower()
+            and route(restored["base_url"]) == route(old.get("base_url"))
+            and (restored["api_mode"] or "") == (old.get("api_mode") or "")
+        )
 
     def _values_after_apply(self, final: dict) -> dict[str, str]:
         with self._model_lock:
@@ -935,11 +953,16 @@ class HermesAdapter:
             return True, notice, values
         except (RuntimeError, OSError, ValueError, TimeoutError,
                 subprocess.SubprocessError) as exc:
-            self._restore_model_config(binary, current, provider_changed=provider_changed,
-                                       default_changed=default_changed)
+            restored = self._restore_model_config(binary, current,
+                                                  provider_changed=provider_changed,
+                                                  default_changed=default_changed)
             reason = str(exc) if isinstance(exc, RuntimeError) else "configuration command failed"
-            return False, _message(f"Model change failed: {reason}; previous configuration "
-                                   f"restored where possible."), None
+            if restored:
+                recovery = "previous configuration restored and verified."
+            else:
+                recovery = ("recovery could not be verified; check Hermes configuration "
+                            "manually.")
+            return False, _message(f"Model change failed: {reason}; {recovery}"), None
 
     def _apply_worker(self, binary: str, provider: str, model: str) -> None:
         try:

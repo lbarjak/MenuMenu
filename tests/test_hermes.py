@@ -194,12 +194,16 @@ with Path(LOG).open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(args) + "\\n")
 state_path = Path(STATE)
 behavior_path = Path(BEHAVIOR)
+marker = state_path.with_suffix(".after-set")
 state = json.loads(state_path.read_text(encoding="utf-8"))
 behavior = json.loads(behavior_path.read_text(encoding="utf-8")) if behavior_path.exists() else {}
 if args == ["--version"]:
     print("Hermes Agent v9.9.9 (test)")
     sys.exit(0)
 if args == ["config", "get", "model", "--json"]:
+    if behavior.get("fail_get_after_set") and marker.exists():
+        sys.stderr.write("simulated verification failure\\n")
+        sys.exit(1)
     print(json.dumps(state))
     sys.exit(0)
 if args == ["config", "get", "agent.reasoning_effort", "--json"]:
@@ -229,6 +233,8 @@ if len(args) == 4 and args[0] == "config" and args[1] == "set":
     elif key in ("model.base_url", "model.api_mode"):
         state[key.split(".", 1)[1]] = value
     state_path.write_text(json.dumps(state), encoding="utf-8")
+    if behavior.get("fail_get_after_set"):
+        marker.write_text("set", encoding="utf-8")
     print("Set " + key + " in test config")
     sys.exit(0)
 sys.stderr.write("unexpected arguments\\n")
@@ -1038,8 +1044,9 @@ class HermesSelectionTests(unittest.TestCase):
         wait_for_apply(adapter)
         self.assertEqual(self.read_state(), state)
         notice = adapter.snapshot().notice
+        self.assertIsNotNone(notice)
         self.assertIn("Model change failed: previous endpoint would remain active", notice)
-        self.assertIn("restored", notice)
+        self.assertIn("previous configuration restored and verified.", notice)
 
     def test_provider_change_with_inline_credentials_is_refused(self):
         state = dict(self.initial_state, api_key="dummy-secret-value")
@@ -1062,8 +1069,22 @@ class HermesSelectionTests(unittest.TestCase):
         wait_for_apply(adapter)
         self.assertEqual(self.read_state(), self.initial_state)
         notice = adapter.snapshot().notice
+        self.assertIsNotNone(notice)
         self.assertIn("Model change failed: default model set failed", notice)
-        self.assertIn("restored", notice)
+        self.assertIn("previous configuration restored and verified.", notice)
+
+    def test_uncertain_recovery_is_reported_when_restore_verification_fails(self):
+        self.write_behavior({"fail_get_after_set": True})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        notice = adapter.snapshot().notice
+        self.assertIsNotNone(notice)
+        self.assertIn("Model change failed", notice)
+        self.assertIn("recovery could not be verified; check Hermes configuration manually.",
+                      notice)
+        self.assertNotIn("restored and verified", notice)
 
     def test_already_selected_model_needs_no_config_write(self):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
