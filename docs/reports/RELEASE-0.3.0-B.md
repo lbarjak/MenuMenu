@@ -55,3 +55,22 @@ Continued on `task/hermes-009-skills-tools-mcp` at `9ef18d3`. Previous verified 
 - Added regression coverage in `tests/test_vscode.py` asserting the corrected note content.
 - Targeted tests: `python3 -m unittest tests.test_vscode tests.test_ui.UiTests.test_action_note_appears_at_bottom_of_terminal_page -v` — 18 tests OK.
 - Full regression suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 245 tests OK.
+
+## RELEASE-0.3.0-B2 — Remaining VS Code integration tests
+
+Continued from commit `0c42d93` on `task/hermes-009-skills-tools-mcp`. Completed B1 tests were not repeated. All work used the reused isolated VS Code 1.150.0 environment, isolated user-data/extensions, the MenuMenu-Test workspace and an isolated MenuMenu config; no owner application, preferences or data were touched and the command allowlist was not expanded.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Stop Bridge and subsequent restart | PASS | Direct bridge start reached `active` with 17 commands. Native Command Palette `MenuMenu: Stop Bridge` changed status to `ready` with only `[menumenu.startBridge]`; `workbench.view.search` was refused with `Start the bridge first.`. Native `MenuMenu: Start Bridge` returned to `active` with 17 enabled commands. |
+| Personal panel command invocation | PASS (end-to-end GUI) | Restarted isolated MenuMenu discovered schema-1 `vscode-personal.json` (`VS Code B2 Panel`); panel showed `Connected` and enabled buttons. Clicking **Open Search** produced status `VS Code command executed.` and visibly switched VS Code's sidebar from Explorer to Search. |
+| Catalog search and command invocation | PASS (end-to-end GUI) | VS Code catalog search for `Explorer` showed 3 placements with full paths; opening `Navigation & Search > Explorer` and clicking Explorer produced status `VS Code command executed.` and visibly switched VS Code from Search back to Explorer. |
+| Multiple-window handling | PASS | A second isolated VS Code instance created a second live lifecycle socket (`BsmBPa` active, `TIwoQf` ready). The real adapter reported disconnected with no enabled commands and refused invocation with `VS Code bridge unavailable or changed. Refresh and try again.`; MenuMenu GUI showed `Disconnected` with Explorer disabled. Closing only the second isolated window returned to one endpoint; adapter reconnected with 17 commands and invocation succeeded. |
+| Refusal of ambiguous or stale bridge targets | PASS | Ambiguous two-endpoint target refused as above. For a stale target, the adapter cached old endpoint `BsmBPa`; after closing and relaunching the isolated VS Code instance as endpoint `4Ta95o`, invocation before refresh returned `VS Code bridge unavailable or changed. Refresh and try again.` with no command sent. |
+| Reconnection after VS Code restart | PASS | After refresh, the adapter discovered the replacement endpoint, reported connected with `[menumenu.startBridge]`, started the bridge, returned to 17 enabled commands, and successfully invoked `workbench.view.search`; MenuMenu GUI automatically returned to `Connected` with Explorer enabled. |
+| Packaged VSIX runtime operation | PASS | Rebuilt `menumenu-bridge-0.2.0.vsix` from current source using `scripts/package_vscode_bridge.sh` (archive and shipped-runtime verification passed), force-installed it into the isolated extensions directory (`menumenu.menumenu-bridge@0.2.0`), and launched a fresh isolated VS Code instance. The installed extension advertised the updated B1 note, created its private lifecycle socket and served `ready`, then stopped, restarted and executed commands; a second launch after restart re-created the endpoint and worked. |
+| Existing personal panel compatibility | PASS | Existing schema-1 panel fixture `simulator-personal.json` (`Legacy Simulator Panel`) was discovered alongside the new VS Code panel, opened in its own tab, and completed Start -> Running -> Complete -> Completed with Completed runs `1` and status `Operation: Completed`, without migration or edits. |
+
+No regressions were found in B2, so no product code was changed. The bridge acknowledgement semantics and single-window allowlist remain unchanged.
+
+Verification: full regression suite `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 245 tests OK. Commit and GitHub CI results follow the existing branch workflow.

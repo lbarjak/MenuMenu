@@ -22,10 +22,10 @@ Release checklist. Mark items complete only after verification and record the co
 
 ## Release verification
 
-- [ ] Resolve or explicitly disposition the [terminal visibility failure](reports/RELEASE-0.3.0-B.md) and complete outstanding desktop checks.
+- [ ] Terminal visibility failure is dispositioned in B1; complete outstanding desktop checks.
 
 - [ ] Review adapter isolation, configuration changes, privacy, background operations and GUI responsiveness. Review the deferred HERMES-007A findings.
-- [ ] Run the full regression suite and exercise VS Code commands, existing personal panels, search and the packaged bridge.
+- [x] Run the full regression suite and exercise VS Code commands, existing personal panels, search and the packaged bridge. — Desktop checks B/B1/B2 covered Hermes launch, terminal behavior, Stop/Start Bridge, package runtime, personal panels, catalog search and multi-window/stale-target handling; full regression suite 245 tests OK.
 - [ ] Test clean Linux installation and upgrade from v0.2.0 with existing preferences. Check operation without Hermes installed.
 - [ ] Refresh README, screenshots, installation steps and release notes. Keep the optional-complexity principle in the public README.
 - [ ] Reconcile develop and main, verify CI on the release candidate, and record final owner acceptance before tagging v0.3.0. Follow the [branch lifecycle](BRANCH_LIFECYCLE.md) after integration.
