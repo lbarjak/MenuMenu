@@ -24,6 +24,7 @@ from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
 from menumenu.status import StatusMonitor
+from menumenu.commands import CommandExecutor
 from menumenu import skins
 
 
@@ -269,11 +270,14 @@ class PanelWindow:
             raise ValueError("Duplicate application adapter IDs.")
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
         self.status_monitor = StatusMonitor()
+        self.command_executor = CommandExecutor()
+        self._pending_commands = {}
         self.snapshots = {}
         self._status_sequences = {}
         self._pending_action_messages = {}
         for adapter_id, app in self.applications.items():
             self.status_monitor.register(adapter_id, app.adapter)
+            self.command_executor.register(adapter_id)
             self.snapshots[adapter_id] = Snapshot(False, frozenset(), {})
             self._status_sequences[adapter_id] = 0
         self.adapter_notices = {key: None for key in self.applications}
@@ -533,16 +537,29 @@ class PanelWindow:
         if event.widget is self.root:
             self.theme.stop()
 
+    def shutdown(self):
+        """Cancel timers and join background workers (idempotent)."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._poll is not None:
+            try:
+                self.root.after_cancel(self._poll)
+            except tk.TclError:
+                pass
+            self._poll = None
+        if self._drain_after is not None:
+            try:
+                self.root.after_cancel(self._drain_after)
+            except tk.TclError:
+                pass
+            self._drain_after = None
+        self.command_executor.stop()
+        self.status_monitor.stop()
+
     def _stop_poll_on_exit(self, event):
         if event.widget is self.root:
-            self._closed = True
-            if self._poll is not None:
-                self.root.after_cancel(self._poll)
-                self._poll = None
-            if self._drain_after is not None:
-                self.root.after_cancel(self._drain_after)
-                self._drain_after = None
-            self.status_monitor.stop()
+            self.shutdown()
 
     def _poll_catalogs(self):
         self._poll = None
@@ -571,8 +588,33 @@ class PanelWindow:
         self._drain_after = None
         if self._closed:
             return
+        self._apply_command_results()
         self._apply_status_results()
         self._drain_after = self.root.after(50, self._drain_status_loop)
+
+    def _apply_command_results(self) -> bool:
+        outcomes = self.command_executor.drain()
+        if not outcomes:
+            return False
+        for outcome in outcomes:
+            key = (outcome.adapter_id, outcome.scope_key, outcome.control_id)
+            self._pending_commands.pop(key, None)
+            result = outcome.result if isinstance(outcome.result, Result) else Result(False, "Command failed.")
+            self._show_invoke_result(outcome.adapter_id, result)
+        self.refresh()
+        return True
+
+    def wait_for_commands(self, timeout: float = 5.0) -> bool:
+        """Pump the Tk loop until queued/running commands have reported back."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            self.root.update()
+            self._apply_command_results()
+            if not self.command_executor.busy() and not self._pending_commands:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.002)
 
     def _apply_status_results(self) -> bool:
         results = self.status_monitor.drain()
@@ -1195,9 +1237,7 @@ class PanelWindow:
             panel = pages[index]
 
             def invoke(control_id):
-                self._show_invoke_result(panel.adapter_id,
-                                         self.perform_invoke(panel, control_id))
-                self.refresh()
+                self._invoke_panel(panel, control_id, key)
 
             widgets = render_controls(area, panel, invoke, compact=True,
                                       progress_fields=progress_fields)
@@ -1378,7 +1418,8 @@ class PanelWindow:
                     widget = view.widgets[control.id]
                     state = states[control.id]
                     if control.kind == "action":
-                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                        pending = (panel.adapter_id, key, control.id) in self._pending_commands
+                        widget.state(["!disabled"] if state.enabled and not pending else ["disabled"])
                     else:
                         widget.configure(text=state.value)
                         self._update_meter(widget, state.value)
@@ -1407,7 +1448,8 @@ class PanelWindow:
                     widget = widgets[control.id]
                     state = states[control.id]
                     if control.kind == "action":
-                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                        pending = (panel.adapter_id, key, control.id) in self._pending_commands
+                        widget.state(["!disabled"] if state.enabled and not pending else ["disabled"])
                     else:
                         widget.configure(text=state.value)
                         self._update_meter(widget, state.value)
@@ -1435,9 +1477,73 @@ class PanelWindow:
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key
         panel = self.personal_documents[key].panel
-        result = self.perform_invoke(panel, control_id)
-        self._show_invoke_result(panel.adapter_id, result)
+        self._invoke_panel(panel, control_id, key)
+
+    def _command_label(self, panel: Panel, control_id: str, action) -> str:
+        control = next((c for g in panel.groups for c in g.controls if c.id == control_id), None)
+        label = (control.label if control is not None else "") or (getattr(action, "label", "") or "")
+        label = label.strip().rstrip(".").strip()
+        return label or control_id
+
+    def _queue_command(self, adapter_id: str, scope_key: str, control_id: str,
+                       label: str, run, failure_message: str) -> tuple[bool, str]:
+        pending_key = (adapter_id, scope_key, control_id)
+        if pending_key in self._pending_commands:
+            return False, "Command already in progress."
+        status = self.command_executor.submit(
+            adapter_id, scope_key, control_id, run, failure_message)
+        if status == "duplicate":
+            return False, "Command already in progress."
+        if status == "full":
+            return False, "Command queue is full. Wait for the current command to finish."
+        if status != "ok":
+            return False, "Command cannot be started."
+        self._pending_commands[pending_key] = True
+        self.status.set(f"Executing {label}...")
         self.refresh()
+        return True, ""
+
+    def _invoke_panel(self, panel: Panel, control_id: str, scope_key: str):
+        runtime = self.runtimes.get(panel.adapter_id, self.runtime)
+        snapshot = self._snapshot_for(panel.adapter_id)
+        action = self._action_for_control(panel, control_id)
+        kind = getattr(action, "kind", "action") if action is not None else "action"
+        state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
+        if state is not None and not state.enabled:
+            self._show_invoke_result(panel.adapter_id,
+                                     Result(False, state.reason or "Action is unavailable."))
+            self.refresh()
+            return
+        pending_key = (panel.adapter_id, scope_key, control_id)
+        if pending_key in self._pending_commands:
+            self.status.set("Command already in progress.")
+            return
+        if self.command_executor.is_full(panel.adapter_id):
+            self.status.set("Command queue is full. Wait for the current command to finish.")
+            return
+        label = self._command_label(panel, control_id, action)
+        if kind in ("choice", "form"):
+            def submit(fn, failure_message):
+                queued, message = self._queue_command(
+                    panel.adapter_id, scope_key, control_id, label, fn, failure_message)
+                return Result(queued, message)
+
+            if kind == "choice":
+                result = self._invoke_choice(panel.adapter_id, action, submit)
+            else:
+                result = self._invoke_form(panel.adapter_id, action, submit)
+            if pending_key not in self._pending_commands:
+                self._show_invoke_result(panel.adapter_id, result)
+                self.refresh()
+            return
+        def run():
+            return runtime.invoke(panel, control_id, snapshot)
+
+        queued, message = self._queue_command(
+            panel.adapter_id, scope_key, control_id, label, run, "Command failed.")
+        if not queued:
+            self._show_invoke_result(panel.adapter_id, Result(False, message))
+            self.refresh()
 
     def _action_for_control(self, panel: Panel, control_id: str):
         app = self.applications.get(panel.adapter_id)
@@ -1455,7 +1561,7 @@ class PanelWindow:
         text = "".join(ch if ch.isprintable() else " " for ch in value)
         return " ".join(text.split())[:limit]
 
-    def _invoke_choice(self, adapter_id: str, action) -> Result:
+    def _invoke_choice(self, adapter_id: str, action, submit=None) -> Result:
         app = self.applications.get(adapter_id)
         if app is None:
             return Result(False, "Choice selection is unavailable.")
@@ -1508,13 +1614,15 @@ class PanelWindow:
         lines.extend(["", confirm])
         if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
             return Result(False, "Change cancelled.")
+        if submit is not None:
+            return submit(lambda: invoke_fn(action.id, selected.id), "Choice action failed.")
         try:
             result = invoke_fn(action.id, selected.id)
         except Exception:
             return Result(False, "Choice action failed.")
         return result if isinstance(result, Result) else Result(False, "Choice action failed.")
 
-    def _invoke_form(self, adapter_id: str, action) -> Result:
+    def _invoke_form(self, adapter_id: str, action, submit=None) -> Result:
         app = self.applications.get(adapter_id)
         if app is None:
             return Result(False, "Form action is unavailable.")
@@ -1539,6 +1647,8 @@ class PanelWindow:
         values = show_form_dialog(self.root, action.label, spec, saved, persist)
         if values is None:
             return Result(False, "Cancelled.")
+        if submit is not None:
+            return submit(lambda: invoke_fn(action.id, values), "Form action failed.")
         try:
             result = invoke_fn(action.id, values)
         except Exception:

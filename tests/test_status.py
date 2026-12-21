@@ -365,6 +365,7 @@ class PanelStatusIntegrationTests(unittest.TestCase):
             time.sleep(0.002)
         self.assertTrue(adapter.started.is_set())
         window.invoke("go")
+        self.assertTrue(window.wait_for_commands())
         self.assertEqual(window.status.get(), "Action complete.")
         adapter.mode = "fresh"
         adapter.release.set()

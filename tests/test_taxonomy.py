@@ -233,6 +233,7 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertTrue(self.window.wait_for_status())
 
     def wait_status(self):
+        self.assertTrue(self.window.wait_for_commands())
         self.assertTrue(self.window.wait_for_status())
 
     def refresh_status(self):

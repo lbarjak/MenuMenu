@@ -1,6 +1,7 @@
 """Target-identity regression tests for VS Code bridge snapshots and invocation."""
 
 from pathlib import Path
+import gc
 import os
 import tempfile
 import threading
@@ -150,6 +151,7 @@ class VSCodeTargetIdentityUiTests(unittest.TestCase):
             if os.environ.get("MENUMENU_REQUIRE_DISPLAY") == "1":
                 self.fail(f"A display is required: {exc}")
             self.skipTest(f"No graphical display: {exc}")
+        self.addCleanup(gc.collect)
         self.addCleanup(self.root.destroy)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -167,6 +169,7 @@ class VSCodeTargetIdentityUiTests(unittest.TestCase):
     def open_window(self):
         window = PanelWindow(self.root, self.panel_path, self.directory / "prefs.json",
                              applications=(Application("Visual Studio Code", self.adapter),))
+        self.addCleanup(window.shutdown)
         self.assertTrue(window.wait_for_status())
         window.open_personal_panel()
         return window
@@ -192,8 +195,6 @@ class VSCodeTargetIdentityUiTests(unittest.TestCase):
             self.assertEqual(window.snapshots["vscode"].target_identity,
                              snapshot_a.target_identity)
             window.invoke("explorer")
-            self.assertFalse(self.fixture.invocations)
-            self.assertEqual(window.status.get(), CHANGED)
             refresh_count = 0
             original_refresh = window.refresh
 
@@ -203,7 +204,11 @@ class VSCodeTargetIdentityUiTests(unittest.TestCase):
                 original_refresh()
 
             window.refresh = counting_refresh
-            self.assertTrue(window.wait_for_status())
+            self.assertTrue(window.wait_for_commands())
+            self.assertFalse(self.fixture.invocations)
+            self.assertEqual(window.status.get(), CHANGED)
+            if window.snapshots["vscode"].target_identity == snapshot_a.target_identity:
+                self.assertTrue(window.wait_for_status())
             self.assertGreaterEqual(refresh_count, 1)
             snapshot_b = window.snapshots["vscode"]
             self.assertTrue(snapshot_b.connected)
@@ -245,3 +250,55 @@ class VSCodeTargetIdentityUiTests(unittest.TestCase):
             self.assertNotEqual(window.snapshots["vscode"].target_identity,
                                 snapshot_a.target_identity)
             self.assertEqual(self.fixture.invocations, [])
+
+    def test_queued_command_revalidates_target_before_execution_off_tk_thread(self):
+        with patch.object(self.adapter, "_endpoints", side_effect=lambda: list(self.fixture.endpoints)), \
+             patch.object(self.adapter, "_request", side_effect=self.fixture.request):
+            window = self.open_window()
+            lock = self.adapter._lock
+            lock.acquire()
+            try:
+                self.fixture.endpoints = [self.fixture.b]
+                window.invoke("explorer")
+                self.assertTrue(window.status.get().startswith("Executing"))
+                tick = time.monotonic()
+                worst = 0.0
+                for _ in range(50):
+                    self.root.update()
+                    time.sleep(0.002)
+                    now = time.monotonic()
+                    worst = max(worst, (now - tick) * 1000.0)
+                    tick = now
+                self.assertLess(worst, 150.0)
+            finally:
+                lock.release()
+            self.assertTrue(window.wait_for_commands())
+            self.assertEqual(self.fixture.invocations, [])
+            self.assertEqual(window.status.get(), CHANGED)
+            self.assertTrue(window.wait_for_status())
+
+    def test_in_flight_probe_waits_in_worker_not_on_tk_thread(self):
+        with patch.object(self.adapter, "_endpoints", side_effect=lambda: list(self.fixture.endpoints)), \
+             patch.object(self.adapter, "_request", side_effect=self.fixture.request):
+            window = self.open_window()
+            self.fixture.endpoints = [self.fixture.b]
+            self.fixture.block_endpoint = self.fixture.b
+            self.adapter._checked = float("-inf")
+            window.request_status_refresh("vscode")
+            self.assertTrue(self.fixture.probe_started.wait(2.0))
+            window.invoke("explorer")
+            tick = time.monotonic()
+            worst = 0.0
+            for _ in range(50):
+                self.root.update()
+                time.sleep(0.002)
+                now = time.monotonic()
+                worst = max(worst, (now - tick) * 1000.0)
+                tick = now
+            self.assertLess(worst, 150.0)
+            self.assertTrue(window.status.get().startswith("Executing"))
+            self.fixture.probe_release.set()
+            self.assertTrue(window.wait_for_commands())
+            self.assertEqual(self.fixture.invocations, [])
+            self.assertEqual(window.status.get(), CHANGED)
+            self.assertTrue(window.wait_for_status())

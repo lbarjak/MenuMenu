@@ -30,7 +30,9 @@ class UiTests(unittest.TestCase):
         self.assertTrue(self.window.wait_for_status())
 
     def wait_status(self, window=None):
-        self.assertTrue((window or self.window).wait_for_status())
+        target = window or self.window
+        self.assertTrue(target.wait_for_commands())
+        self.assertTrue(target.wait_for_status())
 
     def refresh_status(self, window=None):
         target = window or self.window
@@ -1124,6 +1126,7 @@ class UiTests(unittest.TestCase):
         with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             widget.invoke()
+            self.wait_status(window)
             self.assertEqual(adapter.invoked, [("choose", "p1")])
             self.assertEqual(window.status.get(), "Chosen p1")
 
@@ -1142,6 +1145,7 @@ class UiTests(unittest.TestCase):
                 "p2", "Model B", "Scope: persistent default (test)", "prov-b")) as chooser, \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             fav_widget.invoke()
+            self.wait_status(window)
             self.assertEqual(chooser.call_args.kwargs["favorites_only"], True)
             self.assertIn(("favorite", "p2"), adapter.invoked)
 
@@ -1154,6 +1158,7 @@ class UiTests(unittest.TestCase):
         with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             window.invoke("choose", personal_key)
+            self.wait_status(window)
         self.assertEqual(adapter.invoked[-1], ("choose", "p1"))
 
     def test_generic_status_tone_metadata_colors_catalog_and_personal_values(self):

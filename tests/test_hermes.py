@@ -3766,6 +3766,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertFalse(widgets["p-refresh-status-status"].instate(["disabled"]))
             self.assertTrue(widgets["p-refresh-models-status"].instate(["disabled"]))
             getattr(widgets["p-refresh-status-status"], "invoke")()
+            self.assertTrue(window.wait_for_commands())
             self.assertEqual(window.status.get(), "Gateway running — profile test.")
             self.assertTrue(any(verb == "status" for verb in gateway.verbs))
             model_fields = ["hermes_session_model", "hermes_default_model", "hermes_provider",
@@ -3796,6 +3797,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertEqual(str(activity_widgets["indicator:hermes_gateway"].cget("foreground")),
                              window.palette.success)
             getattr(activity_widgets["p-refresh-activity-activity"], "invoke")()
+            self.assertTrue(window.wait_for_commands())
             self.assertEqual(window.status.get(), "Agent activity refreshed — Idle.")
             window.open_catalog_node("category:hermes-usage", "hermes")
             usage_key = window.workspace.active
@@ -3876,6 +3878,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertFalse(view.widgets["refresh"].instate(["disabled"]))
             self.assertEqual(view.connection.cget("text"), "Connected — gateway running")
             window.invoke("refresh", personal_key)
+            self.assertTrue(window.wait_for_commands())
             self.assertEqual(window.status.get(), "Gateway running — profile test.")
 
     def test_usage_context_page_fits_primary_window_scrolls_smaller_and_binds_panels(self):

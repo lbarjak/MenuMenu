@@ -137,6 +137,10 @@ class PersonalPanelGuiTests(unittest.TestCase):
         self.root.update_idletasks()
         self.assertTrue(self.window.wait_for_status())
 
+    def wait_status(self):
+        self.assertTrue(self.window.wait_for_commands())
+        self.assertTrue(self.window.wait_for_status())
+
     def test_create_via_adapter_selection_edit_save_reopen_offline_disabled(self):
         target = self.dir / "vscode-personal.json"
         with patch("menumenu.ui.ChoiceDialog") as choice:
@@ -167,6 +171,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
         widget = self.window.widgets[saved.groups[0].controls[0].id]
         self.assertTrue(widget.instate(["disabled"]))
         self.window.invoke(saved.groups[0].controls[0].id)
+        self.wait_status()
         self.assertIn("Disconnected", self.window.status.get())
 
         second_root = tk.Tk()
@@ -247,7 +252,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
         self.assertFalse(self.window.widgets["start-button"].instate(["disabled"]))
         self.window.widgets["start-button"].invoke()
         self.root.update_idletasks()
-        self.assertTrue(self.window.wait_for_status())
+        self.wait_status()
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
         self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
 
@@ -276,13 +281,13 @@ class PersonalPanelGuiTests(unittest.TestCase):
             self.assertTrue(self.window.wait_for_status())
             # Even a hidden view's button retains its original document and adapter.
             first_widgets["start-button"].invoke()
-            self.assertTrue(self.window.wait_for_status())
+            self.wait_status()
             self.assertEqual(self.window.adapter.phase, "Running")
             self.assertEqual(first_widgets["phase-field"].cget("text"), "Running")
             invoke.assert_not_called()
             self.window.workspace.select(first_key)
             second_widgets["start-button"].invoke()
-            self.assertTrue(self.window.wait_for_status())
+            self.wait_status()
             invoke.assert_called_once()
             self.assertEqual(invoke.call_args.args[0], "workbench.view.explorer")
             self.assertEqual(self.window.adapter.phase, "Running")
@@ -372,6 +377,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
         self.assertEqual(window.widgets["field"].cget("text"), "Unavailable")
         window.invoke("legacy")
         window.invoke("known")
+        self.assertTrue(window.wait_for_commands())
         self.assertEqual(load_panel(target), panel)
         editor = window.edit()
         self.assertEqual(editor.catalog.adapter_id, "vscode")
