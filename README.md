@@ -21,6 +21,7 @@ The application catalogs are organized as an editable, adapter-neutral **task-or
 ## Design principles
 
 - The application defines what can be done. The user defines how.
+- **Complexity is optional.** Advanced features are organized into independent, discoverable sections. Users who need them can find them easily, while those who don't are never forced to navigate through them.
 - A control stays in the same place until the user deliberately changes its layout.
 - Unavailable actions remain visible but disabled.
 - The panel, visual designer, and application adapters are separate concerns.
