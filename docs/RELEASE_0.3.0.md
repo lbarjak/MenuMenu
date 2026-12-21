@@ -22,9 +22,9 @@ Release checklist. Mark items complete only after verification and record the co
 
 ## Release verification
 
-- [ ] Terminal visibility failure is dispositioned in B1; complete outstanding desktop checks.
+- [x] Terminal visibility failure is dispositioned in B1; B3 completed remaining desktop visual, skin, resize, tab, dialog, responsiveness and resource checks. See [RELEASE-0.3.0-B](reports/RELEASE-0.3.0-B.md).
 
-- [ ] Review adapter isolation, configuration changes, privacy, background operations and GUI responsiveness. Review the deferred HERMES-007A findings.
+- [ ] Review adapter isolation, configuration changes, privacy, background operations and GUI responsiveness. Review the deferred HERMES-007A findings. — B3 measured GUI responsiveness, background refreshes and resource usage; adapter-isolation/configuration/privacy review remains outstanding (B3 recorded slow-endpoint stalls and Tk RSS retention as limitations).
 - [x] Run the full regression suite and exercise VS Code commands, existing personal panels, search and the packaged bridge. — Desktop checks B/B1/B2 covered Hermes launch, terminal behavior, Stop/Start Bridge, package runtime, personal panels, catalog search and multi-window/stale-target handling; full regression suite 245 tests OK.
 - [ ] Test clean Linux installation and upgrade from v0.2.0 with existing preferences. Check operation without Hermes installed.
 - [ ] Refresh README, screenshots, installation steps and release notes. Keep the optional-complexity principle in the public README.
