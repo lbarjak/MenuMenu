@@ -363,7 +363,7 @@ class UiTests(unittest.TestCase):
         lines = [line for line in readme.splitlines() if line.strip()]
         self.assertTrue(lines[0].startswith("![MenuMenu"))
         self.assertIn("Your applications. Your interface.", lines[0])
-        self.assertIn("menumenu/assets/branding/menumenu-logo.png", lines[0])
+        self.assertIn("menumenu/assets/branding/menumenu-logo-about.png", lines[0])
         self.assertNotIn("# MenuMenu", readme)
         self.assertNotIn("**Your applications. Your interface.**", readme)
         self.assertIn("VS Code — that's where MenuMenu began.", readme)
@@ -375,7 +375,7 @@ class UiTests(unittest.TestCase):
         self.assertLess(readme.index(dark), readme.index(light))
         self.assertNotIn("dark-panel-900x600.png", readme)
         self.assertNotIn("light-panel-900x600.png", readme)
-        for rel in (dark, light, "menumenu/assets/branding/menumenu-logo.png"):
+        for rel in (dark, light, "menumenu/assets/branding/menumenu-logo-about.png"):
             image = tk.PhotoImage(file=str(repo / rel))
             if "1000x800" in rel:
                 self.assertEqual((image.width(), image.height()), (1000, 800))

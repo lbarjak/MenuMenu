@@ -1,4 +1,4 @@
-![MenuMenu — Your applications. Your interface.](menumenu/assets/branding/menumenu-logo.png)
+![MenuMenu — Your applications. Your interface.](menumenu/assets/branding/menumenu-logo-about.png)
 
 **VS Code — that's where MenuMenu began.** What started as an idea for making Visual Studio Code easier to navigate grew into a project for other software applications as well.
 

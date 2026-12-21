@@ -24,8 +24,8 @@ jobs:
           readme = Path("README.md").read_text(encoding="utf-8")
           first = next(line for line in readme.splitlines() if line.strip())
           assert first.startswith("![MenuMenu ") and "Your applications. Your interface." in first, "Missing logo-first README branding"
-          assert "(menumenu/assets/branding/menumenu-logo.png)" in first, "Missing README logo asset"
-          assert Path("menumenu/assets/branding/menumenu-logo.png").is_file(), "Missing README logo file"
+          assert "(menumenu/assets/branding/menumenu-logo-about.png)" in first, "Missing README logo asset"
+          assert Path("menumenu/assets/branding/menumenu-logo-about.png").is_file(), "Missing README logo file"
           assert "VS Code" in readme[:900], "Missing VS Code project introduction"
           PY
       - name: Install system packages
