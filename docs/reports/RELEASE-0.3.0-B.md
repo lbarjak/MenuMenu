@@ -189,3 +189,32 @@ Responsiveness harness used the same 20 ms Tk heartbeat, isolated XDG config/run
 - Added `tests/test_status.py` (10 tests): coalesced duplicate requests/single in-flight probe, slow adapter not delaying a fast adapter, worker survival after adapter exceptions and clean stop, cached refresh never calling `adapter.snapshot()` on the main thread, slow-probe Tk heartbeat non-blocking and recovery, stale result rejection after invalidation, action result preservation while a stale probe finishes, unavailable/error/recovery state, repeated tab open/close + resize + skin switching with slow probes and bounded workers/fds, and clean shutdown with an in-flight slow probe.
 - Existing GUI tests were adapted to await asynchronous status updates via `wait_for_status()` / status refresh helpers; full suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 258 tests OK.
 - Remaining limitation: external `adapter.invoke()` remains a synchronous adapter API call (command execution itself is outside the status-acquisition path); slow status probes no longer block UI refresh, and command execution tested here uses the simulator personal panel while both slow endpoints remain active.
+
+## RELEASE-0.3.0-B5a — Preserve VS Code target identity
+
+Continued from `968b203` on `task/hermes-009-skills-tools-mcp`. This correction binds VS Code command execution to the concrete target identity authorized by the UI snapshot and keeps the asynchronous status-refresh architecture from B5.
+
+### Fix
+
+- `Snapshot` (adapter-neutral) gained optional `target_identity: str | None = None`. It participates in frozen-dataclass equality, so snapshots from targets with identical enabled commands, connection labels and values compare unequal when their target identities differ.
+- `VSCodeAdapter._target_identity(endpoint)` identifies a concrete bridge target using the endpoint path plus `st_dev`, `st_ino` and `st_ctime_ns` (same-path replacement is detected too). Connected snapshots carry this identity; disconnected and ambiguous snapshots leave it unset.
+- `VSCodeAdapter.invoke_bound(action_id, snapshot)` requires a connected snapshot with a target identity, freshly discovers the current target, and rejects with `VS Code bridge unavailable or changed. Refresh and try again.` unless the freshly discovered identity exactly matches the snapshot identity and the action is enabled in both the authorized snapshot and the fresh state. It never falls back to another endpoint, so an ambiguous, unavailable or changed target cannot receive the command.
+- Direct `VSCodeAdapter.invoke(action_id)` now binds execution to the adapter's last cached snapshot (`invoke_bound(action_id, self._cached)`), preserving changed- and ambiguous-window rejection.
+- `Runtime.invoke(..., snapshot=...)` uses the optional adapter capability `invoke_bound(action_id, snapshot)` when present, keeping the capability adapter-neutral for other adapters. `PanelWindow` passes its UI-authorized cached snapshot, so a background probe that updates the adapter to target B before UI reconciliation can no longer redirect an invocation authorized for A.
+
+### Regression coverage
+
+Added `tests/test_vscode_identity.py` with 7 deterministic tests:
+- Identical visible snapshots from targets A and B compare unequal via `target_identity`.
+- Stale A snapshot rejected after adapter cache reached B; B receives zero invoke requests.
+- Ambiguous (A+B) and unavailable targets reject stale snapshot; B receives zero invokes.
+- Same-path endpoint replacement changes identity via ctime/inode and rejects old snapshot.
+- Direct `invoke()` binds to cached target, rejects changed window, succeeds only after a fresh snapshot.
+- UI race before reconciliation: background probe updates `adapter._endpoint` to B, UI cache still A, invocation rejects; later target-change reconciliation triggers UI refresh even with identical visible snapshot values; B receives zero invokes.
+- In-flight background probe race: invocation starts while the worker probe is still blocked, waits/rejects with changed-target message, B receives zero invokes; UI later reconciles to B.
+
+Full suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 265 tests OK.
+
+### Lock-contention review (separate finding)
+
+Reviewed the B5 `RLock` in `VSCodeAdapter`: yes, synchronous VS Code invocation from the Tk thread can wait on the lock held by an in-flight background `snapshot()` probe and can then block for its own discovery/invoke network calls. Measured with one fake endpoint delaying status responses by 0.12 s while a background probe was in flight: `invoke_bound()` blocked the main thread for 241.3 ms (about 120 ms waiting for the worker to release `_lock` plus about 120 ms in its own `_discover()` status probe). With the adapter's 8-endpoint discovery bound, the lock wait can approach 8 × 0.12 s = 0.96 s and own discovery another ~0.96 s, followed by up to 1.5 s for the invoke acknowledgement timeout; during that time Tk cannot process events. This is a pre-existing consequence of synchronous `adapter.invoke()` execution, not stale-target redirection: the B5a checks reject before any invoke request is sent to B. No lock behavior was changed in B5a; this remains a documented risk for future asynchronous command execution.

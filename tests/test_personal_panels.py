@@ -271,7 +271,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
         adapter = self.application.adapter
         with patch.object(adapter, "snapshot", return_value=Snapshot(
                 True, frozenset({"workbench.view.explorer"}), {})), \
-             patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+             patch.object(adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
             self.window.request_status_refresh()
             self.assertTrue(self.window.wait_for_status())
             # Even a hidden view's button retains its original document and adapter.
@@ -283,7 +283,8 @@ class PersonalPanelGuiTests(unittest.TestCase):
             self.window.workspace.select(first_key)
             second_widgets["start-button"].invoke()
             self.assertTrue(self.window.wait_for_status())
-            invoke.assert_called_once_with("workbench.view.explorer")
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], "workbench.view.explorer")
             self.assertEqual(self.window.adapter.phase, "Running")
         self.assertEqual(first.read_bytes(), first_before)
         self.assertEqual(second.read_bytes(), second_before)

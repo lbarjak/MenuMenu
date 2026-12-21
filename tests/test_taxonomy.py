@@ -266,12 +266,13 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertTrue(widgets["p-panel-terminal"].instate(["disabled"]))
         ready = Snapshot(True, frozenset({"workbench.action.togglePanel"}), {})
         with patch.object(self.adapter, "snapshot", return_value=ready), \
-             patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+             patch.object(self.adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
             self.refresh_status()
             self.assertFalse(widgets["p-panel-terminal"].instate(["disabled"]))
             widgets["p-panel-terminal"].invoke()
             self.wait_status()
-            invoke.assert_called_once_with("workbench.action.togglePanel")
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], "workbench.action.togglePanel")
         self.refresh_status()
         self.window.open_catalog_node("placement:p-panel-workspace", "vscode")
         panel2, widgets2 = self.window.catalog_views[self.window.workspace.active]
@@ -290,13 +291,14 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertTrue(all(w.instate(["disabled"]) for w in widgets.values()))
         with patch.object(self.adapter, "snapshot", return_value=Snapshot(
                 True, frozenset({"opensshremotes.showLog"}), {})), \
-             patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+             patch.object(self.adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
             self.refresh_status()
             self.assertFalse(widgets["p-ssh-log"].instate(["disabled"]))
             self.assertTrue(widgets["p-ssh-connect"].instate(["disabled"]))
             widgets["p-ssh-log"].invoke()
             self.wait_status()
-            invoke.assert_called_once_with("opensshremotes.showLog")
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], "opensshremotes.showLog")
         self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
 
     def test_existing_custom_taxonomy_is_not_overwritten_by_new_defaults(self):
@@ -339,7 +341,7 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertFalse(buttons["Next"].instate(["disabled"]))
         seen = []
         with patch.object(self.adapter, "snapshot", return_value=Snapshot(True, frozenset({toggle}), {})), \
-             patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+             patch.object(self.adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
             while True:
                 self.refresh_status()
                 panel, widgets = self.window.catalog_views[key]
@@ -352,7 +354,8 @@ class TaxonomyGuiTests(unittest.TestCase):
             self.assertEqual(seen, [f"large-{i}" for i in range(201)])
             widgets["large-200"].invoke()
             self.wait_status()
-            invoke.assert_called_once_with(toggle)
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], toggle)
             buttons["Previous"].invoke()
             self.wait_status()
             self.assertFalse(buttons["Next"].instate(["disabled"]))
@@ -446,7 +449,7 @@ class TaxonomyGuiTests(unittest.TestCase):
         widget = widgets["p-missing"]
         self.assertTrue(widget.instate(["disabled"]))
         adapter = self.adapter
-        with patch.object(adapter, "invoke") as invoke:
+        with patch.object(adapter, "invoke_bound") as invoke:
             self.refresh_status()
             self.assertFalse(widget.instate(["disabled"]) is False)
             invoke.assert_not_called()

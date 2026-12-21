@@ -542,11 +542,12 @@ class UiTests(unittest.TestCase):
             self.assertEqual(int(second.grid_info()["row"]), int(first.grid_info()["row"]) + 1)
             self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
             with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
-                 patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
+                 patch.object(adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
                 self.refresh_status(window)
                 second.invoke()
                 self.wait_status(window)
-                invoke.assert_called_once_with(related_id)
+                invoke.assert_called_once()
+                self.assertEqual(invoke.call_args.args[0], related_id)
         window.open_catalog_node("placement:p-explorer", "vscode")
         page = window.workspace.tabs[window.workspace.active].page
         self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
@@ -580,19 +581,20 @@ class UiTests(unittest.TestCase):
         ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
         active = Snapshot(True, frozenset({reload_id}), {})
         with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
-             patch.object(adapter, "invoke", return_value=Result(True, "Accepted")) as invoke:
+             patch.object(adapter, "invoke_bound", return_value=Result(True, "Accepted")) as invoke:
             self.refresh_status(window)
             self.assertTrue(reload.instate(["disabled"]))
             self.assertFalse(start.instate(["disabled"]))
             self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
             start.invoke()
-            invoke.assert_called_once_with(start_id)
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], start_id)
             snapshot.return_value = active
             self.refresh_status(window)
             self.assertFalse(reload.instate(["disabled"]))
             self.assertTrue(start.instate(["disabled"]))
             reload.invoke()
-            self.assertEqual(invoke.call_args.args, (reload_id,))
+            self.assertEqual(invoke.call_args.args[0], reload_id)
             self.wait_status(window)
             window.open_catalog_node("placement:p-reload-window", "vscode")
             leaf, _ = window.catalog_views[window.workspace.active]

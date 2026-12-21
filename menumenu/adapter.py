@@ -107,6 +107,11 @@ class Snapshot:
     # consecutive identical completions and fast workers reliably. Adapters that
     # leave it at 0 keep the legacy text-change detection.
     notice_revision: int = 0
+    # Optional identity of the concrete target (for example a VS Code bridge
+    # socket). It participates in Snapshot equality so a same-looking target
+    # change is still observable, and target-bound invocations can reject stale
+    # UI authorizations instead of redirecting to another window.
+    target_identity: str | None = None
 
 
 @dataclass(frozen=True)

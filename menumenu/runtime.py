@@ -51,4 +51,8 @@ class Runtime:
         state = states[control_id]
         if not state.enabled:
             return Result(False, state.reason)
+        if snapshot is not None:
+            bound_invoke = getattr(self.adapter, "invoke_bound", None)
+            if callable(bound_invoke):
+                return bound_invoke(control.binding, snapshot)
         return self.adapter.invoke(control.binding)
