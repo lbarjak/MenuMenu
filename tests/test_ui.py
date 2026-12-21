@@ -267,13 +267,30 @@ class UiTests(unittest.TestCase):
             self.root.tk.call("tk::MenuUnpost", "")
 
     def test_about_tab_and_red_dot(self):
-        from unittest.mock import patch
+        from unittest.mock import PropertyMock, patch
         workspace = self.window.workspace
         self.window.about_button.invoke()
         self.assertEqual(workspace.active, "about")
         page = workspace.tabs["about"].page
-        self.assertEqual(self.window.theme_button.cget("foreground"), "#d32f2f")
-        self.assertEqual(self.window.theme_button.cget("text"), "●")
+        # Original brand artwork replaces the old text-based logo.
+        self.assertEqual(self.window.about_logo_image.width(), 560)
+        self.assertEqual(self.window.about_logo_image.height(), 208)
+        self.assertTrue(self.window.about_logo_label.cget("image"))
+        self.assertFalse(any(isinstance(child, tk.Label) and child.cget("text") == "Menu"
+                             for child in page.winfo_children()))
+        # Antialiased red circle, no Unicode dot and no permanent rectangular border.
+        self.assertEqual(self.window.theme_dot_image.width(), 24)
+        self.assertEqual(self.window.theme_dot_image.height(), 24)
+        button = self.window.theme_button
+        self.assertEqual(button.cget("text"), "")
+        self.assertTrue(button.cget("image"))
+        self.assertEqual(int(button.cget("borderwidth")), 0)
+        self.assertEqual(str(button.cget("relief")), "flat")
+        self.assertGreaterEqual(int(button.cget("highlightthickness")), 2)
+        self.assertEqual(button.cget("background"), self.window.palette.bg)
+        self.assertEqual(button.cget("highlightbackground"), self.window.palette.bg)
+        self.assertEqual(button.cget("highlightcolor"), self.window.palette.accent)
+        self.assertTrue(button.cget("takefocus"))
         source = Path(self.temp.name) / "source.mp3"
         source.write_bytes(b"test fixture")
         with patch("menumenu.ui.filedialog.askopenfilename", return_value=str(source)) as choose, \
@@ -285,11 +302,90 @@ class UiTests(unittest.TestCase):
             choose.assert_called_once()
             self.assertEqual(play.call_count, 2)
         self.assertEqual(self.window.theme.path.read_bytes(), source.read_bytes())
+        # Existing play/stop toggle functionality is preserved.
+        with patch.object(type(self.window.theme), "playing",
+                          new_callable=PropertyMock, return_value=True), \
+             patch.object(self.window.theme, "stop") as stop:
+            self.window.theme_button.invoke()
+            stop.assert_called_once()
+            self.assertIn("stopped", self.window.status.get().lower())
+        # Both skins and responsive resizing keep the About artwork coherent.
+        for width, height in ((730, 650), (1000, 800)):
+            self.root.geometry(f"{width}x{height}")
+            self.root.update_idletasks(); self.root.update()
+            for skin in ("dark", "light"):
+                self.window.skin_id.set(skin)
+                self.window.change_skin()
+                self.root.update()
+                palette = self.window.palette
+                self.assertEqual(self.window.about_logo_label.cget("background"),
+                                 palette.bg)
+                self.assertEqual(self.window.theme_button.cget("background"), palette.bg)
+                self.assertEqual(self.window.theme_button.cget("highlightbackground"),
+                                 palette.bg)
+                self.assertEqual(self.window.theme_button.cget("highlightcolor"),
+                                 palette.accent)
+                self.assertTrue(self.window.theme_button.cget("image"))
         workspace.show_home()
         self.window.about_button.invoke()
         self.assertIs(workspace.tabs["about"].page, page)
         workspace.close("about")
         self.assertNotIn("about", workspace.tabs)
+
+    def test_branding_assets_and_readme_references(self):
+        repo = Path(__file__).resolve().parent.parent
+        branding = repo / "menumenu" / "assets" / "branding"
+        svg = (branding / "menumenu-logo.svg").read_text(encoding="utf-8")
+        self.assertIn("Menu", svg)
+        self.assertIn("Your applications. Your interface.", svg)
+        self.assertIn('rx="24"', svg)
+        for name, width, height in (("menumenu-logo.png", 560, 208),
+                                    ("menumenu-logo@2x.png", 1120, 416)):
+            image = tk.PhotoImage(file=str(branding / name))
+            self.assertEqual((image.width(), image.height()), (width, height))
+        logo = tk.PhotoImage(file=str(branding / "menumenu-logo.png"))
+        self.assertTrue(logo.transparency_get(0, 0))
+        self.assertFalse(logo.transparency_get(280, 104))
+        for name, width, height in (("theme-dot.png", 24, 24),
+                                    ("theme-dot@2x.png", 48, 48)):
+            dot = tk.PhotoImage(file=str(branding / name))
+            self.assertEqual((dot.width(), dot.height()), (width, height))
+            self.assertTrue(dot.transparency_get(0, 0))
+            self.assertFalse(dot.transparency_get(width // 2, height // 2))
+            red, green, blue = dot.get(width // 2, height // 2)[:3]
+            self.assertGreater(red, green)
+            self.assertGreater(red, blue)
+            # Antialiased edge: at least one semi-transparent pixel exists.
+            semi = any(dot.transparency_get(x, y) is False and 0 < dot.get(x, y)[0] < 65535
+                       for x in range(width) for y in range(height))
+            self.assertTrue(semi)
+        readme = (repo / "README.md").read_text(encoding="utf-8")
+        lines = [line for line in readme.splitlines() if line.strip()]
+        self.assertTrue(lines[0].startswith("![MenuMenu"))
+        self.assertIn("Your applications. Your interface.", lines[0])
+        self.assertIn("menumenu/assets/branding/menumenu-logo.png", lines[0])
+        self.assertNotIn("# MenuMenu", readme)
+        self.assertNotIn("**Your applications. Your interface.**", readme)
+        self.assertIn("VS Code — that's where MenuMenu began.", readme)
+        self.assertIn("Hermes Agent", readme)
+        dark = "assets/screenshots/menumenu-midnight-1000x800.png"
+        light = "assets/screenshots/menumenu-daylight-1000x800.png"
+        self.assertIn(dark, readme)
+        self.assertIn(light, readme)
+        self.assertLess(readme.index(dark), readme.index(light))
+        self.assertNotIn("dark-panel-900x600.png", readme)
+        self.assertNotIn("light-panel-900x600.png", readme)
+        for rel in (dark, light, "menumenu/assets/branding/menumenu-logo.png"):
+            image = tk.PhotoImage(file=str(repo / rel))
+            if "1000x800" in rel:
+                self.assertEqual((image.width(), image.height()), (1000, 800))
+        visual = (repo / "docs" / "VISUAL_SKINS.md").read_text(encoding="utf-8")
+        self.assertIn(dark, visual)
+        self.assertIn(light, visual)
+        self.assertIn("menumenu-logo.svg", visual)
+        self.assertIn("theme-dot.png", visual)
+        self.assertNotIn("dark-panel-900x600.png", visual)
+        self.assertNotIn("light-panel-900x600.png", visual)
 
     def test_home_menu_is_visually_separated_from_content(self):
         from tkinter import ttk

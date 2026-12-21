@@ -59,10 +59,11 @@ Invalid, cyclic, duplicate or malformed taxonomy files are rejected with a clear
 without deleting the user's file; legacy `Action.category` paths migrate as the default for
 adapters without a richer preset. State fields keep the existing **Indicators** root.
 
-Actual sanitized UI captures are in `assets/screenshots/`:
+Legacy sanitized catalog/editor captures remain in `assets/screenshots/`:
 `dark-catalog-900x600.png` (VS Code task catalog) and
-`light-taxonomy-editor-900x600.png` (editable taxonomy at 900×600). The README keeps its
-separate stacked Midnight/Daylight skin screenshots for mobile readability.
+`light-taxonomy-editor-900x600.png` (editable taxonomy at 900×600). The README uses the
+current stacked 1000×800 Midnight/Daylight skin screenshots for mobile readability (see
+[Visual skins](VISUAL_SKINS.md)).
 
 ## Limits
 

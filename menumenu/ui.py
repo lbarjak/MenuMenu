@@ -23,6 +23,9 @@ from menumenu.theme import ThemePlayer
 from menumenu import skins
 
 
+BRANDING_DIR = Path(__file__).resolve().parent / "assets" / "branding"
+
+
 def _wrap_text_lines(text: str, text_font, max_width: int) -> list[str]:
     """Word-wrap text to pixel width, breaking over-long tokens instead of clipping."""
     width = max(1, int(max_width))
@@ -422,8 +425,13 @@ class PanelWindow:
             skins.style_menu(self.status_menu, self.palette)
         if hasattr(self, "workspace"):
             self.workspace.apply_skin(self.palette)
+        if hasattr(self, "about_logo_label") and self.about_logo_label.winfo_exists():
+            self.about_logo_label.configure(background=self.palette.bg)
         if hasattr(self, "theme_button") and self.theme_button.winfo_exists():
-            self.theme_button.configure(background=self.palette.bg, activebackground=self.palette.bg)
+            self.theme_button.configure(background=self.palette.bg,
+                                        activebackground=self.palette.bg,
+                                        highlightbackground=self.palette.bg,
+                                        highlightcolor=self.palette.accent)
 
     def change_skin(self):
         self._apply_skin_visuals()
@@ -464,20 +472,19 @@ class PanelWindow:
             self.workspace.select("about")
             return
         page = self.workspace.add("about", "About")
-        header = tk.Frame(page, background=self.palette.surface_alt, padx=24, pady=18)
-        header.pack(fill="x")
-        brand = tk.Frame(header, background=self.palette.surface_alt)
-        brand.pack(anchor="w")
-        tk.Label(brand, text="Menu", fg=self.palette.accent, bg=self.palette.surface_alt,
-                 font=("TkDefaultFont", 26, "bold")).pack(side="left")
-        tk.Label(brand, text="Menu", fg=self.palette.fg, bg=self.palette.surface_alt,
-                 font=("TkDefaultFont", 26, "bold")).pack(side="left")
-        tk.Label(header, text="Your applications. Your interface.", fg=self.palette.muted,
-                 bg=self.palette.surface_alt, font=("TkDefaultFont", 11)).pack(anchor="w")
-        self.theme_button = tk.Button(page, text="●", foreground="#d32f2f",
-                                      activeforeground="#d32f2f",
-                                      font=("TkDefaultFont", 24), relief="flat", borderwidth=0,
-                                      background=self.palette.bg, command=self.play_theme)
+        self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo.png"))
+        self.about_logo_label = tk.Label(page, image=self.about_logo_image,
+                                         background=self.palette.bg, borderwidth=0)
+        self.about_logo_label.pack(anchor="w", padx=20, pady=(18, 10))
+        self.theme_dot_image = tk.PhotoImage(file=str(BRANDING_DIR / "theme-dot.png"))
+        self.theme_button = tk.Button(page, image=self.theme_dot_image,
+                                      relief="flat", borderwidth=0,
+                                      highlightthickness=2,
+                                      highlightbackground=self.palette.bg,
+                                      highlightcolor=self.palette.accent,
+                                      background=self.palette.bg,
+                                      activebackground=self.palette.bg,
+                                      takefocus=True, command=self.play_theme)
         self.theme_button.pack(anchor="w", padx=20, pady=12)
 
     def play_theme(self):

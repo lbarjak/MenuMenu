@@ -1,6 +1,4 @@
-# MenuMenu
-
-**Your applications. Your interface.**
+![MenuMenu — Your applications. Your interface.](menumenu/assets/branding/menumenu-logo.png)
 
 **VS Code — that's where MenuMenu began.** What started as an idea for making Visual Studio Code easier to navigate grew into a project for other software applications as well.
 
@@ -12,11 +10,11 @@ Choose **☰ → View → Visual skin → Midnight / Daylight** to switch skins 
 
 **Midnight — dark skin**
 
-![MenuMenu Midnight skin — actual personal panel](assets/screenshots/dark-panel-900x600.png)
+![MenuMenu Midnight skin — actual Hermes Control Room personal panel](assets/screenshots/menumenu-midnight-1000x800.png)
 
 **Daylight — light skin**
 
-![MenuMenu Daylight skin — actual personal panel](assets/screenshots/light-panel-900x600.png)
+![MenuMenu Daylight skin — actual Hermes Control Room personal panel](assets/screenshots/menumenu-daylight-1000x800.png)
 
 The application catalogs are organized as an editable, adapter-neutral **task-oriented command catalog**. Multiple branches can present the same canonical action (for example **Toggle Panel** under *Terminal* and *Workspace & Appearance*), and **☰ → View → Edit command catalog...** lets you add, rename, move or remove categories and action references without changing panels or adapter permissions. The catalog's live **Search commands** field searches labels, category paths and canonical IDs and shows separate results for each placement. Action notes are shared across adapters: collapsed notes stay a compact two-line preview with an ellipsis when more text exists, **Show notes** expands the full wrapped text, and both states reflow when the window is resized so text never clips at the right edge. See [Task-oriented command catalog](docs/TASK_CATALOG.md) for usage, persistence, compatibility and current limits (a curated SSH catalog is included; automatic extension discovery is not required).
 
@@ -57,7 +55,7 @@ The Home page lists applications and personal panels. Open the simulator functio
 
 See [Workspace navigation](docs/WORKSPACE.md) for the UI decisions and current scope.
 
-**About** contains the MenuMenu logo and an optional red theme button. On first use, select your own MP3; MenuMenu stores a local copy as `menu-menu.mp3` in its configuration directory. Play or stop it by clicking the red dot. Install `ffmpeg` (ffplay) or `mpv` if neither player is available. No recording is included in the repository.
+**About** contains the original MenuMenu logo artwork (a reusable SVG master with antialiased PNG variants under `menumenu/assets/branding/`) and an optional red theme button. On first use, select your own MP3; MenuMenu stores a local copy as `menu-menu.mp3` in its configuration directory. Play or stop it by clicking the red dot. Install `ffmpeg` (ffplay) or `mpv` if neither player is available. No recording is included in the repository.
 
 Layouts are stored at `$XDG_CONFIG_HOME/menumenu/panel.json` (or `~/.config/menumenu/panel.json` when the environment variable is unset). The **☰ → File** menu can open and save alternative layouts.
 
