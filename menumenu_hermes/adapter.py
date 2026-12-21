@@ -74,12 +74,15 @@ DISABLE_JOB_ACTION = "hermes.disableScheduledJob"
 RUN_JOB_ACTION = "hermes.runScheduledJobNow"
 SESSIONS_ACTION = "hermes.refreshSessions"
 SELECT_SESSION_ACTION = "hermes.selectSession"
+NEW_SESSION_ACTION = "hermes.newSession"
+RESUME_SESSION_ACTION = "hermes.resumeSession"
 PROFILES_ACTION = "hermes.refreshProfiles"
 SELECT_PROFILE_ACTION = "hermes.selectProfile"
 MODEL_CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 JOB_CHOICE_ACTIONS = frozenset({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION, RUN_JOB_ACTION})
-SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION})
+SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION, RESUME_SESSION_ACTION})
 PROFILES_CHOICE_ACTIONS = frozenset({SELECT_PROFILE_ACTION})
+FORM_ACTIONS = frozenset({NEW_SESSION_ACTION})
 CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS,
                             *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS})
 
@@ -167,6 +170,8 @@ SESSIONS_STATE_IDS = (
     "hermes_sessions_selected_context_limit",
     "hermes_sessions_selected_context_percent",
     "hermes_sessions_selected_compressions",
+    "hermes_sessions_selected_profile",
+    "hermes_sessions_selected_project",
 )
 MAX_PROFILES_TEXT = 120
 MAX_PROFILE_CHOICES = 200
@@ -710,6 +715,130 @@ def _session_reference(raw_id: str) -> str:
     return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:12]
 
 
+def _owning_profile_name(home: Path) -> str:
+    """Return the profile whose home contains this HERMES_HOME directory."""
+    try:
+        resolved = home.expanduser().resolve()
+        if resolved.parent.name == "profiles" and PROFILE_NAME_PATTERN.fullmatch(resolved.name):
+            return resolved.name
+    except OSError:
+        pass
+    return "default"
+
+
+def _verified_projects_db(home: Path) -> Path | None:
+    if not private_path(home, stat.S_ISDIR):
+        return None
+    database = home / "projects.db"
+    if not private_path(database, stat.S_ISREG):
+        return None
+    for suffix in ("-wal", "-shm"):
+        sidecar = home / f"projects.db{suffix}"
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not private_path(sidecar, stat.S_ISREG):
+            return None
+    return database
+
+
+def _read_hermes_projects(home: Path) -> dict | None:
+    """Read Hermes project names/folders from the guarded per-profile projects.db.
+
+    Returns None when a present store is untrusted or unreadable; a missing file
+    is a valid empty store (no projects). Only project ids, names and folder
+    paths used for reliable session association are read; nothing is exposed.
+    """
+    database = _verified_projects_db(home)
+    if database is None:
+        try:
+            (home / "projects.db").lstat()
+        except FileNotFoundError:
+            return {"projects": {}, "folders": []}
+        except OSError:
+            return None
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True,
+                                     timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 500")
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "projects" not in tables:
+            return None
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(projects)")}
+        if not {"id", "name"} <= columns:
+            return None
+        projects = {}
+        archived_col = "archived" if "archived" in columns else "0 AS archived"
+        for row in connection.execute(f"SELECT id, name, {archived_col} FROM projects"):
+            project_id = row["id"]
+            name = _clean_text(row["name"], 80)
+            if isinstance(project_id, str) and project_id and name:
+                projects[project_id] = {"name": name, "archived": bool(row["archived"])}
+        folders = []
+        if "project_folders" in tables:
+            folder_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(project_folders)")}
+            if {"project_id", "path"} <= folder_columns:
+                for row in connection.execute(
+                        "SELECT project_id, path FROM project_folders"):
+                    project_id, path = row["project_id"], row["path"]
+                    if (isinstance(project_id, str) and project_id
+                            and isinstance(path, str) and path and len(path) <= 4096):
+                        folders.append((project_id, path))
+        return {"projects": projects, "folders": folders}
+    except sqlite3.Error:
+        return None
+    finally:
+        try:
+            connection.close()
+        except Exception:
+            pass
+
+
+def _resolve_hermes_project(store: dict | None, project_id, cwd) -> str:
+    """Resolve a session's project from reliable metadata, never by guessing."""
+    if store is None:
+        return "Unavailable"
+    projects = store.get("projects", {})
+    if isinstance(project_id, str) and project_id.strip():
+        record = projects.get(project_id.strip())
+        if record is None or record.get("archived"):
+            return "Unavailable"
+        return _clean_text(record.get("name"), 80) or "Unavailable"
+    if project_id == "":
+        return "No project"
+    if not isinstance(cwd, str) or not cwd.strip() or len(cwd) > 4096:
+        return "Unavailable"
+    try:
+        target = os.path.abspath(os.path.expanduser(cwd.strip())).rstrip("/\\") or "/"
+    except (OSError, ValueError):
+        return "Unavailable"
+    owners = []
+    for owner_id, folder in store.get("folders", []):
+        record = projects.get(owner_id)
+        if record is None or record.get("archived"):
+            continue
+        try:
+            norm = os.path.abspath(os.path.expanduser(folder)).rstrip("/\\") or "/"
+        except (OSError, ValueError):
+            continue
+        if target == norm or target.startswith(norm + os.sep):
+            owners.append((len(norm), owner_id))
+    if not owners:
+        return "No project"
+    owner_id = max(owners)[1]
+    return _clean_text(projects[owner_id]["name"], 80) or "Unavailable"
+
+
 def _extract_context_from_model_config(model_config) -> tuple[int | None, int | None]:
     """Read only the numeric persisted provider anchor and context length."""
     if not isinstance(model_config, str) or not model_config:
@@ -870,7 +999,7 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
                          "billing_provider", "input_tokens", "output_tokens",
                          "cache_read_tokens", "cache_write_tokens", "estimated_cost_usd",
                          "actual_cost_usd", "cost_status", "model_config", "message_count",
-                         "hidden", "archived"):
+                         "hidden", "archived", "profile_name", "project_id", "cwd"):
             if optional in columns:
                 select_columns.append(optional)
         conditions = []
@@ -896,6 +1025,8 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
             return result
         truncated = max(0, len(raw_rows) - MAX_SESSION_ROWS)
         raw_rows = raw_rows[:MAX_SESSION_ROWS]
+        owning_profile = _owning_profile_name(home)
+        project_store = _read_hermes_projects(home)
 
         def build_row(raw: dict) -> dict | None:
             raw_id = raw.get("id")
@@ -921,11 +1052,18 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
             percent = None
             if context_used is not None and context_limit is not None:
                 percent = min(100, max(0, round(context_used / context_limit * 100)))
+            profile_meta = _clean_text(raw.get("profile_name"), 64)
+            if profile_meta and not PROFILE_NAME_PATTERN.fullmatch(profile_meta):
+                profile_meta = None
+            profile_name = profile_meta or owning_profile
+            project_name = _resolve_hermes_project(
+                project_store, raw.get("project_id"), raw.get("cwd"))
             return {
                 "id": raw_id, "ref": _session_reference(raw_id), "source": source,
                 "started": started, "last_activity": last_activity,
                 "ended_at": ended_at, "end_reason": end_reason, "completed": completed,
                 "model": model, "provider": provider,
+                "profile": profile_name, "project": project_name,
                 "input_tokens": _int_nonneg(raw.get("input_tokens")),
                 "output_tokens": _int_nonneg(raw.get("output_tokens")),
                 "cached_tokens": cached,
@@ -1946,7 +2084,7 @@ def _load_manifest():
             raise ValueError(f"Invalid related_state_fields for Hermes action {action_id}.")
         kind = item.get("kind", "action")
         favorites_only = item.get("favorites_only", False)
-        if kind not in {"action", "choice"} or not isinstance(favorites_only, bool):
+        if kind not in {"action", "choice", "form"} or not isinstance(favorites_only, bool):
             raise ValueError(f"Invalid action kind metadata for Hermes action {action_id}.")
         if favorites_only and kind != "choice":
             raise ValueError(f"Only choice actions may be favorites_only: {action_id}.")
@@ -1963,6 +2101,10 @@ def _load_manifest():
             if kind != "choice" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
+        elif transport == "form":
+            if kind != "form" or argv:
+                raise ValueError(f"form action {action_id} cannot carry argv.")
+            argv_by_id[action_id] = None
         else:
             raise ValueError(f"Unknown transport for Hermes action {action_id}.")
         transport_by_id[action_id] = transport
@@ -1970,7 +2112,8 @@ def _load_manifest():
                               note=item.get("note", ""),
                               related_actions=tuple(item.get("related_actions", ())),
                               related_state_fields=tuple(related_state),
-                              kind=kind, favorites_only=favorites_only))
+                              kind=kind, favorites_only=favorites_only,
+                              confirm_text=item.get("confirm_text", "")))
     if (argv_by_id.get(VERSION_ACTION) != ("--version",)
             or argv_by_id.get(CONTROL_ACTION) is not None
             or argv_by_id.get(MODELS_ACTION) is not None
@@ -1984,6 +2127,8 @@ def _load_manifest():
             or argv_by_id.get(RUN_JOB_ACTION) is not None
             or argv_by_id.get(SESSIONS_ACTION) is not None
             or argv_by_id.get(SELECT_SESSION_ACTION) is not None
+            or argv_by_id.get(NEW_SESSION_ACTION) is not None
+            or argv_by_id.get(RESUME_SESSION_ACTION) is not None
             or argv_by_id.get(PROFILES_ACTION) is not None
             or argv_by_id.get(SELECT_PROFILE_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
@@ -1998,6 +2143,8 @@ def _load_manifest():
             or transport_by_id.get(RUN_JOB_ACTION) != "job_action"
             or transport_by_id.get(SESSIONS_ACTION) != "sessions"
             or transport_by_id.get(SELECT_SESSION_ACTION) != "choice"
+            or transport_by_id.get(NEW_SESSION_ACTION) != "form"
+            or transport_by_id.get(RESUME_SESSION_ACTION) != "choice"
             or transport_by_id.get(PROFILES_ACTION) != "profiles"
             or transport_by_id.get(SELECT_PROFILE_ACTION) != "choice"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
@@ -2005,6 +2152,7 @@ def _load_manifest():
                                    USAGE_ACTION, JOBS_ACTION, ENABLE_JOB_ACTION,
                                    DISABLE_JOB_ACTION, RUN_JOB_ACTION,
                                    SESSIONS_ACTION, SELECT_SESSION_ACTION,
+                                   NEW_SESSION_ACTION, RESUME_SESSION_ACTION,
                                    PROFILES_ACTION, SELECT_PROFILE_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
@@ -2014,6 +2162,10 @@ ACTIONS, ACTION_ARGV, ACTION_TRANSPORT = _load_manifest()
 ACTION_IDS = frozenset(ACTION_ARGV)
 STATE_FIELDS = (
     StateField("hermes_version", "Hermes version"),
+    StateField("hermes_terminal_status", "Terminal integration", (
+        ("*ready", "success"), ("No supported terminal*", "warning"),
+        ("Unavailable", "muted"),
+    )),
     StateField("hermes_profile", "Profile"),
     StateField("hermes_gateway", "Gateway status", (
         ("Running", "success"), ("Starting", "warning"), ("Draining", "warning"),
@@ -2133,6 +2285,12 @@ STATE_FIELDS = (
     ), progress=True),
     StateField("hermes_sessions_selected_compressions", "Selected: compressions", (
         ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_profile", "Selected session profile", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_project", "Selected session project", (
+        ("No project", "muted"), ("Unavailable", "muted"), ("None selected", "muted"),
     )),
     StateField("hermes_profiles_overview", "Profiles overview", (
         ("No profiles found", "muted"), ("Unavailable", "muted"),
@@ -2438,9 +2596,13 @@ class HermesAdapter:
                  auto_refresh_sessions: bool = True,
                  sessions_ttl: float = SESSIONS_CACHE_SECONDS,
                  auto_refresh_profiles: bool = True,
-                 profiles_ttl: float = PROFILES_CACHE_SECONDS):
+                 profiles_ttl: float = PROFILES_CACHE_SECONDS,
+                 terminal: str | Path | None = None,
+                 terminal_kind: str | None = None):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.binary = str(binary) if binary is not None else None
+        self.terminal = str(terminal) if terminal is not None else None
+        self.terminal_kind = terminal_kind
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
         self.version_ttl = max(0.0, float(version_ttl))
         self.socket_timeout = max(0.01, float(socket_timeout))
@@ -2539,6 +2701,11 @@ class HermesAdapter:
         self._notice_lock = threading.Lock()
         self._notice_revision = 0
         self._notice_token = 0
+        self._launch_lock = threading.Lock()
+        self._launch_threads = []
+        self._terminal_processes = []
+        self._resumed_processes = {}
+        self._pending_resumes = set()
 
     def catalog(self) -> Catalog:
         return Catalog(ADAPTER_ID, ACTIONS, STATE_FIELDS, taxonomy=HERMES_TAXONOMY)
@@ -2578,9 +2745,13 @@ class HermesAdapter:
 
     def _resolve_binary(self) -> str | None:
         if self.binary is not None:
-            return self.binary if self._usable_binary(self.binary) else None
+            candidate = os.path.abspath(os.path.expanduser(self.binary))
+            return candidate if self._usable_binary(candidate) else None
         candidate = os.environ.get("HERMES_BIN") or shutil.which("hermes")
-        return candidate if candidate and self._usable_binary(candidate) else None
+        if not candidate:
+            return None
+        resolved = os.path.abspath(os.path.expanduser(candidate))
+        return resolved if self._usable_binary(resolved) else None
 
     @staticmethod
     def _usable_binary(candidate: str) -> bool:
@@ -2880,6 +3051,10 @@ class HermesAdapter:
             display["hermes_sessions_selected_context_percent"] = f"{row['context_percent']}%"
         if row["compressions"] is not None:
             display["hermes_sessions_selected_compressions"] = row["compressions"]
+        display["hermes_sessions_selected_profile"] = _clean_text(
+            row.get("profile"), 64) or "Unavailable"
+        display["hermes_sessions_selected_project"] = _clean_text(
+            row.get("project"), 80) or "Unavailable"
         return display
 
     def _sessions_display_values(self, available: bool) -> dict[str, str]:
@@ -3047,25 +3222,20 @@ class HermesAdapter:
             active_ids = set(self._sessions_active_ids)
         choices = []
         for row in catalog[:MAX_SESSION_CHOICES]:
-            if row["completed"]:
-                state = "Completed"
-            elif active_state != "ok":
-                state = "Unknown"
-            elif row["id"] in active_ids:
-                state = "Active"
-            else:
-                state = "Inactive"
+            state = self._session_row_state(row, active_state, active_ids)
+            profile = row.get("profile") or "Unavailable"
             label = _clean_text(
-                f"ref {row['ref']} · {row['model']} · {row['source']} · {state}", 80) \
+                f"ref {row['ref']} · {row['model']} · {profile} · {state}", 80) \
                 or f"ref {row['ref']}"
-            group = _clean_text(f"{row['source']} · {state}", 40) or "Session"
+            group = _clean_text(f"{profile} · {state}", 40) or "Session"
             started = _format_epoch_local(row["started"]) or "Unavailable"
             last = (_format_epoch_local(row["last_activity"])
                     if row["last_activity"] is not None else "Unavailable")
             detail = _clean_text(
-                f"Started {started} · last activity {last} · provider {row['provider']}. "
-                "Selecting only inspects this session; it is not resumed and the active "
-                "session is unchanged.", 200) or ""
+                f"Profile {profile} · project {row.get('project', 'Unavailable')} · "
+                f"source {row['source']} · provider {row['provider']} · started {started} "
+                f"· last activity {last}. Selecting only inspects this session; it is not "
+                "resumed and the active session is unchanged.", 200) or ""
             choices.append(Choice(row["ref"], label, detail, group))
         hidden = max(0, total - len(choices))
         if hidden or len(catalog) > MAX_SESSION_CHOICES:
@@ -3145,6 +3315,466 @@ class HermesAdapter:
         self._checked = float("-inf")
         return Result(True, _message(
             f"Inspecting profile {choice_id}; the running Hermes environment was not changed."))
+
+    @staticmethod
+    def _session_row_state(row: dict, active_state: str, active_ids: set[str]) -> str:
+        if row.get("completed"):
+            return "Completed"
+        if active_state != "ok":
+            return "Unknown"
+        if row.get("id") in active_ids:
+            return "Active"
+        return "Inactive"
+
+    def _resumable_session_count(self) -> int:
+        with self._sessions_lock:
+            if not self._sessions_loaded or not self._sessions_available:
+                return 0
+            catalog = self._sessions_catalog
+            active_state = self._sessions_active_state
+            active_ids = set(self._sessions_active_ids)
+        if active_state != "ok":
+            return 0
+        count = 0
+        for row in catalog:
+            state = self._session_row_state(row, active_state, active_ids)
+            if state in {"Inactive", "Completed"} and row.get("id") not in active_ids:
+                count += 1
+        return count
+
+    # ── guarded terminal launch / project form (HERMES-008A) ──────────────
+
+    _TERMINAL_LABELS = {
+        "xfce4-terminal": "XFCE Terminal ready",
+        "gnome-terminal": "GNOME Terminal ready",
+        "konsole": "Konsole ready",
+        "xterm": "XTerm ready",
+    }
+
+    @staticmethod
+    def _terminal_kind_for(path: str) -> str | None:
+        name = Path(path).name.lower()
+        if "xfce4-terminal" in name or "xfce-terminal" in name:
+            return "xfce4-terminal"
+        if "gnome-terminal" in name:
+            return "gnome-terminal"
+        if "konsole" in name:
+            return "konsole"
+        if name == "xterm" or name.startswith("xterm"):
+            return "xterm"
+        return None
+
+    def _resolve_terminal_info(self) -> tuple[str, str] | None:
+        if self.terminal is not None:
+            candidate = os.path.abspath(os.path.expanduser(self.terminal))
+            if not self._usable_binary(candidate):
+                return None
+            kind = self.terminal_kind or self._terminal_kind_for(candidate) or "xfce4-terminal"
+            if kind not in self._TERMINAL_LABELS:
+                return None
+            return candidate, kind
+        for name in ("xfce4-terminal", "gnome-terminal", "konsole", "xterm"):
+            candidate = shutil.which(name)
+            if not candidate:
+                continue
+            path = os.path.abspath(candidate)
+            if not self._usable_binary(path):
+                continue
+            kind = self._terminal_kind_for(path)
+            if kind in self._TERMINAL_LABELS:
+                return path, kind
+        return None
+
+    def _terminal_status_value(self) -> str:
+        info = self._resolve_terminal_info()
+        if info is None:
+            return "No supported terminal found"
+        return self._TERMINAL_LABELS[info[1]]
+
+    @staticmethod
+    def _terminal_argv(terminal: str, kind: str, workdir: str, title: str,
+                       command: list[str]) -> list[str]:
+        if kind == "xfce4-terminal":
+            return [terminal, "--disable-server", f"--working-directory={workdir}",
+                    f"--title={title}", "--execute", *command]
+        if kind == "gnome-terminal":
+            return [terminal, f"--working-directory={workdir}", f"--title={title}",
+                    "--", *command]
+        if kind == "konsole":
+            return [terminal, "--workdir", workdir, "--new-tab", "--", *command]
+        if kind == "xterm":
+            return [terminal, "-T", title, "-e", *command]
+        raise ValueError("Unsupported terminal.")
+
+    def _profile_home_for(self, profile: str) -> Path | None:
+        state = _read_profiles_store(self._home())
+        if not state.get("available"):
+            return None
+        record = next((item for item in state.get("profiles", ())
+                       if item["name"] == profile), None)
+        if record is None:
+            return None
+        root, _current = _profiles_root_and_current(self._home())
+        if profile == "default":
+            return root
+        return root / "profiles" / profile
+
+    def _session_title_exists(self, profile: str, title: str) -> bool:
+        if not title:
+            return False
+        profile_home = self._profile_home_for(profile)
+        if profile_home is None:
+            return False
+        database = _validated_state_db(profile_home)
+        if database is None:
+            return False
+        try:
+            connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True,
+                                         timeout=1.0)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout = 500")
+        except sqlite3.Error:
+            return False
+        try:
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "sessions" not in tables:
+                return False
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(sessions)")}
+            if "title" not in columns:
+                return False
+            row = connection.execute(
+                "SELECT 1 FROM sessions WHERE title = ? LIMIT 1", (title,)).fetchone()
+            return row is not None
+        except sqlite3.Error:
+            return False
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _clean_form_text(value, limit: int) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = "".join(ch if ch.isprintable() else " " for ch in value).strip()
+        if len(text) > limit:
+            return None
+        return text
+
+    def form_spec(self, action_id: str):
+        if action_id != NEW_SESSION_ACTION:
+            return None
+        from menumenu.adapter import FormField, FormSpec
+        profiles = _read_profiles_store(self._home())
+        profile_options = []
+        current_profile = profiles.get("current") if profiles.get("available") else None
+        if profiles.get("available"):
+            for record in profiles.get("profiles", ()):
+                is_current = record["name"] == current_profile
+                label = (f"{record['name']} (current profile)" if is_current
+                         else f"{record['name']} (different profile)")
+                profile_options.append(Choice(
+                    record["name"], label,
+                    "Existing profile; persistent default profile is not changed.", ""))
+        model_options = []
+        seen = set()
+        current_default, current_provider = self._cached_config_pair()
+        candidates = []
+        if current_default and current_provider:
+            candidates.append(Choice(_choice_id(current_provider, current_default),
+                                     f"{current_default} · {current_provider}", "", current_provider))
+        candidates.extend(self._inventory_choices())
+        for choice in candidates:
+            if choice.id in seen:
+                continue
+            seen.add(choice.id)
+            label = (f"{choice.label} · {choice.group}" if choice.group else choice.label)
+            model_options.append(Choice(choice.id, _clean_text(label, 100) or choice.label,
+                                        choice.detail, choice.group))
+            if len(model_options) >= 150:
+                break
+        fields = (
+            FormField("project_name", "Project name", "text", required=True,
+                      max_length=80, help="A local project label; saved only in MenuMenu preferences."),
+            FormField("working_directory", "Working directory", "directory", required=True,
+                      max_length=1024, help="Hermes starts in this existing directory."),
+            FormField("profile", "Profile", "select", required=True,
+                      default=current_profile or "",
+                      options=tuple(profile_options), max_length=64,
+                      help="The session uses explicit -p <profile>; the persistent default profile and running sessions are not changed."),
+            FormField("model", "Model override", "select", required=False, default="",
+                      options=tuple(model_options), max_length=400,
+                      empty_label="Use profile default",
+                      help="Optional per-session Hermes -m/--provider override; no persistent model configuration is changed."),
+            FormField("session_name", "Session name", "text", required=False,
+                      max_length=80,
+                      help="Optional Hermes title via -c <name> --create-if-missing; an existing title is refused to avoid accidental attachment."),
+        )
+        return FormSpec(
+            title="New Hermes session",
+            fields=fields,
+            description=("Start Hermes in a new terminal window. Projects are stored only in "
+                         "MenuMenu preferences (never credentials or conversations); deleting a "
+                         "saved project never deletes files or directories. Terminal launch is "
+                         "not verified session startup."),
+            submit_label="Start", saved_label="project")
+
+    def _validate_new_session_values(self, values) -> tuple[dict | None, str]:
+        if not isinstance(values, dict):
+            return None, "Invalid session form data."
+        project_name = self._clean_form_text(values.get("project_name", ""), 80)
+        if not project_name:
+            return None, "Project name is required."
+        directory_raw = self._clean_form_text(values.get("working_directory", ""), 1024)
+        if not directory_raw:
+            return None, "Working directory is required."
+        try:
+            workdir_path = Path(directory_raw).expanduser()
+            if not workdir_path.is_dir() or not os.access(workdir_path, os.R_OK | os.X_OK):
+                return None, "Working directory does not exist or is not accessible."
+            workdir = str(workdir_path.resolve())
+        except (OSError, ValueError):
+            return None, "Working directory does not exist or is not accessible."
+        profile = values.get("profile", "")
+        profiles = _read_profiles_store(self._home())
+        if not profiles.get("available"):
+            return None, "Profile data is unavailable; session was not launched."
+        if (not isinstance(profile, str)
+                or profile not in {item["name"] for item in profiles.get("profiles", ())}):
+            return None, "Selected profile is unavailable; session was not launched."
+        model_value = values.get("model", "")
+        model_pair = None
+        if model_value:
+            model_pair = _choice_pair(model_value)
+            if model_pair is None:
+                return None, "Selected model override is invalid; session was not launched."
+        session_name = self._clean_form_text(values.get("session_name", ""), 80)
+        if session_name is None:
+            return None, "Session name is invalid or too long."
+        if session_name.startswith("-"):
+            return None, "Session name cannot start with '-'."
+        return {"project_name": project_name, "workdir": workdir, "profile": profile,
+                "model_pair": model_pair, "session_name": session_name,
+                "profile_is_current": profile == profiles.get("current"),
+                "current_profile": profiles.get("current")}, ""
+
+    def _resume_launch_busy(self, session_id: str) -> bool:
+        with self._launch_lock:
+            if session_id in self._pending_resumes:
+                return True
+            process = self._resumed_processes.get(session_id)
+            if process is not None:
+                if process.poll() is None:
+                    return True
+                self._resumed_processes.pop(session_id, None)
+            return False
+
+    def _start_terminal_launch(self, key: str | None, argv: list[str], workdir: str,
+                               pending: str, success: str,
+                               title_check: tuple[str, str] | None = None) -> bool:
+        if not all(isinstance(arg, str) and "\x00" not in arg for arg in argv):
+            return False
+        if not all(part for part in argv) or not os.path.isdir(workdir):
+            return False
+        token = self._begin_notice(pending)
+        thread = threading.Thread(
+            target=self._terminal_worker,
+            args=(key, argv, workdir, success, token, title_check),
+            name="menumenu-hermes-terminal", daemon=True)
+        with self._launch_lock:
+            self._launch_threads = [item for item in self._launch_threads if item.is_alive()]
+            self._launch_threads.append(thread)
+        try:
+            thread.start()
+        except Exception:
+            with self._launch_lock:
+                if key is not None:
+                    self._pending_resumes.discard(key)
+            self._publish_notice("Terminal launch could not be started; nothing was verified.",
+                                 token)
+            self._checked = float("-inf")
+            return False
+        self._checked = float("-inf")
+        return True
+
+    def _terminal_worker(self, key: str | None, argv: list[str], workdir: str,
+                         success: str, notice_token: int,
+                         title_check: tuple[str, str] | None = None) -> None:
+        process = None
+        notice = success
+        if title_check is not None and self._session_title_exists(*title_check):
+            notice = ("A Hermes session with this name already exists in this profile; "
+                      "nothing was launched.")
+        else:
+            try:
+                process = subprocess.Popen(
+                    argv, cwd=workdir, shell=False, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    close_fds=True, start_new_session=True)
+                if process.poll() is not None and process.returncode not in (0, None):
+                    notice = ("Terminal launcher exited with an error; no Hermes session "
+                              "startup was verified.")
+            except Exception:
+                process = None
+                notice = "Terminal could not be launched; no Hermes session startup was verified."
+        with self._launch_lock:
+            if key is not None:
+                self._pending_resumes.discard(key)
+                if process is not None:
+                    self._resumed_processes[key] = process
+            if process is not None:
+                self._terminal_processes.append(process)
+                self._terminal_processes = [item for item in self._terminal_processes
+                                            if item.poll() is None or item is process][-32:]
+        self._publish_notice(notice, notice_token)
+        self._checked = float("-inf")
+
+    def invoke_form(self, action_id: str, values) -> Result:
+        if action_id != NEW_SESSION_ACTION:
+            return Result(False, "Unknown Hermes form action.")
+        parsed, error = self._validate_new_session_values(values)
+        if parsed is None:
+            return Result(False, _message(error))
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable; session was not launched.")
+        terminal_info = self._resolve_terminal_info()
+        if terminal_info is None:
+            return Result(False, "No supported terminal is available; session was not launched.")
+        terminal, kind = terminal_info
+        profile = parsed["profile"]
+        command = [binary, "-p", profile, "chat"]
+        if parsed["model_pair"] is not None:
+            provider, model = parsed["model_pair"]
+            command.extend(["-m", model, "--provider", provider])
+        if parsed["session_name"]:
+            command.extend(["-c", parsed["session_name"], "--create-if-missing"])
+        title = _clean_text(f"Hermes — {parsed['project_name']}", 80) or "Hermes"
+        try:
+            argv = self._terminal_argv(terminal, kind, parsed["workdir"], title, command)
+        except ValueError:
+            return Result(False, "Terminal launch is unavailable.")
+        pending = "Opening Hermes in a new terminal..."
+        if parsed["profile_is_current"]:
+            success = (f"Terminal launched using existing profile {profile}. "
+                       "Session startup is not verified.")
+        else:
+            success = (f"Terminal launched using different profile {profile}; persistent "
+                       "default profile unchanged. Session startup is not verified.")
+        title_check = ((profile, parsed["session_name"])
+                       if parsed["session_name"] else None)
+        if not self._start_terminal_launch(None, argv, parsed["workdir"], pending,
+                                           _message(success), title_check=title_check):
+            return Result(False, "Terminal launch could not be started.")
+        return Result(True, pending)
+
+    def _resume_session_choices(self) -> tuple[Choice, ...]:
+        if self._resolve_terminal_info() is None:
+            return ()
+        with self._sessions_lock:
+            if not self._sessions_loaded or not self._sessions_available:
+                return ()
+            catalog = self._sessions_catalog
+            cached_state = self._sessions_active_state
+            cached_active_ids = set(self._sessions_active_ids)
+        if cached_state != "ok":
+            return ()
+        active_state, active_map = _read_active_sessions(self._home())
+        if active_state != "ok":
+            return ()
+        active_ids = cached_active_ids | set(active_map)
+        choices = []
+        for row in catalog[:MAX_SESSION_CHOICES]:
+            state = self._session_row_state(row, active_state, active_ids)
+            if state not in {"Inactive", "Completed"} or row.get("id") in active_ids:
+                continue
+            profile = row.get("profile") or "Unavailable"
+            model = row.get("model") or "Unavailable"
+            label = _clean_text(
+                f"ref {row['ref']} · {profile} · {model} · {state}", 80) or f"ref {row['ref']}"
+            group = _clean_text(f"{profile} · {state}", 40) or state
+            started = _format_epoch_local(row["started"]) or "Unavailable"
+            last = (_format_epoch_local(row["last_activity"])
+                    if row["last_activity"] is not None else "Unavailable")
+            detail = _clean_text(
+                f"Profile {profile} · project {row.get('project', 'Unavailable')} · "
+                f"started {started} · last activity {last}. Resumes via hermes chat "
+                "--resume in a new terminal; startup is not verified.", 200) or ""
+            choices.append(Choice(row["ref"], label, detail, group))
+        return tuple(choices)
+
+    def _invoke_resume_session(self, choice_id: str) -> Result:
+        if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
+            return Result(False, "Invalid session selection.")
+        with self._sessions_lock:
+            if not self._sessions_loaded:
+                return Result(False, "Sessions are still loading; try again.")
+            if not self._sessions_available:
+                return Result(False, "Session data is unavailable.")
+            if self._sessions_active_state != "ok":
+                return Result(False, "Active session status is unavailable; refusing to risk "
+                                     "duplicate attachment.")
+            row = next((item for item in self._sessions_catalog
+                        if item["ref"] == choice_id), None)
+            active_ids = set(self._sessions_active_ids)
+        if row is None:
+            return Result(False, "Session is no longer in the recent list.")
+        if row.get("id") in active_ids:
+            return Result(False, "Session is currently active; duplicate attachment was refused.")
+        state = self._session_row_state(row, "ok", active_ids)
+        if state not in {"Inactive", "Completed"}:
+            return Result(False, "Only historical inactive or completed sessions can be resumed.")
+        fresh_state, fresh_active = _read_active_sessions(self._home())
+        if fresh_state != "ok":
+            return Result(False, "Active session status is unavailable; refusing to risk "
+                                 "duplicate attachment.")
+        if row.get("id") in fresh_active:
+            return Result(False, "Session became active; duplicate attachment was refused.")
+        if self._resume_launch_busy(row.get("id", "")):
+            return Result(False, "A terminal launch for this session is already running or open.")
+        profile = row.get("profile")
+        profiles = _read_profiles_store(self._home())
+        if (not isinstance(profile, str) or not profiles.get("available")
+                or profile not in {item["name"] for item in profiles.get("profiles", ())}):
+            return Result(False, "Session profile is unavailable; nothing was launched.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable; nothing was launched.")
+        terminal_info = self._resolve_terminal_info()
+        if terminal_info is None:
+            return Result(False, "No supported terminal is available; nothing was launched.")
+        terminal, kind = terminal_info
+        command = [binary, "-p", profile, "chat", "--resume", row["id"]]
+        title = _clean_text(f"Hermes — resume {choice_id}", 80) or "Hermes"
+        workdir_path = Path.home()
+        if not workdir_path.is_dir():
+            workdir_path = self._home().parent
+        try:
+            workdir = str(workdir_path.resolve())
+            argv = self._terminal_argv(terminal, kind, workdir, title, command)
+        except (OSError, ValueError):
+            return Result(False, "Terminal launch is unavailable.")
+        with self._launch_lock:
+            if (row["id"] in self._pending_resumes
+                    or (row["id"] in self._resumed_processes
+                        and self._resumed_processes[row["id"]].poll() is None)):
+                return Result(False, "A terminal launch for this session is already running or open.")
+            self._pending_resumes.add(row["id"])
+        pending = "Opening session in a new terminal..."
+        success = _message(
+            f"Terminal launched to resume ref {choice_id} in profile {profile}; "
+            "session startup is not verified.")
+        if not self._start_terminal_launch(row["id"], argv, workdir, pending, success):
+            with self._launch_lock:
+                self._pending_resumes.discard(row["id"])
+            return Result(False, "Terminal launch could not be started.")
+        with self._sessions_lock:
+            self._selected_session_id = row["id"]
+            self._sessions_selected_row = row
+        self._checked = float("-inf")
+        return Result(True, pending)
 
     # ── background scheduled-jobs polling (read-only local cron store) ──
 
@@ -3561,7 +4191,9 @@ class HermesAdapter:
     def choices(self, action_id: str) -> tuple[Choice, ...]:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._job_choices(action_id)
-        if action_id in SESSIONS_CHOICE_ACTIONS:
+        if action_id == RESUME_SESSION_ACTION:
+            return self._resume_session_choices()
+        if action_id == SELECT_SESSION_ACTION:
             return self._session_choices()
         if action_id in PROFILES_CHOICE_ACTIONS:
             return self._profile_choices()
@@ -4085,7 +4717,9 @@ class HermesAdapter:
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._invoke_job_choice(action_id, choice_id)
-        if action_id in SESSIONS_CHOICE_ACTIONS:
+        if action_id == RESUME_SESSION_ACTION:
+            return self._invoke_resume_session(choice_id)
+        if action_id == SELECT_SESSION_ACTION:
             return self._invoke_session_selection(choice_id)
         if action_id in PROFILES_CHOICE_ACTIONS:
             return self._invoke_profile_selection(choice_id)
@@ -4132,6 +4766,8 @@ class HermesAdapter:
             self._start_sessions_refresh(database)
         sessions_values = self._sessions_display_values(database is not None)
         home_private = private_path(self._home(), stat.S_ISDIR)
+        terminal_ready = self._resolve_terminal_info() is not None
+        terminal_status = self._terminal_status_value()
         if (gateway is not None or binary is not None) and self.auto_refresh_profiles \
                 and home_private:
             self._start_profiles_refresh()
@@ -4174,6 +4810,7 @@ class HermesAdapter:
             agents = gateway["active_agents"]
             values = {
                 "hermes_version": version or "Unavailable",
+                "hermes_terminal_status": terminal_status,
                 "hermes_profile": gateway["profile"] or "Unavailable",
                 "hermes_gateway": gateway["label"],
                 "hermes_active_agents": str(agents) if agents is not None else "Unavailable",
@@ -4192,6 +4829,10 @@ class HermesAdapter:
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
                 enabled.update(job_actions)
+                if terminal_ready and home_private:
+                    enabled.add(NEW_SESSION_ACTION)
+                    if self._resumable_session_count() > 0:
+                        enabled.add(RESUME_SESSION_ACTION)
             return Snapshot(True, frozenset(enabled), values,
                             f"Connected — gateway {gateway['label'].lower()}",
                             notice=notice, notice_revision=notice_revision)
@@ -4203,6 +4844,7 @@ class HermesAdapter:
             version = self._cli_version(now, binary)
             values = {
                 "hermes_version": version or "Unavailable",
+                "hermes_terminal_status": terminal_status,
                 "hermes_profile": "Unavailable",
                 "hermes_gateway": "Stopped",
                 "hermes_active_agents": "Unavailable",
@@ -4220,6 +4862,10 @@ class HermesAdapter:
             if home_private:
                 enabled.update((JOBS_ACTION, PROFILES_ACTION, SELECT_PROFILE_ACTION))
             enabled.update(job_actions)
+            if terminal_ready and home_private:
+                enabled.add(NEW_SESSION_ACTION)
+                if self._resumable_session_count() > 0:
+                    enabled.add(RESUME_SESSION_ACTION)
             return Snapshot(True, frozenset(enabled), values,
                             "Hermes CLI available — gateway offline",
                             notice=notice, notice_revision=notice_revision)
@@ -4237,6 +4883,8 @@ class HermesAdapter:
     def invoke(self, action_id: str) -> Result:
         if action_id not in ACTION_IDS:
             return Result(False, "Unknown Hermes action.")
+        if action_id in FORM_ACTIONS:
+            return Result(False, "This action requires form input.")
         if action_id in CHOICE_ACTIONS:
             return Result(False, "This action requires a selected choice.")
         if action_id == CONTROL_ACTION:

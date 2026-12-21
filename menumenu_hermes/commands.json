@@ -286,7 +286,9 @@
       "hermes_sessions_selected_context_used",
       "hermes_sessions_selected_context_limit",
       "hermes_sessions_selected_context_percent",
-      "hermes_sessions_selected_compressions"
+      "hermes_sessions_selected_compressions",
+      "hermes_sessions_selected_profile",
+      "hermes_sessions_selected_project"
     ],
     "transport": "sessions",
     "argv": []
@@ -318,7 +320,9 @@
       "hermes_sessions_selected_context_used",
       "hermes_sessions_selected_context_limit",
       "hermes_sessions_selected_context_percent",
-      "hermes_sessions_selected_compressions"
+      "hermes_sessions_selected_compressions",
+      "hermes_sessions_selected_profile",
+      "hermes_sessions_selected_project"
     ],
     "kind": "choice",
     "transport": "choice",
@@ -366,6 +370,59 @@
       "hermes_profiles_selected_status"
     ],
     "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.newSession",
+    "label": "New session...",
+    "category": [
+      "Hermes Agent",
+      "Sessions"
+    ],
+    "note": "Configure a project name, working directory, profile, optional per-session model override and optional session name, optionally save the definition locally in MenuMenu, then launch Hermes chat in a new terminal window. XFCE Terminal is preferred; validated executable paths and argument arrays are used without a shell, the launch is asynchronous, existing processes and persistent Hermes configuration/profile defaults are not changed. Terminal launch is not proof of verified session startup.",
+    "related_actions": [
+      "hermes.refreshSessions",
+      "hermes.selectSession"
+    ],
+    "related_state_fields": [
+      "hermes_terminal_status",
+      "hermes_sessions_active",
+      "hermes_sessions_selected",
+      "hermes_sessions_selected_profile",
+      "hermes_sessions_selected_project",
+      "hermes_profiles_current"
+    ],
+    "kind": "form",
+    "transport": "form",
+    "argv": []
+  },
+  {
+    "id": "hermes.resumeSession",
+    "label": "Resume session...",
+    "category": [
+      "Hermes Agent",
+      "Sessions"
+    ],
+    "note": "Select a historical inactive or completed session and open it with the fixed Hermes CLI resume option in a new terminal window. Currently active and unknown-state sessions are excluded and a fresh active-lease check prevents duplicate attachment. Uses validated executable paths and argument arrays, never changes the persistent default profile or configuration, and does not verify session startup.",
+    "related_actions": [
+      "hermes.refreshSessions",
+      "hermes.selectSession"
+    ],
+    "related_state_fields": [
+      "hermes_terminal_status",
+      "hermes_sessions_overview",
+      "hermes_sessions_list",
+      "hermes_sessions_active",
+      "hermes_sessions_selected",
+      "hermes_sessions_selected_state",
+      "hermes_sessions_selected_activity",
+      "hermes_sessions_selected_model",
+      "hermes_sessions_selected_profile",
+      "hermes_sessions_selected_project"
+    ],
+    "kind": "choice",
+    "confirm_text": "Open this historical session in a new terminal? MenuMenu checks that it is not currently active and prevents duplicate launches while its launched terminal process is running. Terminal launch does not verify Hermes session startup.",
     "transport": "choice",
     "argv": []
   }

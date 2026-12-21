@@ -7,11 +7,17 @@ inspection are read-only; the two model selection actions perform an explicit,
 confirmed, verified change to the **persistent default** in Hermes configuration,
 and three explicitly confirmed scheduled-job actions enable, disable or trigger
 run-now for an existing selected job through fixed Hermes CLI subcommands.
-Session and profile selection is inspection-only and changes only adapter-local
-MenuMenu view state; sessions are never resumed or switched, profiles are never
-switched, and the running Hermes environment is never changed or restarted. It
-uses the existing MenuMenu adapter contract, task-oriented command catalog, live
-search, personal panels and visual skins.
+**Inspect session...**/**Inspect profile...** remain inspection-only and change
+only adapter-local view state. **New session...** opens a reusable form with
+saved MenuMenu-local project definitions and launches Hermes chat in a new
+terminal window; **Resume session...** opens a historical inactive/completed
+session in a new terminal after fresh active-lease and duplicate-launch checks.
+Both terminal actions use validated executable paths and argument arrays without
+a shell, run asynchronously, preserve existing Hermes processes, never change
+persistent Hermes configuration or the default profile, and explicitly report
+terminal launch separately from unverified session startup. It uses the existing
+MenuMenu adapter contract, task-oriented command catalog, reusable form/directory
+capability, live search, personal panels and visual skins.
 No Hermes installation is required for the core or the simulator.
 
 ## What the adapter exposes
@@ -23,6 +29,7 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | State field ID | Label | Source and meaning |
 | --- | --- | --- |
 | `hermes_version` | Hermes version | Gateway `identify.code_version` / `status.code_version`; otherwise the cached allowlisted `hermes --version` probe. |
+| `hermes_terminal_status` | Terminal integration | Validated terminal executable discovery (XFCE Terminal primary, then GNOME Terminal, Konsole and XTerm): `<name> ready` or `No supported terminal found`; the launch actions stay disabled without an executable terminal and Hermes CLI. |
 | `hermes_profile` | Profile | Gateway `identify.profile`. Shows `Unavailable` while the gateway is offline. |
 | `hermes_gateway` | Gateway status | Gateway `status.gateway_state` (fallback `identify.state`), e.g. `Running`, `Draining`, `Starting`; `Stopped` when the gateway is offline. |
 | `hermes_active_agents` | Active agents | Gateway `status.active_agents` (a bounded non-negative integer). |
@@ -79,6 +86,8 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_sessions_selected_context_limit` | Selected: context limit | Persisted `_context_route.context_length` for the selected session; `Unavailable` when missing. |
 | `hermes_sessions_selected_context_percent` | Selected: context utilization | Clamped 0–100% context utilization for the selected session with the reusable compact progress meter; `Unavailable` when usage/limit are missing (never `0%`). |
 | `hermes_sessions_selected_compressions` | Selected: compressions | Sum of `session_model_usage.api_call_count` rows with `task = 'compression'` for the selected session; `0` only when attribution rows exist with no compression; `Unavailable` when no attribution rows exist. |
+| `hermes_sessions_selected_profile` | Selected session profile | Owning profile name from the session row's validated `profile_name` metadata, or the profile owning this `HERMES_HOME` store (named profile directory or `default`); never inferred from the current environment default. |
+| `hermes_sessions_selected_project` | Selected session project | Project name resolved from reliable Hermes metadata only: `sessions.project_id` mapped through the guarded per-profile `projects.db`, or exact/ancestor `sessions.cwd` folder membership when no explicit id exists. Shows `No project` when metadata is readable and matches nothing, `Unavailable` for an unresolved explicit id or untrusted store; never invents or displays paths/ids. |
 | `hermes_profiles_overview` | Profiles overview | `N profile(s) · current: <name>` plus `(K more not inspected)` when the profile row cap is exceeded; `Unavailable` when the Hermes root/profile layout is untrusted or unreadable. |
 | `hermes_profiles_current` | Current profile | Current profile inferred from the active `HERMES_HOME` layout (`default`, a named profile under `profiles/<name>`, or the sticky `active_profile` file when the home is the default root); never changes that environment. |
 | `hermes_profiles_current_model` | Current profile model / provider | `<model> · <provider>` parsed safely from the current profile's `config.yaml` `model` block; `Not set` when absent, `Unavailable` for unreadable/unsupported values. |
@@ -111,6 +120,8 @@ session model, keeping selected, effective and configuration state distinct.
 
 | `hermes.refreshSessions` | Refresh sessions | Read-only local Hermes session store and active-session lease registry | Enabled while Hermes is connected and a trusted private `state.db` exists. Starts a bounded background read of recent-session metadata, active/inactive/completed classification and selected-session metrics, returns `Refreshing sessions...`, and publishes `Sessions refreshed.` or `Session data unavailable.` through `Snapshot.notice`. Never reads conversation content/titles/credentials, resumes sessions or starts inference. |
 | `hermes.selectSession` | Inspect session... | Generic searchable/filterable choice action over loaded recent sessions | Enabled while a trusted session store exists; opens the searchable list (filter by source/state group), confirms the selected reference and updates inspection fields only. An unchanged active session is kept distinct; MenuMenu never resumes or switches it. |
+| `hermes.newSession` | New session... | Generic form action (`kind="form"`); validated terminal + Hermes CLI argv | Enabled while Hermes CLI, a supported terminal and private `HERMES_HOME` exist. Opens a compact reusable form with project name, working directory (directory browser), existing profile selection, optional per-session model override and optional session name; saved project definitions live only in MenuMenu preferences (`saved_forms`). **Start** launches asynchronously in a new terminal window (XFCE Terminal primary) with explicit `hermes -p <profile> chat`, optional `-m <model> --provider <provider>` and optional `-c <name> --create-if-missing`; existing same-title sessions are refused in the background before launch. No shell, no persistent configuration/profile default change, existing processes preserved; notice distinguishes terminal launch from unverified session startup. |
+| `hermes.resumeSession` | Resume session... | Generic searchable choice action over historical sessions; validated terminal + Hermes CLI argv | Enabled while CLI, supported terminal and at least one resumable historical session exist. Excludes currently active and unknown-state sessions; fresh active-lease read, pending/process tracking and `--force-with-lease`-style refusal prevent duplicate attachment. Confirms, then launches `hermes -p <profile> chat --resume <session_id>` asynchronously in a new terminal (no model/provider overrides on resume because Hermes freezes the session route; no persistent config/default-profile change). Launch only; session startup is not verified. |
 | `hermes.refreshProfiles` | Refresh profiles | Read-only local profile directories/config model block | Enabled while `HERMES_HOME` is private. Starts a bounded background read of profile names, current profile and configured model/provider, returns `Refreshing profiles...`, and publishes `Profiles refreshed.` or `Profile data unavailable.`. Never switches profiles, touches `.env`/`auth.json`, restarts services or runs `hermes profile use`. |
 | `hermes.selectProfile` | Inspect profile... | Generic searchable/filterable choice action over loaded profiles | Enabled while `HERMES_HOME` is private; opens the searchable list (filter Current/Available), confirms the selected profile and updates inspection fields only. The running Hermes environment and `active_profile` are never changed. |
 
@@ -132,12 +143,13 @@ sessions-started-today tokens/cost/breakdowns, context metrics, and compressions
 (the existing dashboard is preserved unchanged). **Scheduled Jobs** places
 **Refresh scheduled jobs**, **Enable scheduled job...**, **Disable scheduled
 job...** and **Run scheduled job now...** on the same page as the seven
-schedule/overview/next/last/error/history fields. **Sessions** places **Refresh
+schedule/overview/next/last/error/history fields. **Sessions** places **New session...**, **Resume session...**, **Refresh
 sessions** and **Inspect session...** together with the overview, active-session,
 newest-first list and selected-session identity/state/activity/model/token/cost/
-context/compression fields. **Profiles** places **Refresh profiles** and
-**Inspect profile...** together with the profile overview, current profile/model,
-available profile list and selected-profile inspection/status fields. **Models**
+context/compression/profile/project fields. **Profiles** places **New session...**,
+**Refresh profiles** and **Inspect profile...** together with the profile
+overview, current profile/model, available profile list and selected-profile
+inspection/status fields. **Models**
 contains **Refresh model configuration**, **Choose default model...** and **Use
 favorite model...** together with the five model state fields; **Status**,
 **Gateway** and **Diagnostics** keep their related actions and state fields.
@@ -384,17 +396,72 @@ counts from `session_model_usage` with `Unavailable` for missing attribution
 rather than invented zero. Selection never resumes the session, changes the
 active session, writes state.db, starts inference or invokes a CLI command.
 
-### Safe session resume investigation (v1.0.4)
+### Project-based session management and terminal launch (HERMES-008A)
 
-Verified interfaces: `hermes sessions` / `hermes sessions browse` are
-interactive terminal pickers (the bare command launches a resume picker with no
-non-interactive target), `hermes --resume <id>` starts/attaches an interactive
-terminal session, and gateway/TUI resume uses ticketed WebSocket/session-attach
-RPC. MenuMenu's fixed-argv/read-only contract does not permit spawning an
-interactive terminal, session tickets, WebSocket RPC or session-attach
-mutations. No safe, non-disruptive, non-interactive session resume interface was
-found, so session resumption is deliberately **not implemented**; the UI
-documents this limitation instead of simulating resume.
+Verified CLI options in Hermes v1.0.4 before implementation:
+
+- `hermes -p <profile> chat` explicitly selects a profile for this invocation
+  without writing `active_profile` or changing the persistent default profile.
+- `-m/--model <model>` and `--provider <provider>` on `hermes chat` are supported
+  per-invocation overrides; they do not change persistent model configuration
+  and are passed only for new sessions.
+- There is no dedicated `--session-title/--session-name` flag. The supported
+  title interface is `hermes chat -c <name> --create-if-missing`; it creates a
+  fresh titled session only when no session with that title exists, otherwise it
+  attaches to the existing title. MenuMenu therefore refuses a new-session
+  launch when the target profile's guarded session store already contains that
+  exact title (checked on the background launch worker), preventing accidental
+  duplicate attachment instead of silently resuming an existing session.
+- `hermes chat --resume <session_id>` resumes a historical session; Hermes
+  freezes the session launch route and rejects model/provider overrides on
+  resume, so MenuMenu passes none and uses the raw ID only internally from the
+  guarded session catalog (never displayed).
+- `hermes` accepts `-p/--profile` before the subcommand; it is consumed before
+  argparse and validated by Hermes' profile resolver.
+
+New session and resume actions:
+
+- **New session...** is a compact adapter-neutral form (project name, working
+  directory with reusable directory browser, existing profile select, optional
+  model override from local picker caches plus current default, optional session
+  name) with **Start**/**Cancel** and generic saved-definition controls. Saved
+  **project** definitions are stored only in MenuMenu `preferences.json` under
+  `saved_forms` (bounded/sanitized, no credential-named fields); MenuMenu never
+  stores credentials or conversation content. Selecting a saved project fills
+  the form for editing or starting; editing updates the definition; deleting a
+  saved definition only removes it from MenuMenu preferences and never touches
+  project files or directories.
+- **Start** validates the existing accessible working directory (Unicode and
+  spaces allowed), a live profile, optional valid provider/model pair, session
+  name syntax/uniqueness and validated absolute Hermes/terminal executable
+  paths. It then builds an argument array without a shell and launches
+  asynchronously on a daemon worker:
+  `xfce4-terminal --disable-server --working-directory=<dir> --title=... --execute <hermes> -p <profile> chat [-m <model> --provider <provider>] [-c <name> --create-if-missing]`.
+  XFCE Terminal is the primary target; GNOME Terminal, Konsole and XTerm are
+  supported with their safe argv forms. Popen uses `shell=False`,
+  `start_new_session=True`, isolated stdio and the selected working directory.
+  Existing Hermes processes are never killed or interrupted; persistent Hermes
+  configuration and `active_profile` are never modified. Notices say that the
+  terminal was launched using the existing or a different profile (persistent
+  default unchanged) and that **session startup is not verified**.
+- **Resume session...** lists only safely resumable historical sessions
+  (`Inactive` or `Completed`, excluding `Active` and `Unknown`), with profile
+  and state in labels/details/group for generic search/group filtering. Before
+  launching it re-reads the guarded active-session lease registry (refusing
+  when untrusted or when the session became active), rejects unavailable
+  profiles, and tracks pending launches plus live launched terminal processes to
+  refuse duplicate attachment. It launches
+  `hermes -p <profile> chat --resume <session_id>` in a new terminal and reports
+  launch separately from unverified startup. Completed/inactive sessions are
+  not resumed automatically; only the explicitly confirmed action launches.
+- Session rows read optional `profile_name`, `project_id` and `cwd` metadata in
+  addition to existing safe fields. `profile_name` (validated) or the profile
+  owning the store supplies the profile filter value; `project_id` is resolved
+  through the guarded per-profile `projects.db` and `cwd` through Hermes'
+  longest-folder ownership rule. No path, project id, raw session id or title is
+  displayed, and missing/untrusted metadata becomes `Unavailable`/`No project`
+  rather than an invented association. Sessions from the current profile store
+  are listed; other profile stores are not enumerated (documented limitation).
 
 ## Profiles inspection
 
@@ -595,6 +662,13 @@ verified by reading the model block back: the notice reports either
   liveness metadata are consumed. Missing registry/file means no active sessions;
   malformed/untrusted registry means active status `Unavailable` rather than
   guessing.
+- **Session project association**: the per-profile `projects.db` is read only
+  after private-directory/regular-file/ownership/no-group-or-world-write and
+  sidecar checks using SQLite `mode=ro`; only `projects(id,name,archived)` and
+  `project_folders(project_id,path)` are read for display-name resolution and
+  longest matching folder ownership. Missing `projects.db` is an empty project
+  store; malformed/untrusted stores yield `Unavailable` rather than guessed
+  associations. No CLI project writes or mutations are performed.
 - **Profiles**: the Hermes root, `profiles` directory and live profile
   directories are read with owner/regular-file/no-symlink/no-world-write guards
   and bounded scans; profile `config.yaml` is read as bounded UTF-8 bytes and
@@ -680,6 +754,11 @@ are 15 s for pause/resume and 120 s for run-now, with the shared output cap.
   actions update adapter-local inspection state immediately. `auto_refresh_sessions=False`
   and `auto_refresh_profiles=False` disable automatic loading in tests while
   explicit refresh actions still work.
+- Terminal launches (new session and resume) run on bounded daemon workers
+  (`_terminal_worker`) with sequenced notices; form validation and saved project
+  definition reads/storage keep SQLite and CLI work off the Tk thread. Saved
+  form definitions live under `saved_forms` in MenuMenu `preferences.json`
+  (bounded/sanitized) and are never adapter configuration.
 - A pending model default change runs on its own daemon worker, publishes an
   `Applying default model ... and verifying...` notice, rejects concurrent
   model changes, prevents an older background refresh from overwriting its result,
@@ -879,7 +958,13 @@ profile discovery/current-profile resolution/sticky active_profile/named-home
 detection, safe model/provider parsing and malformed-config degradation,
 inspection-only selection preserving files/CLI/environment, generic choice group
 filtering, responsive reflow of Sessions and Profiles pages at 730×650 and
-1000×800 in both skins, and the 1000×800 Scheduled Jobs page
-fit/scroll/personal-panel check. Model
+1000×800 in both skins, generic form/dialog directory browsing/saved project
+definition storage/edit/delete safety, fake terminal executable launch argv
+(including spaces/Unicode paths, profile isolation, model/provider/session-name
+overrides, resume argv and no shell), validation failures for missing
+directories/unavailable profiles/duplicate titles/invalid model values,
+active-lease and in-flight duplicate-attachment prevention, reliable
+project/profile association and no-invention checks, and the 1000×800 Scheduled
+Jobs page fit/scroll/personal-panel check. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

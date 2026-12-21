@@ -30,8 +30,11 @@ _PLACEMENTS = [
     ("p-enable-job-jobs", "hermes-jobs", "hermes.enableScheduledJob"),
     ("p-disable-job-jobs", "hermes-jobs", "hermes.disableScheduledJob"),
     ("p-run-job-jobs", "hermes-jobs", "hermes.runScheduledJobNow"),
+    ("p-new-session-sessions", "hermes-sessions", "hermes.newSession"),
+    ("p-resume-session-sessions", "hermes-sessions", "hermes.resumeSession"),
     ("p-refresh-sessions-sessions", "hermes-sessions", "hermes.refreshSessions"),
     ("p-select-session-sessions", "hermes-sessions", "hermes.selectSession"),
+    ("p-new-session-profiles", "hermes-profiles", "hermes.newSession"),
     ("p-refresh-profiles-profiles", "hermes-profiles", "hermes.refreshProfiles"),
     ("p-select-profile-profiles", "hermes-profiles", "hermes.selectProfile"),
 ]

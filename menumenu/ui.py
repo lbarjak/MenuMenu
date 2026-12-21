@@ -6,16 +6,18 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 import tkinter as tk
+import uuid
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Application, Catalog, Choice, Result
+from menumenu.adapter import Application, Catalog, Choice, FormField, FormSpec, Result
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
                               load_tab_mode, save_tab_mode, load_skin_id, save_skin_id,
-                              load_favorite_choices, save_favorite_choices)
+                              load_favorite_choices, save_favorite_choices,
+                              load_saved_forms, save_saved_forms)
 from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
 from menumenu.workspace import Workspace
@@ -1396,7 +1398,8 @@ class PanelWindow:
             lines.append(f"Provider / group: {selected.group}")
         if selected.detail:
             lines.append(selected.detail)
-        lines.extend(["", "Apply this change now? It will be verified afterwards."])
+        confirm = getattr(action, "confirm_text", "") or "Apply this change now? It will be verified afterwards."
+        lines.extend(["", confirm])
         if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
             return Result(False, "Change cancelled.")
         try:
@@ -1405,14 +1408,51 @@ class PanelWindow:
             return Result(False, "Choice action failed.")
         return result if isinstance(result, Result) else Result(False, "Choice action failed.")
 
+    def _invoke_form(self, adapter_id: str, action) -> Result:
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return Result(False, "Form action is unavailable.")
+        spec_fn = getattr(app.adapter, "form_spec", None)
+        invoke_fn = getattr(app.adapter, "invoke_form", None)
+        if not callable(spec_fn) or not callable(invoke_fn):
+            return Result(False, "Form action is unavailable.")
+        try:
+            spec = spec_fn(action.id)
+        except Exception:
+            return Result(False, "Form definition could not be loaded.")
+        if not isinstance(spec, FormSpec) or not isinstance(spec.fields, tuple):
+            return Result(False, "Form definition is invalid.")
+        field_ids = [field.id for field in spec.fields if isinstance(field, FormField)]
+        if len(field_ids) != len(spec.fields) or len(set(field_ids)) != len(field_ids):
+            return Result(False, "Form definition is invalid.")
+
+        def persist(entries):
+            save_saved_forms(self.settings_path, adapter_id, action.id, entries)
+
+        saved = load_saved_forms(self.settings_path, adapter_id, action.id)
+        values = show_form_dialog(self.root, action.label, spec, saved, persist)
+        if values is None:
+            return Result(False, "Cancelled.")
+        try:
+            result = invoke_fn(action.id, values)
+        except Exception:
+            return Result(False, "Form action failed.")
+        return result if isinstance(result, Result) else Result(False, "Form action failed.")
+
     def perform_invoke(self, panel: Panel, control_id: str) -> Result:
         runtime = self.runtimes.get(panel.adapter_id, self.runtime)
         action = self._action_for_control(panel, control_id)
-        if action is not None and getattr(action, "kind", "action") == "choice":
+        kind = getattr(action, "kind", "action") if action is not None else "action"
+        if kind == "choice":
             state = runtime.display(panel).get(control_id)
             if state is not None and not state.enabled:
                 return Result(False, state.reason or "Action is unavailable.")
             return self._invoke_choice(panel.adapter_id, action)
+        if kind == "form":
+            state = runtime.display(panel).get(control_id)
+            if state is not None and not state.enabled:
+                return Result(False, state.reason or "Action is unavailable.")
+            return self._invoke_form(panel.adapter_id, action)
         return runtime.invoke(panel, control_id)
 
     def toggle_connection(self, key=None):
@@ -2098,6 +2138,321 @@ class ChoiceActionDialog(tk.Toplevel):
     def cancel(self):
         self.result = None
         self.destroy()
+
+
+def choose_directory(parent, initial: str = "", title: str = "Choose directory") -> str | None:
+    """Reusable adapter-neutral directory browser helper."""
+    options = {"parent": parent, "title": title, "mustexist": True}
+    if initial:
+        try:
+            candidate = Path(initial).expanduser()
+            if candidate.is_dir():
+                options["initialdir"] = str(candidate)
+        except OSError:
+            pass
+    selected = filedialog.askdirectory(**options)
+    return selected or None
+
+
+class FormDialog(tk.Toplevel):
+    """Reusable compact adapter-neutral form with directory and select fields.
+
+    When ``spec.saved_label`` is set, MenuMenu preferences can store, load,
+    edit and remove named definitions. Removing a saved definition only edits
+    MenuMenu preferences; it never touches project files or directories.
+    """
+
+    def __init__(self, parent, action_label: str, spec: FormSpec,
+                 saved_entries, save_callback):
+        super().__init__(parent)
+        self.spec = spec
+        self.saved_entries = [{"id": entry.get("id", ""), "label": entry.get("label", ""),
+                               "values": dict(entry.get("values", {}))}
+                              for entry in saved_entries]
+        self.save_callback = save_callback
+        self.result = None
+        self.vars = {}
+        self.select_controls = {}
+        self.entries = {}
+        self._saved_labels = []
+        self.title(spec.title or action_label)
+        self.resizable(False, False)
+        try:
+            self.transient(parent)
+        except tk.TclError:
+            pass
+        self.bind("<Escape>", lambda _event: self.cancel())
+        body = ttk.Frame(self, padding=(14, 12))
+        body.pack(fill="both", expand=True)
+        row = 0
+        heading = ttk.Label(body, text=spec.title or action_label,
+                            font=("TkDefaultFont", 12, "bold"))
+        heading.grid(row=row, column=0, columnspan=3, sticky="w")
+        row += 1
+        if spec.description:
+            ttk.Label(body, text=spec.description, wraplength=520, justify="left").grid(
+                row=row, column=0, columnspan=3, sticky="w", pady=(2, 8))
+            row += 1
+        noun = spec.saved_label.strip()
+        self.saved_combo = None
+        if noun:
+            saved_frame = ttk.Frame(body)
+            saved_frame.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+            saved_frame.columnconfigure(1, weight=1)
+            ttk.Label(saved_frame, text=f"Saved {noun}").grid(row=0, column=0, sticky="w")
+            self.saved_var = tk.StringVar()
+            self.saved_combo = ttk.Combobox(saved_frame, textvariable=self.saved_var,
+                                            state="readonly", width=34)
+            self.saved_combo.grid(row=0, column=1, sticky="ew", padx=(8, 6))
+            self.saved_combo.bind("<<ComboboxSelected>>", self._saved_selected)
+            self.save_saved_button = ttk.Button(
+                saved_frame, text=f"Save {noun}", command=self.save_definition)
+            self.save_saved_button.grid(row=0, column=2, padx=(0, 6))
+            self.delete_saved_button = ttk.Button(
+                saved_frame, text=f"Delete {noun}", command=self.delete_definition)
+            self.delete_saved_button.grid(row=0, column=3)
+            self._refresh_saved_combo()
+            row += 1
+        for field in spec.fields:
+            label_text = field.label + (" *" if field.required else "")
+            ttk.Label(body, text=label_text).grid(row=row, column=0, sticky="w",
+                                                  padx=(0, 10), pady=4)
+            var = tk.StringVar(value=field.default if field.kind != "select" else "")
+            self.vars[field.id] = var
+            if field.kind == "directory":
+                holder = ttk.Frame(body)
+                holder.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                holder.columnconfigure(0, weight=1)
+                entry = ttk.Entry(holder, textvariable=var, width=45)
+                entry.grid(row=0, column=0, sticky="ew")
+                ttk.Button(holder, text="Browse...",
+                           command=lambda f=field: self.browse_directory(f)).grid(
+                    row=0, column=1, padx=(6, 0))
+                self.entries[field.id] = entry
+            elif field.kind == "select":
+                display_to_value = {}
+                value_to_display = {}
+                displays = []
+                if not field.required:
+                    displays.append(field.empty_label)
+                    display_to_value[field.empty_label] = ""
+                    value_to_display[""] = field.empty_label
+                for option in field.options:
+                    display = option.label or option.id
+                    if display in display_to_value:
+                        continue
+                    displays.append(display)
+                    display_to_value[display] = option.id
+                    value_to_display[option.id] = display
+                combo = ttk.Combobox(body, textvariable=var, values=displays,
+                                     state="readonly", width=45)
+                combo.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                self.select_controls[field.id] = (combo, displays, display_to_value,
+                                                  value_to_display)
+                initial = field.default
+                if not initial and field.required and field.options:
+                    initial = field.options[0].id
+                if not field.required:
+                    var.set(field.empty_label)
+                if initial:
+                    self._set_field_value(field, initial)
+                elif field.required and displays:
+                    var.set(displays[0])
+                self.entries[field.id] = combo
+            else:
+                entry = ttk.Entry(body, textvariable=var, width=49)
+                entry.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                self.entries[field.id] = entry
+            row += 1
+            if field.help:
+                ttk.Label(body, text=field.help, wraplength=520, justify="left").grid(
+                    row=row, column=1, columnspan=2, sticky="w", pady=(0, 4))
+                row += 1
+            if field.kind != "select":
+                value = field.default
+                if value:
+                    self._set_field_value(field, value)
+        buttons = ttk.Frame(body)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text=spec.submit_label or "Submit",
+                   command=self.submit).pack(side="left", padx=(0, 6))
+        ttk.Button(buttons, text="Cancel", command=self.cancel).pack(side="left")
+        first = next((self.entries[field.id] for field in spec.fields
+                      if field.id in self.entries), None)
+        if first is not None:
+            first.focus_set()
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+
+    def _field(self, field_id: str):
+        return next((field for field in self.spec.fields if field.id == field_id), None)
+
+    def _set_field_value(self, field: FormField, value: str) -> None:
+        if field.kind == "select":
+            control = self.select_controls.get(field.id)
+            if control is None:
+                return
+            combo, displays, display_to_value, value_to_display = control
+            if value not in value_to_display:
+                display = f"{value} (saved)" if value else field.empty_label
+                if display not in display_to_value:
+                    displays.append(display)
+                    combo.configure(values=displays)
+                display_to_value[display] = value
+                value_to_display[value] = display
+            self.vars[field.id].set(value_to_display[value])
+        else:
+            self.vars[field.id].set(value)
+
+    def _refresh_saved_combo(self, selected_id: str | None = None) -> None:
+        if self.saved_combo is None:
+            return
+        noun = self.spec.saved_label.strip()
+        displays = [f"New {noun}"]
+        self._saved_labels = displays
+        seen = {}
+        for entry in self.saved_entries:
+            label = entry["label"] or entry["id"]
+            count = seen.get(label, 0) + 1
+            seen[label] = count
+            displays.append(label if count == 1 else f"{label} ({count})")
+        self.saved_combo.configure(values=displays)
+        index = 0
+        if selected_id is not None:
+            for i, entry in enumerate(self.saved_entries, start=1):
+                if entry["id"] == selected_id:
+                    index = i
+                    break
+        self.saved_combo.current(index)
+
+    def _saved_selected(self, _event=None) -> None:
+        if self.saved_combo is None:
+            return
+        index = self.saved_combo.current()
+        if index <= 0:
+            for field in self.spec.fields:
+                if field.kind == "select":
+                    self._set_field_value(field, "")
+                else:
+                    self._set_field_value(field, field.default)
+            return
+        entry = self.saved_entries[index - 1]
+        for field in self.spec.fields:
+            self._set_field_value(field, entry["values"].get(field.id, ""))
+
+    def browse_directory(self, field: FormField) -> None:
+        current = self.vars[field.id].get().strip()
+        chosen = choose_directory(self, current, title=f"Choose {field.label.lower()}")
+        if chosen:
+            self.vars[field.id].set(chosen)
+
+    def _collect(self, require_existing_directory: bool) -> dict[str, str] | None:
+        values = {}
+        for field in self.spec.fields:
+            raw = self.vars[field.id].get()
+            if field.kind == "select":
+                control = self.select_controls.get(field.id)
+                if control is not None and raw in control[2]:
+                    value = control[2][raw]
+                else:
+                    value = "" if raw == field.empty_label else raw
+            else:
+                value = raw.strip()
+            if len(value) > max(1, int(field.max_length)):
+                messagebox.showwarning(
+                    "Form value too long",
+                    f"{field.label} must be at most {field.max_length} characters.",
+                    parent=self)
+                return None
+            if field.required and not value:
+                messagebox.showwarning("Incomplete form",
+                                       f"{field.label} is required.", parent=self)
+                return None
+            if (field.kind == "directory" and value and require_existing_directory):
+                try:
+                    exists = Path(value).expanduser().is_dir()
+                except OSError:
+                    exists = False
+                if not exists:
+                    messagebox.showwarning(
+                        "Directory unavailable",
+                        f"{field.label} must be an existing directory.", parent=self)
+                    return None
+            values[field.id] = value
+        return values
+
+    def save_definition(self) -> None:
+        if not self.spec.saved_label.strip():
+            return
+        values = self._collect(require_existing_directory=True)
+        if values is None:
+            return
+        label = next((values[field.id] for field in self.spec.fields
+                      if values.get(field.id)), "")
+        if not label:
+            label = f"Saved {self.spec.saved_label.strip()}"
+        index = self.saved_combo.current() if self.saved_combo is not None else 0
+        if index > 0:
+            entry_id = self.saved_entries[index - 1]["id"]
+            self.saved_entries[index - 1] = {"id": entry_id, "label": label[:200],
+                                             "values": values}
+        else:
+            entry_id = uuid.uuid4().hex[:12]
+            self.saved_entries.append({"id": entry_id, "label": label[:200],
+                                       "values": values})
+        try:
+            self.save_callback(self.saved_entries)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Save failed", str(exc), parent=self)
+            return
+        self._refresh_saved_combo(entry_id)
+
+    def delete_definition(self) -> None:
+        if self.saved_combo is None:
+            return
+        index = self.saved_combo.current()
+        if index <= 0:
+            messagebox.showinfo("No saved selection",
+                                f"Select a saved {self.spec.saved_label.strip()} to delete.",
+                                parent=self)
+            return
+        entry = self.saved_entries[index - 1]
+        noun = self.spec.saved_label.strip()
+        if not messagebox.askyesno(
+                f"Delete saved {noun}",
+                f"Delete the saved {noun} definition '{entry['label']}'?\n\n"
+                "Only the MenuMenu definition is removed. Files and directories are not deleted.",
+                parent=self):
+            return
+        del self.saved_entries[index - 1]
+        try:
+            self.save_callback(self.saved_entries)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Delete failed", str(exc), parent=self)
+            return
+        self._refresh_saved_combo()
+
+    def submit(self) -> None:
+        values = self._collect(require_existing_directory=True)
+        if values is None:
+            return
+        self.result = values
+        self.destroy()
+
+    def cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+
+def show_form_dialog(parent, action_label: str, spec: FormSpec, saved_entries,
+                     save_callback) -> dict[str, str] | None:
+    dialog = FormDialog(parent, action_label, spec, saved_entries, save_callback)
+    try:
+        dialog.update_idletasks()
+        dialog.grab_set()
+    except tk.TclError:
+        pass
+    dialog.wait_window()
+    return dialog.result
 
 
 def show_choice_dialog(parent, action_label: str, choices, favorites, save_favorites,

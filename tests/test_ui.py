@@ -1424,3 +1424,161 @@ class UiTests(unittest.TestCase):
         self.assertEqual(str(view.widgets["pct"].cget("foreground")), window.palette.info)
         self.assertEqual(str(personal_meter.cget("style")),
                          "Info.Meter.Horizontal.TProgressbar")
+
+
+    def test_generic_form_dialog_directory_browser_saved_definitions_and_delete_safety(self):
+        from unittest.mock import patch
+        from menumenu.adapter import Choice, FormField, FormSpec
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import FormDialog
+
+        prefs = Path(self.temp.name) / "form-preferences.json"
+        directory = Path(self.temp.name) / "Project Space Ünïcode 東京"
+        directory.mkdir()
+        spec = FormSpec(
+            "New demo entry",
+            (
+                FormField("name", "Name", "text", required=True, max_length=40),
+                FormField("folder", "Working directory", "directory", required=True),
+                FormField("profile", "Profile", "select", required=True,
+                          options=(Choice("default", "default (current profile)"),
+                                   Choice("work", "work (different profile)"))),
+                FormField("note", "Note", "text", required=False),
+            ),
+            description="Compact reusable form.",
+            submit_label="Start", saved_label="project")
+
+        dialog = FormDialog(self.root, "New...", spec, [], lambda entries: save_saved_forms(
+            prefs, "demo", "new", entries))
+        self.root.update_idletasks(); self.root.update()
+        self.assertLessEqual(dialog.winfo_reqwidth(), 760)
+        self.assertLessEqual(dialog.winfo_reqheight(), 620)
+        self.assertEqual(dialog.vars["profile"].get(), "default (current profile)")
+        dialog.vars["folder"].set(str(directory))
+        with patch("menumenu.ui.filedialog.askdirectory", return_value=str(directory)) as choose:
+            dialog.browse_directory(spec.fields[1])
+            choose.assert_called_once()
+            self.assertTrue(choose.call_args.kwargs["mustexist"])
+            self.assertEqual(choose.call_args.kwargs["initialdir"], str(directory))
+        self.assertEqual(dialog.vars["folder"].get(), str(directory))
+        dialog.vars["name"].set("Saved Demo")
+        dialog.vars["profile"].set("work (different profile)")
+        dialog.vars["note"].set("Unicode note")
+        dialog.save_definition()
+        self.root.update()
+        saved = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["label"], "Saved Demo")
+        self.assertEqual(saved[0]["values"],
+                         {"name": "Saved Demo", "folder": str(directory),
+                          "profile": "work", "note": "Unicode note"})
+        self.assertTrue(directory.is_dir())
+        # Selecting the saved entry populates every field again for editing.
+        dialog.vars["name"].set("")
+        dialog.saved_combo.current(1)
+        dialog._saved_selected()
+        self.assertEqual(dialog.vars["name"].get(), "Saved Demo")
+        self.assertEqual(dialog.vars["profile"].get(), "work (different profile)")
+        # Editing updates the existing entry instead of duplicating it.
+        dialog.vars["name"].set("Edited Demo")
+        dialog.save_definition()
+        saved = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["label"], "Edited Demo")
+        # Deleting only removes the MenuMenu definition; files/directories remain.
+        marker = directory / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        with patch("menumenu.ui.messagebox.askyesno", return_value=True) as confirm:
+            dialog.delete_definition()
+            confirm.assert_called_once()
+        self.assertEqual(load_saved_forms(prefs, "demo", "new"), [])
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(dialog.saved_combo.current(), 0)
+        # Missing directory is rejected before submission; valid values submit.
+        dialog.vars["name"].set("Final Demo")
+        dialog.vars["folder"].set(str(Path(self.temp.name) / "missing"))
+        with patch("menumenu.ui.messagebox.showwarning") as warn:
+            dialog.submit()
+            warn.assert_called_once()
+            self.assertIn("existing directory", " ".join(str(c) for c in warn.call_args.args))
+        self.assertEqual(dialog.result, None)
+        dialog.vars["folder"].set(str(directory))
+        dialog.vars["profile"].set("default (current profile)")
+        dialog.submit()
+        self.assertEqual(dialog.result["folder"], str(directory))
+        self.assertEqual(dialog.result["profile"], "default")
+        self.assertEqual(dialog.result["name"], "Final Demo")
+
+    def test_generic_form_action_dispatch_saved_storage_limits_and_secret_rejection(self):
+        from unittest.mock import patch
+        from menumenu.adapter import (Action, Application, Catalog, Choice, FormField,
+                                      FormSpec, Result, Snapshot)
+        from menumenu.model import Control, Group, Panel
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import PanelWindow
+
+        class FormAdapter:
+            def __init__(self):
+                self.submitted = None
+
+            def catalog(self):
+                return Catalog("formapp", (
+                    Action("formapp.new", "New entry...", kind="form", confirm_text=""),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"formapp.new"}), {})
+
+            def invoke(self, action_id):
+                return Result(False, "not used")
+
+            def form_spec(self, action_id):
+                if action_id != "formapp.new":
+                    return None
+                return FormSpec("New entry", (
+                    FormField("name", "Name", "text", required=True),
+                    FormField("folder", "Folder", "directory", required=True),
+                    FormField("choice", "Choice", "select", required=False,
+                              options=(Choice("a", "Option A"), Choice("b", "Option B"))),
+                ), submit_label="Start", saved_label="project")
+
+            def invoke_form(self, action_id, values):
+                self.submitted = (action_id, dict(values))
+                return Result(True, "Form submitted.")
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            adapter = FormAdapter()
+            panel_path = Path(self.temp.name) / "form-panel.json"
+            settings = Path(self.temp.name) / "form-dispatch-prefs.json"
+            window = PanelWindow(root, panel_path, settings, applications=(
+                Application("Form Demo", adapter),))
+            panel = Panel("Form panel", "formapp", 1, (
+                Group("g", "Group", (
+                    Control("form-control", "New entry...", "action", "formapp.new"),)),)).validated()
+            with patch("menumenu.ui.show_form_dialog",
+                       return_value={"name": "Demo", "folder": self.temp.name, "choice": "b"}) as form:
+                result = window.perform_invoke(panel, "form-control")
+            self.assertTrue(result.ok)
+            self.assertEqual(adapter.submitted,
+                             ("formapp.new", {"name": "Demo", "folder": self.temp.name,
+                                              "choice": "b"}))
+            form.assert_called_once()
+            self.assertEqual(form.call_args.args[2].saved_label, "project")
+
+            prefs = Path(self.temp.name) / "saved-form-prefs.json"
+            save_saved_forms(prefs, "formapp", "formapp.new", [
+                {"id": "p1", "label": "One", "values": {"name": "One", "folder": "/tmp"}},
+                {"id": "p1", "label": "Duplicate", "values": {"name": "Dup"}},
+                {"id": "bad", "label": "Secret", "values": {"api_key": "nope"}},
+                {"id": "p2", "label": "Two", "values": {"name": "Two"}},
+            ])
+            loaded = load_saved_forms(prefs, "formapp", "formapp.new")
+            self.assertEqual([entry["id"] for entry in loaded], ["p1", "p2"])
+            self.assertEqual(loaded[0]["values"]["name"], "One")
+            # Malformed preferences never break loading.
+            prefs.write_text("not json", encoding="utf-8")
+            self.assertEqual(load_saved_forms(prefs, "formapp", "formapp.new"), [])
+        finally:
+            root.destroy()

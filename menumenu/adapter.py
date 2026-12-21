@@ -20,9 +20,13 @@ class Action:
     related_state_fields: tuple[str, ...] = ()
     # Optional generic capability marker. "action" invokes Adapter.invoke(id);
     # "choice" opens a searchable selection dialog backed by Adapter.choices()
-    # and Adapter.invoke_choice(id, choice_id).
+    # and Adapter.invoke_choice(id, choice_id); "form" opens the reusable
+    # adapter-neutral FormDialog backed by Adapter.form_spec()/invoke_form().
     kind: str = "action"
     favorites_only: bool = False  # Choice pages may be restricted to user favorites.
+    # Optional extra confirmation text for a choice/form action. Empty keeps
+    # the generic confirmation wording.
+    confirm_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,38 @@ class Choice:
     label: str
     detail: str = ""
     group: str = ""
+
+
+@dataclass(frozen=True)
+class FormField:
+    """One field in an adapter-neutral form action."""
+
+    id: str
+    label: str
+    # "text", "directory" (text entry plus reusable directory browser) or
+    # "select" (bounded options from Choice.id/label).
+    kind: str = "text"
+    required: bool = False
+    default: str = ""
+    options: tuple[Choice, ...] = ()
+    placeholder: str = ""
+    help: str = ""
+    max_length: int = 200
+    # Label for the blank option of an optional select field.
+    empty_label: str = "None"
+
+
+@dataclass(frozen=True)
+class FormSpec:
+    """Declarative form definition for Action.kind == "form"."""
+
+    title: str
+    fields: tuple[FormField, ...]
+    description: str = ""
+    submit_label: str = "Save"
+    # Non-empty enables generic saved-definition management in MenuMenu
+    # preferences (for example "project" or "job") using this noun.
+    saved_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +122,9 @@ class Adapter(Protocol):
     # Optional choice-action capability (checked dynamically by the UI):
     #   def choices(self, action_id: str) -> tuple[Choice, ...]: ...
     #   def invoke_choice(self, action_id: str, choice_id: str) -> Result: ...
+    # Optional form-action capability (checked dynamically by the UI):
+    #   def form_spec(self, action_id: str) -> FormSpec: ...
+    #   def invoke_form(self, action_id: str, values: Mapping[str, str]) -> Result: ...
 
 
 @dataclass(frozen=True)
