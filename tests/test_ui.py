@@ -272,8 +272,25 @@ class UiTests(unittest.TestCase):
         self.window.about_button.invoke()
         self.assertEqual(workspace.active, "about")
         page = workspace.tabs["about"].page
-        self.assertEqual(self.window.theme_button.cget("foreground"), "#d32f2f")
-        self.assertEqual(self.window.theme_button.cget("text"), "●")
+        # Original brand artwork replaces the old text-based logo.
+        self.assertEqual(self.window.about_logo_image.width(), 280)
+        self.assertEqual(self.window.about_logo_image.height(), 104)
+        self.assertTrue(self.window.about_logo_label.cget("image"))
+        self.assertFalse(any(isinstance(child, tk.Label) and child.cget("text") == "Menu"
+                             for child in page.winfo_children()))
+        # Antialiased red circle, no Unicode dot and no permanent rectangular border.
+        self.assertEqual(self.window.theme_dot_image.width(), 24)
+        self.assertEqual(self.window.theme_dot_image.height(), 24)
+        button = self.window.theme_button
+        self.assertEqual(button.cget("text"), "")
+        self.assertTrue(button.cget("image"))
+        self.assertEqual(int(button.cget("borderwidth")), 0)
+        self.assertEqual(str(button.cget("relief")), "flat")
+        self.assertGreaterEqual(int(button.cget("highlightthickness")), 2)
+        self.assertEqual(button.cget("background"), self.window.palette.bg)
+        self.assertEqual(button.cget("highlightbackground"), self.window.palette.bg)
+        self.assertEqual(button.cget("highlightcolor"), self.window.palette.accent)
+        self.assertTrue(button.cget("takefocus"))
         source = Path(self.temp.name) / "source.mp3"
         source.write_bytes(b"test fixture")
         with patch("menumenu.ui.filedialog.askopenfilename", return_value=str(source)) as choose, \
