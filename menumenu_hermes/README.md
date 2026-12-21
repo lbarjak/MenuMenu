@@ -1,10 +1,13 @@
-# MenuMenu for Hermes Agent — read-only integration
+# MenuMenu for Hermes Agent — local integration
 
-This sibling module is a read-only local integration for the installed
-[Hermes Agent](https://hermes-agent.nousresearch.com/docs) CLI/gateway. It uses
-the existing MenuMenu adapter contract, task-oriented command catalog, live search,
-personal panels and visual skins without changing `menumenu/`. No Hermes
-installation is required for the core or the simulator.
+This sibling module integrates the installed
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs) CLI/gateway with
+MenuMenu. Status and configuration inspection are read-only; the two model
+selection actions perform an explicit, confirmed, verified change to the
+**persistent default** in Hermes configuration. Running sessions are never
+switched or restarted. It uses the existing MenuMenu adapter contract,
+task-oriented command catalog, live search, personal panels and visual skins.
+No Hermes installation is required for the core or the simulator.
 
 ## What the adapter exposes
 
@@ -19,14 +22,17 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_gateway` | Gateway status | Gateway `status.gateway_state` (fallback `identify.state`), e.g. `Running`, `Draining`, `Starting`; `Stopped` when the gateway is offline. |
 | `hermes_active_agents` | Active agents | Gateway `status.active_agents` (a bounded non-negative integer). |
 | `hermes_session_model` | Live session model | Model of active **chat** work units reported by the read-only gateway `active-work` verb. `Multiple models` when concurrent chats use different models, `No active turn` when none are active, `Unavailable` when the gateway or verb is unavailable. It never falls back to the configured default. |
-| `hermes_default_model` | Default model (config) | Persistent configuration `model.default` (or legacy `model.model`) read with `hermes config get model --json`. |
+| `hermes_default_model` | Default model (config) | Persistent configuration `model.default` (or legacy `model.model`) read with `hermes config get model --json`. This is the **selected/configured** model for new sessions, not proof of the live session model. |
 | `hermes_provider` | Provider (config) | Persistent configuration `model.provider` from the same `model` document. |
 | `hermes_reasoning` | Reasoning (config) | Persistent configuration `agent.reasoning_effort` read with `hermes config get agent.reasoning_effort --json`; supports string values and the `{enabled, effort}` form (`Disabled` when disabled). |
 | `hermes_fallbacks` | Fallbacks (config) | Persistent fallback chain from `fallback_providers` and legacy `fallback_model`, merged and de-duplicated as `provider:model` entries. Empty is `None`; a long chain is shortened to fit 80 characters with `(+N more)`. |
 
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
-the active session model; the tests assert this explicitly.
+the active session model; the tests assert this explicitly. The model-selection
+dialog and its confirmation show the selected target (model + provider), the
+persistent-default scope, the currently loaded default/provider, and the live
+session model, keeping selected, effective and configuration state distinct.
 
 ### Actions
 
@@ -34,7 +40,9 @@ the active session model; the tests assert this explicitly.
 | --- | --- | --- | --- |
 | `hermes.refreshStatus` | Refresh gateway status | Control socket `identify` + `status` + `active-work` | Enabled while Hermes is available (binary or gateway). It re-queries the gateway immediately, bypasses the snapshot cache and reports the live state. It is also available when the CLI exists but the gateway is offline, where it reports that the gateway is not running. |
 | `hermes.checkVersion` | Check Hermes version | Fixed argv `hermes --version` | Enabled only when a usable Hermes executable exists. It runs the CLI once, refreshes the version cache and the indicator, and works while the gateway is offline. |
-| `hermes.refreshModels` | Refresh model configuration | Fixed read-only `hermes config get ... --json` probes | Enabled only when a usable Hermes executable exists. It starts a background, read-only refresh of the persistent model settings, returns `Refreshing model configuration...`, and publishes a completion notice (`Model configuration refreshed.` or `Model configuration refresh incomplete.`) through the application-neutral `Snapshot.notice` field; the UI replaces the pending message when that notice changes. It never selects or changes a model, provider or session. |
+| `hermes.refreshModels` | Refresh model configuration | Fixed read-only `hermes config get ... --json` probes | Enabled only when a usable Hermes executable exists. It starts a background, read-only refresh of the persistent model settings, returns `Refreshing model configuration...`, and publishes a completion notice (`Model configuration refreshed.` or `Model configuration refresh incomplete.`) through the application-neutral `Snapshot.notice` field; the UI replaces the pending message when that notice changes. |
+| `hermes.chooseDefaultModel` | Choose default model... | Generic choice action (`kind="choice"`) | Enabled only when the Hermes CLI exists. Opens a searchable provider/model selector populated from Hermes' local picker caches plus the current configured model, supports MenuMenu-managed favorites, confirms the selected model/provider and persistent-default scope, then applies and verifies `model.default`/`model.provider` in the background. Running sessions are not switched. |
+| `hermes.chooseFavoriteModel` | Use favorite model... | Generic choice action (`kind="choice"`, `favorites_only=true`) | Same as above, but offers only models starred in MenuMenu preferences. If no favorites are saved it reports that and makes no change. |
 
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
@@ -44,8 +52,66 @@ the gateway indicator shows `Stopped` and profile/active-agent/live-session valu
 show `Unavailable` (or `No active turn` when the gateway answered).
 
 The default task-oriented taxonomy has four top-level categories: **Status**,
-**Models**, **Gateway** and **Diagnostics**. All three actions are placed twice;
-**Refresh model configuration** appears under **Models** and **Status**.
+**Models**, **Gateway** and **Diagnostics**. **Models** contains **Refresh model
+configuration**, **Choose default model...** and **Use favorite model...** together
+with the five model state fields; **Status**, **Gateway** and **Diagnostics** keep
+their related actions and state fields.
+
+## Model selection and favorites
+
+### Supported interfaces verified in Hermes v1.0.4
+
+- Persistent default: `hermes config set model.default <model>` and
+  `hermes config set model.provider <provider>` are supported non-interactive CLI
+  commands. `hermes config get model --json` reads the result back and masks
+  credential-shaped values. The interactive `hermes model` command is TTY-only and
+  in v1.0.4 accepts only `--refresh`/OAuth options, no model/provider arguments, so
+  it cannot be driven by a fixed non-interactive action.
+- Provider/model inventory: the canonical gateway `model.options` RPC and HTTP
+  `/api/model/options` require a ticketed WebSocket/API-key session, and there is
+  no non-interactive CLI list command in v1.0.4. The adapter therefore reads two
+  local, read-only Hermes picker caches defensively:
+  `$HERMES_HOME/cache/model_catalog.json` (curated provider/model IDs) and
+  `$HERMES_HOME/provider_models_cache.json` (cached provider model lists), plus
+  the currently configured model/provider. Only provider slugs and model IDs are
+  retained; malformed, oversized, non-regular or non-owned files are ignored.
+  No network requests or credential reads are performed, and `--refresh` is never
+  invoked. If the caches are absent, the current configured model remains a
+  choice; favorites saved in MenuMenu remain available independently.
+- Session-scoped switching: Hermes exposes `config.set model` / session mutation
+  RPCs and `/model` over the ticketed gateway WebSocket, and slash commands inside
+  a TUI session. A reliable target requires a session ticket, session identity and
+  risk handling around active work. MenuMenu does not implement this interface
+  yet; the two model actions change only the persistent default for new sessions.
+  No simulated success or silent session switch is performed.
+
+### Selection, confirmation and verification
+
+`hermes.chooseDefaultModel` returns `Choice` objects whose ID encodes a
+validated provider/model pair, whose label is the model ID, whose group is the
+provider, and whose detail states the scope and current effective/config state.
+MenuMenu renders a generic searchable selection dialog (search matches model,
+provider/group and choice ID), keeps favorites first, and stores favorites in
+MenuMenu preferences only as `favorite_choices` keyed by adapter ID (at most 100
+entries, each bounded and sanitized). Toggling a favorite never changes Hermes
+configuration. Personal panels and future adapters can reuse the same generic
+choice capability (`Action.kind = "choice"`, optional `favorites_only`,
+`Adapter.choices(action_id)` and `Adapter.invoke_choice(action_id, choice_id)`).
+
+After selection, a generic confirmation dialog shows the action, selected model,
+provider/group and adapter-supplied detail including the persistent-default scope.
+Only after confirmation does the adapter start the background change. It validates
+the choice token syntax, reads the current model block with
+`hermes config get model --json`, refuses provider changes when endpoint-bound
+credentials (`api_key`, `key_env`, `api_key_env`) are present, sets
+`model.provider` first when needed, checks that Hermes cleared an old provider
+route (`base_url`/`api_mode`) and rolls back if a previous endpoint would remain,
+then sets `model.default`. It verifies the resulting configuration by reading it
+back before publishing `Default model set to ... and verified. Running sessions
+were not changed.`; failures publish a bounded failure notice and best-effort
+rollback. Every `config set` runs without a shell on a daemon background thread
+with bounded time and output; the GUI thread is never blocked. No inference
+request is started by selection or verification.
 
 ## Local interface used
 
@@ -78,8 +144,8 @@ The default task-oriented taxonomy has four top-level categories: **Status**,
 
 ### Fixed CLI allowlist
 
-CLI actions are declared in `commands.json`; only `hermes.checkVersion` carries an
-argv: `["--version"]`. Model configuration uses four fixed, read-only probes
+CLI actions are declared in `commands.json`. `hermes.checkVersion` carries the
+fixed argv `["--version"]`. Model configuration uses four fixed, read-only probes
 defined in `menumenu_hermes/adapter.py`:
 
 ```
@@ -89,21 +155,25 @@ hermes config get fallback_providers --json
 hermes config get fallback_model --json
 ```
 
-The adapter resolves the executable from the optional `binary` constructor
-argument, otherwise `HERMES_BIN`, otherwise `shutil.which("hermes")`. It does not
-use a shell (`subprocess.Popen(..., shell=False)`), runs fixed argv tuples
-unchanged, passes no user input, and bounds time and captured output. The version
-probe keeps `COMMAND_TIMEOUT = 2.0` s; the model probes run only on a background
-thread with `MODEL_COMMAND_TIMEOUT = 6.0` s each and the shared
-`MAX_COMMAND_OUTPUT = 64 KiB` cap (process killed on overflow). ANSI escapes and
-control characters are stripped.
+The two confirmed selection actions additionally run fixed-shape `hermes config
+set model.default <value>`, `hermes config set model.provider <value>` and, only
+for rollback of an unchanged pre-existing value, `model.base_url`/`model.api_mode`.
+Values come from validated provider/model tokens or previously read non-secret
+route values, never arbitrary text or panel bindings. No shell is used
+(`subprocess.Popen(..., shell=False)`); every command has bounded time and output.
+If an explicit `hermes_home` is supplied, child processes receive matching
+`HERMES_HOME` so isolated profiles and tests never touch the real profile. The
+version probe keeps `COMMAND_TIMEOUT = 2.0` s; model probes and config writes use
+`MODEL_COMMAND_TIMEOUT = 6.0` s each with the shared `MAX_COMMAND_OUTPUT = 64 KiB`
+cap (process killed on overflow). ANSI escapes and control characters are stripped.
 
 Model probe output is parsed as JSON and only whitelisted fields are retained:
 `model.default`/`model.model`, `model.provider`, the reasoning value, and each
 fallback entry's `provider` and `model`. `base_url`, API keys and all other fields
-are ignored even if present in the payload. A non-zero exit is treated as
+are discarded from display; `base_url`/`api_mode` are inspected only in memory to
+guard provider changes and rollback. A non-zero exit is treated as
 `Config key not set` only when that exact message is on stderr; other failures
-become `Unavailable`. Nothing from model probe output is exposed as raw text.
+become `Unavailable`. Nothing from probe output is exposed as raw text.
 
 ### Caching and background loading
 
@@ -120,76 +190,15 @@ become `Unavailable`. Nothing from model probe output is exposed as raw text.
   model configuration** forces a fresh background load while keeping the previous
   values visible until the new result arrives. `auto_refresh_models=False` disables
   automatic loading; the explicit action still works.
+- A pending model default change runs on its own daemon worker, publishes an
+  `Applying default model ... and verifying...` notice, rejects concurrent
+  model changes, prevents an older background refresh from overwriting its result,
+  and publishes a final verified success or failure notice. Notices are surfaced
+  generically by the UI only while the previous notice is still shown.
 - Measured on the installed Hermes v1.0.4 (2026-12-21): each `config get --json`
   probe starts a fresh CLI process (roughly 2–2.5 s cold, about 2.6 s when four
   probes run in parallel); the full background load from an initial snapshot took
   about 3.3 s while the socket/version snapshot returned immediately.
-
-## Model management: implemented state and limits
-
-Implemented as reliable read-only queries:
-
-- **Live session model** — from `active-work` chat units only, with explicit
-  `No active turn` / `Multiple models` / `Unavailable` states.
-- **Default configured model** and **configured provider** — from `config get model`.
-- **Reasoning level** — from `config get agent.reasoning_effort` (configured global
-  value; shown as `Disabled` for the object disable form).
-- **Fallback models** — from `fallback_providers` plus legacy `fallback_model`,
-  merged, de-duplicated and summarized.
-
-Evaluated and intentionally not implemented in this read-only phase:
-
-- **Available models** — there is no supported, non-interactive, local read-only
-  query for the available model catalog. `hermes model` is an interactive picker;
-  the gateway `model.options` RPC and HTTP `/api/model/options` need a ticketed
-  WebSocket/API-key session; `/v1/models` belongs to the optional API server and
-  needs `API_SERVER_KEY`; provider catalogs may require network access. The adapter
-  starts no network requests and uses no credentials, so these are not exposed.
-- **Model switching (persistent)** — `hermes model`, `hermes fallback add/remove`
-  and `hermes config set` write configuration; `hermes model` may fetch provider
-  catalogs and requires a terminal picker. Silently invoking them from an
-  action would violate the read-only, no-unconfirmed-change requirement.
-- **Live-session model switching / live reasoning** — the gateway exposes
-  session-scoped mutation RPCs and the session slash commands `/model` and
-  `/reasoning`; reaching them requires session tickets and WebSocket RPC (or
-  writing into a running session), both excluded here. The live provider and live
-  reasoning overrides are therefore not verifiable through the read-only control
-  socket; only configured values are shown and labelled as configuration.
-
-The configured provider/reasoning may differ from the effective live session:
-provider resolution can depend on environment/auth state, reasoning can be
-overridden per model by `agent.reasoning_overrides` and per session by `/reasoning`.
-The labels and documentation state this distinction rather than claiming the
-configured values are live state.
-
-## Proposal: application-neutral selection actions (not implemented)
-
-Supporting model selection later should not add Hermes-specific behavior to the
-core. A generic adapter capability would keep MenuMenu application-neutral:
-
-```python
-@dataclass(frozen=True)
-class Choice:
-    id: str
-    label: str
-    detail: str = ""
-    enabled: bool = True
-
-class ChoiceAction(Protocol):
-    # Existing Action metadata gains optional kind="choice" and parameters.
-    def choices(self, action_id: str) -> tuple[Choice, ...]: ...
-    def invoke_choice(self, action_id: str, choice_id: str) -> Result: ...
-```
-
-The core would render a generic selection dialog (and optional confirmation for
-state-changing choices) whenever an action declares itself as a choice action;
-the adapter supplies the current choices from whatever source it supports. The
-catalog stays a fixed list of canonical action IDs, personal panels keep binding
-to action IDs, availability rules remain unchanged, and confirmations can state
-the concrete target selected by the user. A Hermes adapter could then use this
-for a future native `hermes model` launcher or a confirmed RPC-backed session
-model switch without any Hermes logic in `menumenu/`. This is a proposal only; no
-core contract change is included in this task.
 
 ## Evaluated but excluded: Prompt budget and Doctor
 
@@ -202,10 +211,9 @@ before being excluded:
 | `hermes prompt-size --json` | ≈6.83 s | 15,836 bytes JSON | Excluded: far longer than the synchronous Tk invocation budget; the window would freeze for several seconds. Revisit only with a non-blocking invocation design. |
 | `hermes doctor` | ≈14.96 s (exit 1 in this environment) | 5,968 bytes formatted report | Excluded: long runtime, long multi-line output that does not fit the status-bar `Result.message` contract, and human-formatted output that cannot be safely summarized without parsing. |
 
-The control-socket status path is the fast alternative for the useful subset of
-doctor-style gateway state. Model configuration probes were also excluded from the
-synchronous path because each CLI startup is roughly 2–2.5 s; they run in the
-background loader described above instead.
+Model configuration probes were also excluded from the synchronous path because
+each CLI startup is roughly 2–2.5 s; they run in the background loader described
+above instead.
 
 ## Try it
 
@@ -217,50 +225,63 @@ python3 -m menumenu
 
 On Home, select **Hermes Agent**. The **Status overview** tree page shows all nine
 fields; the default task-oriented taxonomy places **Check Hermes version**,
-**Refresh gateway status** and **Refresh model configuration** under **Status**,
-**Models**, **Gateway** and **Diagnostics**. Each action declares its relevant
-state fields through the adapter-neutral `Action.related_state_fields` metadata,
-so category and action pages show the matching compact label/value rows together
-with their actions: **Models** shows all five model values with **Refresh model
-configuration**, and **Gateway** shows the four gateway fields with **Refresh
-gateway status**. Multiple placements of the same action repeat its state fields
-on each page. The catalog's **Edit command catalog...**, live **Search commands**
-field, personal panels and skins work as for any registered adapter. Personal
-panels retain their card styling and can bind controls to all nine indicator IDs
-and the three action IDs above.
+**Refresh gateway status**, **Refresh model configuration**, **Choose default
+model...** and **Use favorite model...** under **Status**, **Models**, **Gateway**
+and **Diagnostics**. Each action declares its relevant state fields through the
+adapter-neutral `Action.related_state_fields` metadata, so category and action
+pages show the matching compact label/value rows together with their actions:
+**Models** shows all five model values with the model actions, and **Gateway**
+shows the four gateway fields with **Refresh gateway status**. Multiple placements
+of the same action repeat its state fields on each page. The catalog's **Edit
+command catalog...**, live **Search commands** field, personal panels and skins
+work as for any registered adapter. Personal panels retain their card styling and
+can bind controls to all nine indicator IDs and all action IDs.
 
 Without Hermes installed the catalog remains visible and every action is disabled.
 
 ## Scope and limitations
 
-- Read-only by design: no prompt submission, session transcript access, session
-  tickets, WebSocket RPC, gateway start/stop/restart, model selection, configuration
-  writes or arbitrary command execution. No paid model requests are started.
+- Read-only status/config inspection; the only writes are the explicitly
+  confirmed persistent-default model changes (`model.default`, and `model.provider`
+  when safe), followed by verification. No prompt submission, session transcript
+  access, session tickets, WebSocket RPC, gateway start/stop/restart, running-session
+  model switching, fallback mutation, reasoning writes or arbitrary command
+  execution. No paid model requests are started.
 - No session content, `.env`, `config.yaml` raw text or credential values are read
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
+  Provider changes are refused when inline/endpoint-bound credentials are present.
+- Session model switching is intentionally not implemented in HERMES-004; see the
+  verified interface notes above. The live provider/reasoning may differ from
+  configured values and are not inferred.
 - One local profile is inspected at a time: `HERMES_HOME` (default `~/.hermes`).
   Named profiles can be targeted by launching MenuMenu with a different
-  `HERMES_HOME`.
+  `HERMES_HOME`; explicit `hermes_home` constructor values are forwarded to CLI
+  subprocesses.
 - Gateway and version probes run synchronously inside `snapshot()`/`invoke()` as
-  required by the current MenuMenu adapter contract; model configuration avoids
-  this by using a bounded background worker inside the adapter. Long-running
-  commands remain excluded.
+  required by the current MenuMenu adapter contract; model configuration loading
+  and model default changes use bounded background workers inside the adapter.
 - The control-socket protocol is implemented defensively for protocol version 1.
   A future Hermes protocol change is rejected (gateway shows `Stopped`) rather than
-  guessed at, while the CLI version and model actions continue to work.
-- Available models and model switching remain future work, as described above.
+  guessed at, while CLI version and model actions continue to work.
+- Available model inventory comes from local Hermes picker caches plus current
+  configuration and MenuMenu favorites, not a live network catalog refresh.
 - This module is an experimental prototype integration, consistent with MenuMenu
   0.2.0; no production plugin discovery or transport layer is introduced.
 
 ## Tests
 
-`tests/test_hermes.py` uses a temporary `HERMES_HOME`, a fake Unix-socket gateway
-server and a fake `hermes` executable. It covers catalog/taxonomy availability,
-runtime binding, offline CLI-only actions, fixed argv (including no shell), version
-parsing, caching, timeout and output caps, socket permission/ownership checks,
-pointer fallback, malformed protocol responses, status states, hanging sockets,
-background model configuration loading, credential-free parsing, refresh actions,
-reasoning forms, fallback merge/truncation, live-session model states from
-`active-work`, and a graphical catalog/personal-panel smoke test. No real Hermes
-process is started by the tests.
+`tests/test_hermes.py` uses a temporary `HERMES_HOME`, fake Unix-socket gateway,
+fake `hermes` executable and read-only fixture caches. It covers catalog/taxonomy
+availability, runtime binding, offline CLI-only actions, fixed argv (including no
+shell), version parsing, caching, timeout and output caps, socket
+permission/ownership checks, pointer fallback, malformed protocol responses,
+status states, hanging sockets, background model configuration loading,
+credential-free parsing, refresh actions, reasoning forms, fallback
+merge/truncation, live-session model states from `active-work`, searchable choice
+inventory, same-provider and provider changes, stale-route detection and rollback,
+failure rollback, refusal with endpoint-bound credentials, invalid choices,
+MenuMenu favorites, generic choice dialog/confirmation behavior, personal-panel
+choice invocation, and a graphical catalog/personal-panel smoke test. Model
+changes were also exercised manually against a disposable `HERMES_HOME` profile
+with the real Hermes CLI; no paid inference request was made.

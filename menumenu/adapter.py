@@ -18,6 +18,21 @@ class Action:
     # action pages. Presentation metadata only; all IDs still come from the
     # adapter's declared Catalog.state_fields.
     related_state_fields: tuple[str, ...] = ()
+    # Optional generic capability marker. "action" invokes Adapter.invoke(id);
+    # "choice" opens a searchable selection dialog backed by Adapter.choices()
+    # and Adapter.invoke_choice(id, choice_id).
+    kind: str = "action"
+    favorites_only: bool = False  # Choice pages may be restricted to user favorites.
+
+
+@dataclass(frozen=True)
+class Choice:
+    """One selectable target for a generic choice action."""
+
+    id: str
+    label: str
+    detail: str = ""
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,9 @@ class Adapter(Protocol):
     def catalog(self) -> Catalog: ...
     def snapshot(self) -> Snapshot: ...
     def invoke(self, action_id: str) -> Result: ...
+    # Optional choice-action capability (checked dynamically by the UI):
+    #   def choices(self, action_id: str) -> tuple[Choice, ...]: ...
+    #   def invoke_choice(self, action_id: str, choice_id: str) -> Result: ...
 
 
 @dataclass(frozen=True)

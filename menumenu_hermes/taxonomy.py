@@ -17,6 +17,8 @@ _PLACEMENTS = [
     ("p-refresh-status-gateway", "hermes-gateway", "hermes.refreshStatus"),
     ("p-refresh-models-models", "hermes-models", "hermes.refreshModels"),
     ("p-refresh-models-status", "hermes-status", "hermes.refreshModels"),
+    ("p-choose-default-models", "hermes-models", "hermes.chooseDefaultModel"),
+    ("p-choose-favorite-models", "hermes-models", "hermes.chooseFavoriteModel"),
 ]
 
 HERMES_TAXONOMY = {

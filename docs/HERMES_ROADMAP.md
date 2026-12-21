@@ -9,6 +9,7 @@ MenuMenu is a configurable companion control panel, not a replacement for the He
 - HERMES-001: [interface assessment and inventory](assessments/HERMES-001.md).
 - HERMES-002: first read-only Hermes adapter, status and version.
 - HERMES-003: read-only model configuration, live active-work model, compact status rows, related state fields displayed alongside actions, and background completion feedback.
+- HERMES-004: searchable provider/model selection, MenuMenu-managed favorites, confirmed and verified persistent default model changes; session-scoped switching remains a documented limitation.
 
 ## Approved development sequence
 

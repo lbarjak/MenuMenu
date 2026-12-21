@@ -18,7 +18,8 @@ from menumenu.model import Control, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.taxonomy import default_taxonomy
 from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TRANSPORT,
-                                     CONTROL_ACTION, MODEL_STATE_IDS, MODELS_ACTION,
+                                     CHOICE_ACTIONS, CHOOSE_ACTION, CONTROL_ACTION,
+                                     FAVORITE_ACTION, MODEL_STATE_IDS, MODELS_ACTION,
                                      SNAPSHOT_TTL, STATE_FIELDS, VERSION_ACTION, HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
@@ -177,6 +178,64 @@ def wait_for_model_worker(adapter: HermesAdapter, timeout: float = 5.0) -> None:
             raise AssertionError("Model configuration worker did not finish.")
 
 
+def wait_for_apply(adapter: HermesAdapter, timeout: float = 5.0) -> None:
+    thread = adapter._apply_thread
+    if thread is not None:
+        thread.join(timeout)
+        if thread.is_alive():
+            raise AssertionError("Model apply worker did not finish.")
+
+
+SELECTION_SCRIPT = """
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(LOG).open("a", encoding="utf-8") as stream:
+    stream.write(json.dumps(args) + "\\n")
+state_path = Path(STATE)
+behavior_path = Path(BEHAVIOR)
+state = json.loads(state_path.read_text(encoding="utf-8"))
+behavior = json.loads(behavior_path.read_text(encoding="utf-8")) if behavior_path.exists() else {}
+if args == ["--version"]:
+    print("Hermes Agent v9.9.9 (test)")
+    sys.exit(0)
+if args == ["config", "get", "model", "--json"]:
+    print(json.dumps(state))
+    sys.exit(0)
+if args == ["config", "get", "agent.reasoning_effort", "--json"]:
+    print(json.dumps("medium"))
+    sys.exit(0)
+if args == ["config", "get", "fallback_providers", "--json"]:
+    print("[]")
+    sys.exit(0)
+if args == ["config", "get", "fallback_model", "--json"]:
+    sys.stderr.write("Config key not set: fallback_model\\n")
+    sys.exit(1)
+if len(args) == 4 and args[0] == "config" and args[1] == "set":
+    key, value = args[2], args[3]
+    if behavior.get("fail_key") == key:
+        sys.stderr.write("simulated failure\\n")
+        sys.exit(1)
+    if key == "model.default":
+        state["default"] = value
+    elif key == "model.provider":
+        old = state.get("provider")
+        state["provider"] = value
+        if old and old.lower() != value.lower() and not behavior.get("keep_route"):
+            base = state.get("base_url")
+            if isinstance(base, str) and base.startswith("https://openrouter.ai"):
+                state.pop("base_url", None)
+                state.pop("api_mode", None)
+    elif key in ("model.base_url", "model.api_mode"):
+        state[key.split(".", 1)[1]] = value
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    print("Set " + key + " in test config")
+    sys.exit(0)
+sys.stderr.write("unexpected arguments\\n")
+sys.exit(2)
+"""
+
+
 MODEL_RESPONSE_SCRIPT = """
 import json, sys, time
 from pathlib import Path
@@ -229,9 +288,14 @@ class HermesCatalogTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 3)
+        self.assertEqual(len(ACTIONS), 5)
         self.assertEqual({action.id for action in catalog.actions},
-                         {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION})
+                         {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
+                          CHOOSE_ACTION, FAVORITE_ACTION})
+        self.assertEqual({action.id for action in catalog.actions if action.kind == "choice"},
+                         {CHOOSE_ACTION, FAVORITE_ACTION})
+        favorite_action = next(action for action in catalog.actions if action.id == FAVORITE_ACTION)
+        self.assertTrue(favorite_action.favorites_only)
         self.assertTrue(all(action.category for action in catalog.actions))
         self.assertEqual([field.id for field in catalog.state_fields],
                          ["hermes_version", "hermes_profile", "hermes_gateway",
@@ -239,10 +303,13 @@ class HermesCatalogTests(unittest.TestCase):
                           "hermes_provider", "hermes_reasoning", "hermes_fallbacks"])
         taxonomy = default_taxonomy(catalog)
         self.assertEqual(len(taxonomy.categories), 4)
-        self.assertEqual(len(taxonomy.placements), 6)
+        self.assertEqual(len(taxonomy.placements), 8)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
-        for action_id in ACTION_IDS:
+        for action_id in (CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION):
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
+        for action_id in (CHOOSE_ACTION, FAVORITE_ACTION):
+            self.assertEqual({p.category_id for p in taxonomy.placements_for(action_id)},
+                             {"hermes-models"})
         self.assertEqual(taxonomy.path("hermes-gateway"), ("Gateway",))
         self.assertEqual(taxonomy.path("hermes-models"), ("Models",))
         self.assertEqual({p.category_id for p in taxonomy.placements_for(MODELS_ACTION)},
@@ -262,9 +329,12 @@ class HermesCatalogTests(unittest.TestCase):
 
     def test_manifest_is_a_fixed_argv_allowlist(self):
         self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",),
-                                       MODELS_ACTION: None})
+                                       MODELS_ACTION: None, CHOOSE_ACTION: None,
+                                       FAVORITE_ACTION: None})
         self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
-                                            MODELS_ACTION: "model_config"})
+                                            MODELS_ACTION: "model_config",
+                                            CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice"})
+        self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
         self.assertEqual(len(STATE_FIELDS), 9)
 
@@ -307,7 +377,8 @@ class HermesCliTests(unittest.TestCase):
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
         self.assertEqual(snapshot.enabled, frozenset({VERSION_ACTION, CONTROL_ACTION,
-                                                      MODELS_ACTION}))
+                                                      MODELS_ACTION, CHOOSE_ACTION,
+                                                      FAVORITE_ACTION}))
         self.assertEqual(snapshot.connection_label, "Hermes CLI available — gateway offline")
         self.assertEqual(snapshot.values, {
             "hermes_version": "9.9.9", "hermes_profile": "Unavailable",
@@ -489,7 +560,8 @@ class HermesGatewayTests(unittest.TestCase):
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION,
-                                                            MODELS_ACTION}))
+                                                            MODELS_ACTION, CHOOSE_ACTION,
+                                                            FAVORITE_ACTION}))
             self.assertEqual(snapshot.values["hermes_version"], "1.2.3")
             self.assertTrue(adapter.invoke(VERSION_ACTION).ok)
             self.assertEqual(adapter.invoke(VERSION_ACTION).message, "Hermes 9.9.9")
@@ -686,7 +758,8 @@ class HermesModelTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
         first = adapter.snapshot()
         self.assertTrue(first.connected)
-        self.assertEqual(first.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION}))
+        self.assertEqual(first.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
+                                                   CHOOSE_ACTION, FAVORITE_ACTION}))
         self.assertEqual(first.connection_label, "Hermes CLI available — gateway offline")
         values = wait_for_models(adapter)
         self.assertEqual(values["hermes_default_model"], "default/model")
@@ -848,6 +921,176 @@ class HermesModelTests(unittest.TestCase):
             self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
 
 
+class HermesSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.missing_binary = self.root / "missing" / "hermes"
+        self.log = self.root / "selection-argv.log"
+        self.state_file = self.root / "config-state.json"
+        self.behavior_file = self.root / "behavior.json"
+        self.initial_state = {
+            "default": "old/model",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_mode": "chat_completions",
+        }
+        self.write_state(self.initial_state)
+        self.binary = make_fake_hermes(self.root, (
+            SELECTION_SCRIPT
+            .replace("LOG", repr(str(self.log)))
+            .replace("STATE", repr(str(self.state_file)))
+            .replace("BEHAVIOR", repr(str(self.behavior_file)))
+        ))
+
+    def write_state(self, state):
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    def read_state(self):
+        return json.loads(self.state_file.read_text(encoding="utf-8"))
+
+    def write_behavior(self, behavior):
+        self.behavior_file.write_text(json.dumps(behavior), encoding="utf-8")
+
+    def log_args(self):
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    @staticmethod
+    def choice_id(provider, model):
+        return json.dumps([provider, model], separators=(",", ":"))
+
+    def test_choices_use_local_inventory_current_config_and_scope_detail(self):
+        cache = self.home / "cache"
+        cache.mkdir(mode=0o700)
+        (cache / "model_catalog.json").write_text(json.dumps({
+            "version": 1,
+            "providers": {
+                "openrouter": {"models": [{"id": "a/model1"}, {"id": "b/model2"}]},
+                "nous": {"models": [{"id": "n/model"}]},
+            },
+        }), encoding="utf-8")
+        (self.home / "provider_models_cache.json").write_text(json.dumps({
+            "openrouter": {"models": ["live/model"]},
+        }), encoding="utf-8")
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        wait_for_models(adapter)
+        choices = adapter.choices(CHOOSE_ACTION)
+        pairs = {(choice.group, choice.label) for choice in choices}
+        self.assertIn(("openrouter", "a/model1"), pairs)
+        self.assertIn(("openrouter", "live/model"), pairs)
+        self.assertIn(("nous", "n/model"), pairs)
+        self.assertIn(("openrouter", "old/model"), pairs)
+        sample = next(choice for choice in choices if choice.label == "a/model1")
+        self.assertIn("Scope: persistent default", sample.detail)
+        self.assertIn("Current default: old/model (openrouter)", sample.detail)
+        self.assertIn("Running sessions are not changed", sample.detail)
+        self.assertEqual(adapter.choices(MODELS_ACTION), ())
+        self.assertEqual(adapter.choices(FAVORITE_ACTION), choices)
+
+    def test_same_provider_default_change_is_verified_and_preserves_route(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        result = adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("openrouter", "new/model"))
+        self.assertTrue(result.ok)
+        self.assertIn("Applying default model new/model (openrouter)", result.message)
+        self.assertNotIn("set to", result.message)
+        wait_for_apply(adapter)
+        state = self.read_state()
+        self.assertEqual(state["default"], "new/model")
+        self.assertEqual(state["provider"], "openrouter")
+        self.assertEqual(state["base_url"], self.initial_state["base_url"])
+        self.assertEqual(state["api_mode"], self.initial_state["api_mode"])
+        snapshot = adapter.snapshot()
+        self.assertEqual(snapshot.values["hermes_default_model"], "new/model")
+        self.assertEqual(snapshot.values["hermes_provider"], "openrouter")
+        self.assertTrue(snapshot.notice.startswith(
+            "Default model set to new/model (openrouter) and verified."))
+        sets = [args for args in self.log_args() if args[:3] == ["config", "set", "model.default"]]
+        self.assertEqual(sets, [["config", "set", "model.default", "new/model"]])
+
+    def test_provider_change_clears_route_and_verifies(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        state = self.read_state()
+        self.assertEqual(state["default"], "n/model")
+        self.assertEqual(state["provider"], "nous")
+        self.assertNotIn("base_url", state)
+        self.assertNotIn("api_mode", state)
+        self.assertIn("verified", adapter.snapshot().notice)
+        set_calls = [args for args in self.log_args() if args[:2] == ["config", "set"]]
+        self.assertEqual(set_calls, [
+            ["config", "set", "model.provider", "nous"],
+            ["config", "set", "model.default", "n/model"],
+        ])
+
+    def test_stale_route_is_detected_and_restored(self):
+        state = dict(self.initial_state, base_url="https://private.example/v1")
+        self.write_state(state)
+        self.write_behavior({"keep_route": True})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), state)
+        notice = adapter.snapshot().notice
+        self.assertIn("Model change failed: previous endpoint would remain active", notice)
+        self.assertIn("restored", notice)
+
+    def test_provider_change_with_inline_credentials_is_refused(self):
+        state = dict(self.initial_state, api_key="dummy-secret-value")
+        self.write_state(state)
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), state)
+        notice = adapter.snapshot().notice
+        self.assertIn("endpoint-bound credentials", notice)
+        self.assertNotIn("dummy-secret-value", notice)
+        self.assertFalse(any(args[:2] == ["config", "set"] for args in self.log_args()))
+
+    def test_failed_default_change_rolls_back_provider_and_route(self):
+        self.write_behavior({"fail_key": "model.default"})
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("nous", "n/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), self.initial_state)
+        notice = adapter.snapshot().notice
+        self.assertIn("Model change failed: default model set failed", notice)
+        self.assertIn("restored", notice)
+
+    def test_already_selected_model_needs_no_config_write(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        adapter.invoke_choice(CHOOSE_ACTION, self.choice_id("openrouter", "old/model"))
+        wait_for_apply(adapter)
+        self.assertEqual(self.read_state(), self.initial_state)
+        self.assertEqual(adapter.snapshot().notice,
+                         "Default model is already old/model (openrouter).")
+        self.assertFalse(any(args[:2] == ["config", "set"] for args in self.log_args()))
+
+    def test_invalid_choice_and_missing_binary_are_rejected(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        for bad in ("not-json", "[]", json.dumps(["-bad", "model"]),
+                    json.dumps(["provider", "bad model"]), json.dumps(["only-one"])):
+            result = adapter.invoke_choice(CHOOSE_ACTION, bad)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.message, "Invalid model selection.")
+        self.assertFalse(adapter.invoke(CHOOSE_ACTION).ok)
+        missing = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                auto_refresh_models=False)
+        result = missing.invoke_choice(FAVORITE_ACTION, self.choice_id("openrouter", "old/model"))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, "Hermes CLI is unavailable.")
+
+
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
 class HermesGuiTests(unittest.TestCase):
     def setUp(self):
@@ -947,8 +1190,10 @@ class HermesGuiTests(unittest.TestCase):
             models_key = window.workspace.active
             models_panel, models_widgets = window.catalog_views[models_key]
             self.assertEqual([control.binding for control in models_panel.groups[0].controls],
-                             [MODELS_ACTION, *model_fields])
+                             [MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION, *model_fields])
             self.assertTrue(models_widgets["p-refresh-models-models"].instate(["disabled"]))
+            self.assertTrue(models_widgets["p-choose-default-models"].instate(["disabled"]))
+            self.assertTrue(models_widgets["p-choose-favorite-models"].instate(["disabled"]))
             self.assertEqual(models_widgets["indicator:hermes_session_model"].cget("text"),
                              "No active turn")
             self.assertEqual(models_widgets["indicator:hermes_default_model"].cget("text"),

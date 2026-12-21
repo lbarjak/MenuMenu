@@ -29,5 +29,30 @@
                              "hermes_reasoning", "hermes_fallbacks"],
     "transport": "model_config",
     "argv": []
+  },
+  {
+    "id": "hermes.chooseDefaultModel",
+    "label": "Choose default model...",
+    "category": ["Hermes Agent", "Models"],
+    "note": "Search available provider/model pairs from Hermes' local picker caches, mark favorites in MenuMenu preferences, confirm the selected model and persistent-default scope, then update and verify Hermes configuration. Running sessions are not switched.",
+    "related_actions": ["hermes.refreshModels"],
+    "related_state_fields": ["hermes_session_model", "hermes_default_model", "hermes_provider",
+                             "hermes_reasoning", "hermes_fallbacks"],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.chooseFavoriteModel",
+    "label": "Use favorite model...",
+    "category": ["Hermes Agent", "Models"],
+    "note": "Quick access to models starred in MenuMenu preferences. Selecting a favorite confirms the target and persistent-default scope, then updates and verifies Hermes configuration. Running sessions are not switched.",
+    "related_actions": ["hermes.chooseDefaultModel"],
+    "related_state_fields": ["hermes_session_model", "hermes_default_model", "hermes_provider",
+                             "hermes_reasoning", "hermes_fallbacks"],
+    "kind": "choice",
+    "favorites_only": true,
+    "transport": "choice",
+    "argv": []
   }
 ]

@@ -36,6 +36,12 @@ The runtime checks both the catalog and snapshot before invoking. The adapter mu
 
 Actions may carry optional `related_state_fields` metadata naming declared state field IDs. Catalog category and action pages render those fields together with the associated actions using the compact label/value rows; the rule is adapter-neutral and the same action may appear in several taxonomy placements. Unknown field IDs are ignored, duplicate fields are shown once, and an adapter that declares no related state fields keeps the existing action-only pages. Personal panels keep their own card layout.
 
+### Choice actions and favorites
+
+An `Action` may declare `kind="choice"`. The UI then opens a generic searchable selection dialog instead of calling `Adapter.invoke(action_id)` directly. The adapter optionally supplies `choices(action_id) -> tuple[Choice, ...]` and performs the confirmed selection through `invoke_choice(action_id, choice_id) -> Result`. `Choice` carries an opaque stable ID, label, detail and optional group; the core validates and displays them, deduplicates IDs and shows the selected label/group/detail in a confirmation dialog before invoking. `favorites_only=True` restricts a choice action to user favorites.
+
+Favorites are MenuMenu user preferences stored under `favorite_choices` by adapter ID (bounded and sanitized, never adapter configuration or extra permissions). The dialog lets users mark or unmark choices, sorts favorites first and preserves saved favorite metadata so quick-access favorites remain available if an adapter's current inventory is temporarily empty. Choice actions work in catalog pages and personal panels; adapters that do not declare choice actions or methods remain unchanged.
+
 Future external protocol proposals should preserve the contract while supporting asynchronous state updates, request IDs, errors, timeouts, version negotiation, and explicit local authentication. Expose only declared capabilities; imported layouts must never cause execution on load. Local IPC should be preferred initially. No LAN exposure by default.
 
 ## Future capability: Show me (deferred design requirement)

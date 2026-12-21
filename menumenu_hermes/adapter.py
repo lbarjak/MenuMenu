@@ -1,9 +1,11 @@
-"""Hermes Agent adapter. Read-only local discovery, CLI probes and model configuration.
+"""Hermes Agent adapter: read-only status probes plus explicit model selection.
 
-The adapter never starts the gateway, never mints session tickets and never uses
-WebSocket RPC or gateway mutations. The gateway socket contributes only the
-read-only ``identify``, ``status`` and ``active-work`` verbs; the CLI contributes
-only the fixed probes declared in ``commands.json`` and ``MODEL_PROBES``.
+The adapter never starts the gateway and never uses WebSocket RPC. Gateway state
+comes only from the read-only ``identify``, ``status`` and ``active-work``
+control-socket verbs. Model configuration reads use fixed allowlisted CLI
+probes; confirmed model-selection choices update only the persistent default in
+Hermes configuration on a background worker and verify the result. Running
+sessions are never switched.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from menumenu.adapter import Action, Catalog, Result, Snapshot, StateField
+from menumenu.adapter import Action, Catalog, Choice, Result, Snapshot, StateField
 from menumenu_hermes.taxonomy import HERMES_TAXONOMY
 
 ADAPTER_ID = "hermes"
@@ -41,6 +43,13 @@ MAX_FALLBACK_TEXT = 80
 CONTROL_ACTION = "hermes.refreshStatus"
 VERSION_ACTION = "hermes.checkVersion"
 MODELS_ACTION = "hermes.refreshModels"
+CHOOSE_ACTION = "hermes.chooseDefaultModel"
+FAVORITE_ACTION = "hermes.chooseFavoriteModel"
+CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
+
+MAX_INVENTORY_CHOICES = 2000
+MAX_INVENTORY_FILE_BYTES = 2 * 1024 * 1024
+_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}$")
 
 MODEL_STATE_IDS = (
     "hermes_default_model",
@@ -110,13 +119,23 @@ def _load_manifest():
                 or not all(isinstance(field_id, str) and field_id for field_id in related_state)
                 or len(set(related_state)) != len(related_state)):
             raise ValueError(f"Invalid related_state_fields for Hermes action {action_id}.")
+        kind = item.get("kind", "action")
+        favorites_only = item.get("favorites_only", False)
+        if kind not in {"action", "choice"} or not isinstance(favorites_only, bool):
+            raise ValueError(f"Invalid action kind metadata for Hermes action {action_id}.")
+        if favorites_only and kind != "choice":
+            raise ValueError(f"Only choice actions may be favorites_only: {action_id}.")
         if transport == "cli":
-            if not argv:
+            if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
         elif transport in {"control", "model_config"}:
-            if argv:
+            if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
+            argv_by_id[action_id] = None
+        elif transport == "choice":
+            if kind != "choice" or argv:
+                raise ValueError(f"choice action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
         else:
             raise ValueError(f"Unknown transport for Hermes action {action_id}.")
@@ -124,13 +143,19 @@ def _load_manifest():
         actions.append(Action(action_id, item["label"], category=tuple(item["category"]),
                               note=item.get("note", ""),
                               related_actions=tuple(item.get("related_actions", ())),
-                              related_state_fields=tuple(related_state)))
+                              related_state_fields=tuple(related_state),
+                              kind=kind, favorites_only=favorites_only))
     if (argv_by_id.get(VERSION_ACTION) != ("--version",)
             or argv_by_id.get(CONTROL_ACTION) is not None
             or argv_by_id.get(MODELS_ACTION) is not None
+            or argv_by_id.get(CHOOSE_ACTION) is not None
+            or argv_by_id.get(FAVORITE_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
-            or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION}):
+            or transport_by_id.get(CHOOSE_ACTION) != "choice"
+            or transport_by_id.get(FAVORITE_ACTION) != "choice"
+            or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
+                                   CHOOSE_ACTION, FAVORITE_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -264,6 +289,53 @@ def _unavailable_model_values() -> dict[str, str]:
     return {key: "Unavailable" for key in MODEL_STATE_IDS}
 
 
+def _safe_token(value, limit: int = 160) -> str | None:
+    if not isinstance(value, str) or len(value) > limit:
+        return None
+    text = value.strip()
+    return text if _SAFE_TOKEN.fullmatch(text) else None
+
+
+def _choice_id(provider: str, model: str) -> str:
+    return json.dumps([provider, model], separators=(",", ":"))
+
+
+def _choice_pair(choice_id) -> tuple[str, str] | None:
+    if not isinstance(choice_id, str) or len(choice_id) > 400:
+        return None
+    try:
+        value = json.loads(choice_id)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    provider = _safe_token(value[0], 80)
+    model = _safe_token(value[1], 160)
+    if provider is None or model is None:
+        return None
+    return provider, model
+
+
+def _extract_model_config(value) -> dict:
+    """Read only non-secret model routing fields from a config-get payload."""
+    if isinstance(value, str):
+        return {"default": _clean_text(value, MAX_MODEL_TEXT), "provider": None,
+                "base_url": None, "api_mode": None, "has_credentials": False}
+    if not isinstance(value, dict):
+        return {"default": None, "provider": None, "base_url": None, "api_mode": None,
+                "has_credentials": False}
+    base_url = value.get("base_url")
+    api_mode = value.get("api_mode")
+    return {
+        "default": _clean_text(value.get("default") or value.get("model"), MAX_MODEL_TEXT),
+        "provider": _clean_text(value.get("provider"), 80),
+        "base_url": base_url.strip() if isinstance(base_url, str) and base_url.strip() else None,
+        "api_mode": api_mode.strip() if isinstance(api_mode, str) and api_mode.strip() else None,
+        "has_credentials": any(isinstance(value.get(key), str) and value.get(key).strip()
+                               for key in ("api_key", "key_env", "api_key_env")),
+    }
+
+
 class HermesAdapter:
     """Expose read-only Hermes state, allowlisted CLI probes and model configuration."""
 
@@ -297,6 +369,9 @@ class HermesAdapter:
         self._model_binary = None
         self._model_values = {}
         self._notice = None
+        self._apply_thread = None
+        self._apply_running = False
+        self._model_generation = 0
 
     def catalog(self) -> Catalog:
         return Catalog(ADAPTER_ID, ACTIONS, STATE_FIELDS, taxonomy=HERMES_TAXONOMY)
@@ -487,8 +562,12 @@ class HermesAdapter:
     def _run_bounded(self, argv: list[str], timeout: float,
                      limit: int) -> tuple[int, bytes, bytes]:
         """Run a fixed argv without a shell, bounding elapsed time and captured output."""
+        env = None
+        if self.hermes_home is not None:
+            env = os.environ.copy()
+            env["HERMES_HOME"] = str(self.hermes_home)
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, shell=False, close_fds=True)
+                                   stderr=subprocess.PIPE, shell=False, close_fds=True, env=env)
         if os.name != "posix":
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
@@ -582,7 +661,7 @@ class HermesAdapter:
 
     def _maybe_start_model_refresh(self, now: float, binary: str) -> None:
         with self._model_lock:
-            if self._model_loading:
+            if self._model_loading or self._apply_running:
                 return
             if (self._model_binary == binary and self._model_loaded
                     and now - self._model_checked < self.model_ttl):
@@ -592,6 +671,8 @@ class HermesAdapter:
     def _model_worker(self, binary: str) -> None:
         results = {}
         results_lock = threading.Lock()
+        with self._model_lock:
+            start_generation = self._model_generation
 
         def probe(key: str, argv: tuple[str, ...]) -> None:
             try:
@@ -621,6 +702,10 @@ class HermesAdapter:
         except Exception:  # Never leave the loader marked busy after an unexpected failure.
             values = _unavailable_model_values()
         with self._model_lock:
+            if self._model_generation != start_generation:
+                self._model_loading = False
+                self._checked = float("-inf")
+                return
             self._model_values = values
             self._model_binary = binary
             self._model_loaded = True
@@ -641,6 +726,261 @@ class HermesAdapter:
             if self._model_loading and self._model_binary == binary:
                 return {key: "Loading..." for key in MODEL_STATE_IDS}
         return {key: "Not loaded" for key in MODEL_STATE_IDS}
+
+    # ── model selection and persistent configuration changes ─────────────
+
+    def _cached_config_pair(self) -> tuple[str | None, str | None]:
+        with self._model_lock:
+            values = dict(self._model_values)
+            loaded = self._model_loaded
+        if not loaded:
+            return None, None
+        default = values.get("hermes_default_model")
+        provider = values.get("hermes_provider")
+        if default in (None, "Loading...", "Not loaded", "Unavailable", "Not set"):
+            default = None
+        if provider in (None, "Loading...", "Not loaded", "Unavailable", "Not set"):
+            provider = None
+        return default, provider
+
+    def _cached_live_model(self) -> str:
+        info = self._gateway_info
+        if isinstance(info, dict):
+            value = info.get("session_model")
+            if isinstance(value, str) and value:
+                return value
+        return "Unavailable"
+
+    def _read_inventory_json(self, relative: str):
+        home = self._home()
+        if not private_path(home, stat.S_ISDIR):
+            return None
+        path = home / relative
+        try:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_size > MAX_INVENTORY_FILE_BYTES):
+                return None
+            with path.open("rb") as stream:
+                raw = stream.read(MAX_INVENTORY_FILE_BYTES + 1)
+        except OSError:
+            return None
+        if len(raw) > MAX_INVENTORY_FILE_BYTES:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError, RecursionError):
+            return None
+
+    def _inventory_choices(self) -> tuple[Choice, ...]:
+        current_default, current_provider = self._cached_config_pair()
+        current_text = (f"Current default: {current_default} ({current_provider or 'unknown'})"
+                        if current_default else "Current default: not loaded")
+        detail = (f"Scope: persistent default (new sessions only). {current_text}. "
+                  f"Live session: {self._cached_live_model()}. Running sessions are not changed.")
+        choices = []
+        seen = set()
+
+        def add(provider, model):
+            if len(choices) >= MAX_INVENTORY_CHOICES:
+                return
+            prov = _safe_token(provider, 80)
+            mod = _safe_token(model, 160)
+            if prov is None or mod is None:
+                return
+            choice_id = _choice_id(prov, mod)
+            if choice_id in seen:
+                return
+            seen.add(choice_id)
+            choices.append(Choice(choice_id, mod, detail, prov))
+
+        catalog = self._read_inventory_json("cache/model_catalog.json")
+        if isinstance(catalog, dict) and isinstance(catalog.get("providers"), dict):
+            for provider, block in catalog["providers"].items():
+                if not isinstance(block, dict):
+                    continue
+                models = block.get("models")
+                if not isinstance(models, list):
+                    continue
+                for item in models:
+                    if isinstance(item, dict):
+                        add(provider, item.get("id"))
+                    elif isinstance(item, str):
+                        add(provider, item)
+        cache = self._read_inventory_json("provider_models_cache.json")
+        if isinstance(cache, dict):
+            for provider, block in cache.items():
+                if not isinstance(block, dict):
+                    continue
+                models = block.get("models")
+                if not isinstance(models, list):
+                    continue
+                for item in models:
+                    if isinstance(item, dict):
+                        add(provider, item.get("id"))
+                    elif isinstance(item, str):
+                        add(provider, item)
+        add(current_provider, current_default)
+        return tuple(choices)
+
+    def choices(self, action_id: str) -> tuple[Choice, ...]:
+        if action_id not in CHOICE_ACTIONS:
+            return ()
+        return self._inventory_choices()
+
+    def _config_get_model(self, binary: str):
+        try:
+            result = self._run_bounded([binary, "config", "get", "model", "--json"],
+                                       self.model_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return "unavailable", None
+        return _probe_status(result)
+
+    def _run_config_set(self, binary: str, key: str, value: str):
+        if key not in {"model.default", "model.provider", "model.base_url", "model.api_mode"}:
+            raise ValueError("Unsupported configuration key.")
+        if not isinstance(value, str) or not value or len(value) > 500:
+            raise ValueError("Invalid configuration value.")
+        if any(not ch.isprintable() or ch.isspace() for ch in value):
+            raise ValueError("Invalid configuration value.")
+        return self._run_bounded([binary, "config", "set", key, value],
+                                 self.model_command_timeout, self.output_limit)
+
+    def _restore_model_config(self, binary: str, old: dict, *, provider_changed: bool,
+                              default_changed: bool) -> None:
+        try:
+            if provider_changed and old.get("provider"):
+                self._run_config_set(binary, "model.provider", old["provider"])
+                base_url = old.get("base_url")
+                if base_url and "@" not in base_url and len(base_url) <= 500:
+                    self._run_config_set(binary, "model.base_url", base_url)
+                if old.get("api_mode"):
+                    self._run_config_set(binary, "model.api_mode", old["api_mode"])
+            if default_changed and old.get("default"):
+                self._run_config_set(binary, "model.default", old["default"])
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            pass
+
+    def _values_after_apply(self, final: dict) -> dict[str, str]:
+        with self._model_lock:
+            if self._model_loaded:
+                values = {key: self._model_values.get(key, "Unavailable")
+                          for key in MODEL_STATE_IDS}
+            else:
+                values = _unavailable_model_values()
+        values["hermes_default_model"] = final.get("default") or "Unavailable"
+        values["hermes_provider"] = final.get("provider") or "Unavailable"
+        return values
+
+    def _apply_default_model(self, binary: str, target_provider: str, target_model: str):
+        state, value = self._config_get_model(binary)
+        if state != "ok":
+            return False, "Model change not applied: configuration could not be read.", None
+        current = _extract_model_config(value)
+        old_default, old_provider = current["default"], current["provider"]
+        same_default = old_default == target_model
+        same_provider = bool(old_provider) and old_provider.lower() == target_provider.lower()
+        if same_default and same_provider:
+            with self._model_lock:
+                if self._model_loaded:
+                    values = {key: self._model_values.get(key, "Unavailable")
+                              for key in MODEL_STATE_IDS}
+                else:
+                    values = _unavailable_model_values()
+            values["hermes_default_model"] = old_default or "Unavailable"
+            values["hermes_provider"] = old_provider or "Unavailable"
+            return (True, _message(
+                f"Default model is already {target_model} ({target_provider})."), values)
+        provider_changed = not same_provider
+        default_changed = not same_default
+        if provider_changed and current["has_credentials"]:
+            return (False,
+                    "Provider change not applied: model configuration has endpoint-bound "
+                    "credentials; use the native hermes model picker.", None)
+        try:
+            if provider_changed:
+                code, _stdout, _stderr = self._run_config_set(
+                    binary, "model.provider", target_provider)
+                if code != 0:
+                    raise RuntimeError("provider set failed")
+                state2, value2 = self._config_get_model(binary)
+                if state2 != "ok":
+                    raise RuntimeError("provider verification failed")
+                now = _extract_model_config(value2)
+                if (now["provider"] or "").lower() != target_provider.lower():
+                    raise RuntimeError("provider verification failed")
+                if current["base_url"] is not None and now["base_url"] == current["base_url"]:
+                    raise RuntimeError("previous endpoint would remain active")
+                if (current["api_mode"] is not None and current["base_url"] is None
+                        and now["api_mode"] == current["api_mode"]):
+                    raise RuntimeError("previous API mode would remain active")
+            if default_changed:
+                code, _stdout, _stderr = self._run_config_set(
+                    binary, "model.default", target_model)
+                if code != 0:
+                    raise RuntimeError("default model set failed")
+            state3, value3 = self._config_get_model(binary)
+            if state3 != "ok":
+                raise RuntimeError("result could not be verified")
+            final = _extract_model_config(value3)
+            if (final["default"] != target_model
+                    or (final["provider"] or "").lower() != target_provider.lower()):
+                raise RuntimeError("result did not match the selected model")
+            if (provider_changed and current["base_url"] is not None
+                    and final["base_url"] == current["base_url"]):
+                raise RuntimeError("previous endpoint remained active")
+            values = self._values_after_apply(final)
+            notice = _message(f"Default model set to {target_model} ({target_provider}) and "
+                              f"verified. Running sessions were not changed.")
+            return True, notice, values
+        except (RuntimeError, OSError, ValueError, TimeoutError,
+                subprocess.SubprocessError) as exc:
+            self._restore_model_config(binary, current, provider_changed=provider_changed,
+                                       default_changed=default_changed)
+            reason = str(exc) if isinstance(exc, RuntimeError) else "configuration command failed"
+            return False, _message(f"Model change failed: {reason}; previous configuration "
+                                   f"restored where possible."), None
+
+    def _apply_worker(self, binary: str, provider: str, model: str) -> None:
+        try:
+            ok, notice, values = self._apply_default_model(binary, provider, model)
+        except Exception:
+            ok, notice, values = False, "Model change failed.", None
+        with self._model_lock:
+            self._apply_running = False
+            self._model_loading = False
+            if ok and values is not None:
+                self._model_generation += 1
+                self._model_values = values
+                self._model_binary = binary
+                self._model_loaded = True
+                self._model_checked = time.monotonic()
+            self._notice = notice
+        self._checked = float("-inf")
+
+    def invoke_choice(self, action_id: str, choice_id: str) -> Result:
+        if action_id not in CHOICE_ACTIONS:
+            return Result(False, "Unknown Hermes choice action.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable.")
+        pair = _choice_pair(choice_id)
+        if pair is None:
+            return Result(False, "Invalid model selection.")
+        provider, model = pair
+        with self._model_lock:
+            if self._apply_running:
+                return Result(False, "A model change is already in progress.")
+            self._apply_running = True
+            self._model_generation += 1
+            self._notice = _message(f"Applying default model {model} ({provider}) and verifying...")
+            notice = self._notice
+            thread = threading.Thread(target=self._apply_worker, args=(binary, provider, model),
+                                      name="menumenu-hermes-apply-model", daemon=True)
+            self._apply_thread = thread
+            thread.start()
+        self._checked = float("-inf")
+        return Result(True, notice)
 
     # ── adapter contract ─────────────────────────────────────────────────
 
@@ -668,7 +1008,7 @@ class HermesAdapter:
             }
             enabled = {CONTROL_ACTION}
             if binary:
-                enabled.update((VERSION_ACTION, MODELS_ACTION))
+                enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
             return Snapshot(True, frozenset(enabled), values,
                             f"Connected — gateway {gateway['label'].lower()}",
                             notice=self._notice)
@@ -682,7 +1022,8 @@ class HermesAdapter:
                 "hermes_session_model": "Unavailable",
                 **model_values,
             }
-            return Snapshot(True, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION}), values,
+            return Snapshot(True, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
+                                             CHOOSE_ACTION, FAVORITE_ACTION}), values,
                             "Hermes CLI available — gateway offline", notice=self._notice)
         return Snapshot(False, frozenset(), {}, None, notice=self._notice)
 
@@ -697,6 +1038,8 @@ class HermesAdapter:
     def invoke(self, action_id: str) -> Result:
         if action_id not in ACTION_IDS:
             return Result(False, "Unknown Hermes action.")
+        if action_id in CHOICE_ACTIONS:
+            return Result(False, "This action requires a selected choice.")
         if action_id == CONTROL_ACTION:
             now = time.monotonic()
             state = self._discover(now)

@@ -7,13 +7,14 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Application, Catalog
+from menumenu.adapter import Application, Catalog, Choice, Result
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
-                              load_tab_mode, save_tab_mode, load_skin_id, save_skin_id)
+                              load_tab_mode, save_tab_mode, load_skin_id, save_skin_id,
+                              load_favorite_choices, save_favorite_choices)
 from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
 from menumenu.workspace import Workspace
@@ -884,7 +885,7 @@ class PanelWindow:
             panel = pages[index]
 
             def invoke(control_id):
-                self.status.set(runtime.invoke(panel, control_id).message)
+                self.status.set(self.perform_invoke(panel, control_id).message)
                 self.refresh()
 
             widgets = render_controls(area, panel, invoke, compact=True)
@@ -1038,9 +1039,93 @@ class PanelWindow:
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key
         panel = self.personal_documents[key].panel
-        result = self._personal_runtime(key).invoke(panel, control_id)
+        result = self.perform_invoke(panel, control_id)
         self.status.set(result.message)
         self.refresh()
+
+    def _action_for_control(self, panel: Panel, control_id: str):
+        app = self.applications.get(panel.adapter_id)
+        if app is None:
+            return None
+        control = next((c for g in panel.groups for c in g.controls if c.id == control_id), None)
+        if control is None or control.kind != "action":
+            return None
+        return next((a for a in app.adapter.catalog().actions if a.id == control.binding), None)
+
+    @staticmethod
+    def _clean_choice_text(value, limit: int = 200) -> str:
+        if not isinstance(value, str):
+            return ""
+        text = "".join(ch if ch.isprintable() else " " for ch in value)
+        return " ".join(text.split())[:limit]
+
+    def _invoke_choice(self, adapter_id: str, action) -> Result:
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return Result(False, "Choice selection is unavailable.")
+        choices_fn = getattr(app.adapter, "choices", None)
+        invoke_fn = getattr(app.adapter, "invoke_choice", None)
+        if not callable(choices_fn) or not callable(invoke_fn):
+            return Result(False, "Choice selection is unavailable.")
+        try:
+            raw_choices = choices_fn(action.id)
+        except Exception:
+            return Result(False, "Choices could not be loaded.")
+        choices = []
+        seen = set()
+        for item in raw_choices if isinstance(raw_choices, (list, tuple)) else ():
+            if not isinstance(item, Choice):
+                continue
+            choice_id = self._clean_choice_text(item.id, 200)
+            if not choice_id or choice_id in seen:
+                continue
+            seen.add(choice_id)
+            label = self._clean_choice_text(item.label, 200) or choice_id
+            choices.append(Choice(choice_id, label, self._clean_choice_text(item.detail, 200),
+                                  self._clean_choice_text(item.group, 80)))
+        favorites = [Choice(entry["id"], entry["label"], entry.get("detail", ""),
+                            entry.get("group", ""))
+                     for entry in load_favorite_choices(self.settings_path, adapter_id)]
+        favorites_only = bool(getattr(action, "favorites_only", False))
+        if favorites_only and not favorites:
+            messagebox.showinfo("No favorites",
+                                "No favorite choices are saved in MenuMenu preferences yet.",
+                                parent=self.root)
+            return Result(False, "No favorite choices saved.")
+
+        def persist(entries):
+            save_favorite_choices(self.settings_path, adapter_id, [
+                {"id": entry.id, "label": entry.label, "detail": entry.detail,
+                 "group": entry.group} for entry in entries])
+
+        selected = show_choice_dialog(
+            self.root, action.label, choices, favorites, persist,
+            favorites_only=favorites_only)
+        if selected is None:
+            return Result(False, "Selection cancelled.")
+        lines = [action.label, "", f"Selected: {selected.label}"]
+        if selected.group:
+            lines.append(f"Provider / group: {selected.group}")
+        if selected.detail:
+            lines.append(selected.detail)
+        lines.extend(["", "Apply this change now? It will be verified afterwards."])
+        if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
+            return Result(False, "Change cancelled.")
+        try:
+            result = invoke_fn(action.id, selected.id)
+        except Exception:
+            return Result(False, "Choice action failed.")
+        return result if isinstance(result, Result) else Result(False, "Choice action failed.")
+
+    def perform_invoke(self, panel: Panel, control_id: str) -> Result:
+        runtime = self.runtimes.get(panel.adapter_id, self.runtime)
+        action = self._action_for_control(panel, control_id)
+        if action is not None and getattr(action, "kind", "action") == "choice":
+            state = runtime.display(panel).get(control_id)
+            if state is not None and not state.enabled:
+                return Result(False, state.reason or "Action is unavailable.")
+            return self._invoke_choice(panel.adapter_id, action)
+        return runtime.invoke(panel, control_id)
 
     def toggle_connection(self, key=None):
         panel = self.personal_documents[key or self._personal_key].panel
@@ -1558,6 +1643,174 @@ class TaxonomyEditor(tk.Toplevel):
     def save(self):
         if self.apply(self.taxonomy.validated()):
             self.destroy()
+
+
+class ChoiceActionDialog(tk.Toplevel):
+    """Generic searchable selection dialog for adapter choice actions."""
+
+    def __init__(self, parent, action_label: str, choices, favorites,
+                 save_favorites, *, favorites_only: bool = False):
+        super().__init__(parent)
+        self.title(action_label.rstrip(".") or action_label)
+        self.geometry(f"660x480+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 30}")
+        self.minsize(480, 360)
+        self.transient(parent)
+        self.result: Choice | None = None
+        self._save_favorites = save_favorites
+        self.favorites_only = bool(favorites_only)
+        self._choices_by_id: dict[str, Choice] = {}
+        for choice in choices:
+            self._choices_by_id[choice.id] = choice
+        self._favorite_ids: set[str] = set()
+        for favorite in favorites:
+            self._favorite_ids.add(favorite.id)
+            self._choices_by_id.setdefault(favorite.id, favorite)
+        self._rows: dict[str, Choice] = {}
+
+        outer = ttk.Frame(self, padding=10)
+        outer.pack(fill="both", expand=True)
+        search_row = ttk.Frame(outer)
+        search_row.pack(side="top", fill="x")
+        ttk.Label(search_row, text="Search").pack(side="left")
+        self.query = tk.StringVar()
+        self.query.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self.search_entry = ttk.Entry(search_row, textvariable=self.query)
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.search_entry.focus_set()
+
+        buttons = ttk.Frame(outer)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+        self.toggle_button = ttk.Button(buttons, text="Add favorite", command=self.toggle_favorite)
+        self.toggle_button.pack(side="left")
+        ttk.Button(buttons, text="Cancel", command=self.cancel).pack(side="right")
+        ttk.Button(buttons, text="Apply", command=self.confirm).pack(side="right", padx=(0, 6))
+        self.feedback = ttk.Label(outer, text="")
+        self.feedback.pack(side="bottom", fill="x", pady=(4, 0))
+        self.detail = ttk.Label(outer, text="", justify="left", wraplength=620)
+        self.detail.pack(side="bottom", fill="x")
+
+        table = ttk.Frame(outer)
+        table.pack(side="top", fill="both", expand=True, pady=(8, 6))
+        self.tree = ttk.Treeview(table, columns=("favorite", "label", "group"),
+                                 show="headings", selectmode="browse", height=10)
+        self.tree.heading("favorite", text="★")
+        self.tree.heading("label", text="Model / choice")
+        self.tree.heading("group", text="Provider / group")
+        self.tree.column("favorite", width=32, stretch=False, anchor="center")
+        self.tree.column("label", width=390)
+        self.tree.column("group", width=170)
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", lambda _: self._update_detail())
+        self.tree.bind("<Double-1>", lambda _: self.confirm())
+        self.tree.bind("<Return>", lambda _: self.confirm())
+        self.bind("<Escape>", lambda _: self.cancel())
+        self._refresh()
+
+    def _search_text(self, choice: Choice) -> str:
+        return " ".join((choice.label, choice.group, choice.id)).casefold()
+
+    def _visible_choices(self) -> list[Choice]:
+        query = self.query.get().strip().casefold()
+        choices = [choice for choice in self._choices_by_id.values()
+                   if not self.favorites_only or choice.id in self._favorite_ids]
+        if query:
+            choices = [choice for choice in choices if query in self._search_text(choice)]
+        return sorted(choices, key=lambda choice: (
+            0 if choice.id in self._favorite_ids else 1,
+            choice.group.casefold(), choice.label.casefold(), choice.id))
+
+    def _selected_id(self) -> str | None:
+        selected = self.tree.selection()
+        if not selected:
+            return None
+        choice = self._rows.get(selected[0])
+        return choice.id if choice else None
+
+    def _selected_choice(self) -> Choice | None:
+        selected = self.tree.selection()
+        return self._rows.get(selected[0]) if selected else None
+
+    def _refresh(self, select_id: str | None = None):
+        visible = self._visible_choices()
+        self.tree.delete(*self.tree.get_children())
+        self._rows = {}
+        selected_iid = None
+        for index, choice in enumerate(visible):
+            iid = f"row-{index}"
+            self._rows[iid] = choice
+            self.tree.insert("", "end", iid=iid, values=(
+                "★" if choice.id in self._favorite_ids else "", choice.label, choice.group))
+            if select_id is not None and choice.id == select_id:
+                selected_iid = iid
+        children = self.tree.get_children()
+        if children:
+            target = selected_iid or children[0]
+            self.tree.selection_set(target)
+            self.tree.focus(target)
+            if selected_iid is not None:
+                self.tree.see(selected_iid)
+        self._update_detail()
+
+    def _update_detail(self):
+        choice = self._selected_choice()
+        if choice is None:
+            self.detail.configure(text="No choices match." if self.query.get().strip() else "No choices available.")
+            self.toggle_button.state(["disabled"])
+            return
+        self.toggle_button.state(["!disabled"])
+        self.toggle_button.configure(
+            text="Remove favorite" if choice.id in self._favorite_ids else "Add favorite")
+        lines = [f"Selected: {choice.label}"]
+        if choice.group:
+            lines.append(f"Provider / group: {choice.group}")
+        if choice.detail:
+            lines.append(choice.detail)
+        self.detail.configure(text="\n".join(lines))
+
+    def toggle_favorite(self):
+        choice = self._selected_choice()
+        if choice is None:
+            return
+        if choice.id in self._favorite_ids:
+            self._favorite_ids.remove(choice.id)
+        else:
+            self._favorite_ids.add(choice.id)
+        entries = sorted((self._choices_by_id[cid] for cid in self._favorite_ids),
+                         key=lambda item: (item.group.casefold(), item.label.casefold(), item.id))
+        try:
+            self._save_favorites(entries)
+            self.feedback.configure(text="Favorites saved in MenuMenu preferences.")
+        except (OSError, ValueError):
+            self.feedback.configure(text="Favorites could not be saved.")
+        self._refresh(choice.id)
+
+    def confirm(self):
+        choice = self._selected_choice()
+        if choice is None:
+            messagebox.showinfo("Select a target", "Select a choice first.", parent=self)
+            return
+        self.result = choice
+        self.destroy()
+
+    def cancel(self):
+        self.result = None
+        self.destroy()
+
+
+def show_choice_dialog(parent, action_label: str, choices, favorites, save_favorites,
+                       *, favorites_only: bool = False) -> Choice | None:
+    dialog = ChoiceActionDialog(parent, action_label, choices, favorites, save_favorites,
+                                favorites_only=favorites_only)
+    try:
+        dialog.update_idletasks()
+        dialog.grab_set()
+    except tk.TclError:
+        pass
+    dialog.wait_window()
+    return dialog.result
 
 
 class ChoiceDialog(simpledialog.Dialog):

@@ -650,3 +650,152 @@ class UiTests(unittest.TestCase):
         adapter.notice = "Later notice"
         window.refresh()
         self.assertEqual(window.status.get(), "Unrelated feedback")
+
+    def test_favorite_choice_preferences_are_bounded_and_preserve_other_settings(self):
+        from menumenu.storage import (load_favorite_choices, load_skin_id, load_tab_mode,
+                                      save_favorite_choices, save_skin_id, save_tab_mode)
+        prefs = Path(self.temp.name) / "favorite-preferences.json"
+        save_skin_id(prefs, "light")
+        save_tab_mode(prefs, "scroll")
+        entries = [
+            {"id": "p1", "label": "Model A", "detail": "Detail A", "group": "prov-a"},
+            {"id": "p1", "label": "Duplicate", "detail": "", "group": ""},
+            {"id": "", "label": "Invalid", "detail": "", "group": ""},
+            {"id": "p2", "label": "M" * 300, "detail": "D" * 300, "group": "G" * 300},
+        ]
+        save_favorite_choices(prefs, "hermes", entries)
+        loaded = load_favorite_choices(prefs, "hermes")
+        self.assertEqual([entry["id"] for entry in loaded], ["p1", "p2"])
+        self.assertEqual(loaded[0]["label"], "Model A")
+        self.assertLessEqual(len(loaded[1]["label"]), 200)
+        self.assertLessEqual(len(loaded[1]["detail"]), 200)
+        self.assertLessEqual(len(loaded[1]["group"]), 200)
+        self.assertEqual(load_favorite_choices(prefs, "other"), [])
+        self.assertEqual(load_skin_id(prefs), "light")
+        self.assertEqual(load_tab_mode(prefs), "scroll")
+        save_favorite_choices(prefs, "hermes", [])
+        self.assertEqual(load_favorite_choices(prefs, "hermes"), [])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+    def test_choice_action_dialog_searches_and_persists_favorites(self):
+        from menumenu.adapter import Choice
+        from menumenu.ui import ChoiceActionDialog
+        choices = [
+            Choice("p1", "alpha/model", "Detail alpha", "prov-a"),
+            Choice("p2", "beta/model", "Detail beta", "prov-b"),
+            Choice("p3", "gamma/model", "Detail gamma", "prov-a"),
+        ]
+        favorites = [Choice("p2", "beta/model", "Detail beta", "prov-b")]
+        saved = []
+        dialog = ChoiceActionDialog(self.root, "Choose model...", choices, favorites,
+                                    lambda entries: saved.append([entry.id for entry in entries]))
+        self.addCleanup(lambda: dialog.destroy() if dialog.winfo_exists() else None)
+        self.root.update_idletasks()
+        self.assertEqual([choice.id for choice in dialog._rows.values()], ["p2", "p1", "p3"])
+        first_iid = dialog.tree.get_children()[0]
+        self.assertEqual(dialog.tree.item(first_iid, "values")[0], "★")
+        dialog.query.set("gamma")
+        self.assertEqual([choice.id for choice in dialog._rows.values()], ["p3"])
+        dialog.query.set("prov-b")
+        self.assertEqual([choice.id for choice in dialog._rows.values()], ["p2"])
+        dialog.query.set("")
+        p1_iid = next(iid for iid, choice in dialog._rows.items() if choice.id == "p1")
+        dialog.tree.selection_set(p1_iid)
+        dialog.toggle_favorite()
+        self.assertEqual(saved, [["p1", "p2"]])
+        self.assertIn("Favorites saved in MenuMenu preferences.", dialog.feedback.cget("text"))
+        self.assertEqual([choice.id for choice in dialog._rows.values()], ["p1", "p2", "p3"])
+        p3_iid = next(iid for iid, choice in dialog._rows.items() if choice.id == "p3")
+        dialog.tree.selection_set(p3_iid)
+        dialog.confirm()
+        self.assertEqual(dialog.result.id, "p3")
+
+        favorite_only = ChoiceActionDialog(self.root, "Use favorite model...", choices, favorites,
+                                           lambda entries: saved.append([]), favorites_only=True)
+        self.addCleanup(lambda: favorite_only.destroy() if favorite_only.winfo_exists() else None)
+        self.assertEqual([choice.id for choice in favorite_only._rows.values()], ["p2"])
+        favorite_only.query.set("does-not-exist")
+        self.assertEqual(favorite_only._rows, {})
+        favorite_only.cancel()
+
+    def test_window_choice_action_confirms_scope_and_reuses_favorites(self):
+        from unittest.mock import patch
+        from menumenu.adapter import Action, Application, Catalog, Choice, Result, Snapshot
+        from menumenu.model import Control, Group, Panel
+        from menumenu.storage import save_favorite_choices, save_panel
+
+        class ChoiceAdapter:
+            def __init__(self):
+                self.invoked = []
+
+            def catalog(self):
+                return Catalog("choice", (
+                    Action("choose", "Choose model...", category=("Pick",), kind="choice"),
+                    Action("favorite", "Use favorite...", category=("Pick",), kind="choice",
+                           favorites_only=True),
+                ), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"choose", "favorite"}), {})
+
+            def choices(self, action_id):
+                return (Choice("p1", "Model A", "Scope: persistent default (test)", "prov-a"),
+                        Choice("p2", "Model B", "Scope: persistent default (test)", "prov-b"))
+
+            def invoke_choice(self, action_id, choice_id):
+                self.invoked.append((action_id, choice_id))
+                return Result(True, f"Chosen {choice_id}")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = ChoiceAdapter()
+        window = PanelWindow(root, Path(self.temp.name) / "choice-panel.json",
+                             Path(self.temp.name) / "choice-preferences.json",
+                             applications=(Application("Choice demo", adapter),))
+        window.open_catalog("choice")
+        window.open_catalog_node("action:choose", "choice")
+        key = window.workspace.active
+        widget = window.catalog_views[key][1]["action:choose"]
+        selected = Choice("p1", "Model A", "Scope: persistent default (test)", "prov-a")
+        with patch("menumenu.ui.show_choice_dialog", return_value=selected) as chooser, \
+             patch("menumenu.ui.messagebox.askokcancel", return_value=False) as confirm:
+            widget.invoke()
+            self.assertEqual(window.status.get(), "Change cancelled.")
+            self.assertEqual(adapter.invoked, [])
+            chooser.assert_called_once()
+            self.assertIn("Selected: Model A", confirm.call_args.args[1])
+            self.assertIn("Scope: persistent default (test)", confirm.call_args.args[1])
+        with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
+             patch("menumenu.ui.messagebox.askokcancel", return_value=True):
+            widget.invoke()
+            self.assertEqual(adapter.invoked, [("choose", "p1")])
+            self.assertEqual(window.status.get(), "Chosen p1")
+
+        window.open_catalog_node("action:favorite", "choice")
+        fav_key = window.workspace.active
+        fav_widget = window.catalog_views[fav_key][1]["action:favorite"]
+        with patch("menumenu.ui.messagebox.showinfo") as info:
+            fav_widget.invoke()
+            self.assertTrue(info.called)
+            self.assertEqual(window.status.get(), "No favorite choices saved.")
+            self.assertEqual(adapter.invoked, [("choose", "p1")])
+        save_favorite_choices(window.settings_path, "choice", [
+            {"id": "p2", "label": "Model B", "detail": "Scope: persistent default (test)",
+             "group": "prov-b"}])
+        with patch("menumenu.ui.show_choice_dialog", return_value=Choice(
+                "p2", "Model B", "Scope: persistent default (test)", "prov-b")) as chooser, \
+             patch("menumenu.ui.messagebox.askokcancel", return_value=True):
+            fav_widget.invoke()
+            self.assertEqual(chooser.call_args.kwargs["favorites_only"], True)
+            self.assertIn(("favorite", "p2"), adapter.invoked)
+
+        personal = Panel("Choice personal", "choice", 1, (
+            Group("g", "Pick", (Control("choose", "Choose model...", "action", "choose"),)),
+        )).validated()
+        target = Path(self.temp.name) / "choice-personal.json"
+        save_panel(target, personal)
+        personal_key = window.open_panel(target)
+        with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
+             patch("menumenu.ui.messagebox.askokcancel", return_value=True):
+            window.invoke("choose", personal_key)
+        self.assertEqual(adapter.invoked[-1], ("choose", "p1"))
