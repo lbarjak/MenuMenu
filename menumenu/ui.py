@@ -23,6 +23,88 @@ from menumenu.theme import ThemePlayer
 from menumenu import skins
 
 
+def _wrap_text_lines(text: str, text_font, max_width: int) -> list[str]:
+    """Word-wrap text to pixel width, breaking over-long tokens instead of clipping."""
+    width = max(1, int(max_width))
+    lines: list[str] = []
+    for paragraph in text.split("\n"):
+        if paragraph == "":
+            lines.append("")
+            continue
+        tokens: list[tuple[str, str]] = []
+        index = 0
+        while index < len(paragraph):
+            if paragraph[index] == " ":
+                end = index
+                while end < len(paragraph) and paragraph[end] == " ":
+                    end += 1
+                tokens.append(("space", paragraph[index:end]))
+            else:
+                end = index
+                while end < len(paragraph) and paragraph[end] != " ":
+                    end += 1
+                tokens.append(("word", paragraph[index:end]))
+            index = end
+        current = ""
+        for kind, token in tokens:
+            if kind == "space":
+                if not current:
+                    continue
+                candidate = current + token
+                if text_font.measure(candidate) <= width:
+                    current = candidate
+                else:
+                    lines.append(current.rstrip())
+                    current = ""
+                continue
+            remaining = token
+            while remaining:
+                candidate = current + remaining
+                if text_font.measure(candidate) <= width:
+                    current = candidate
+                    remaining = ""
+                    continue
+                if current.strip():
+                    lines.append(current.rstrip())
+                    current = ""
+                    continue
+                low, high, best = 1, len(remaining), 0
+                while low <= high:
+                    middle = (low + high) // 2
+                    if text_font.measure(remaining[:middle]) <= width:
+                        best = middle
+                        low = middle + 1
+                    else:
+                        high = middle - 1
+                best = max(1, best)
+                lines.append(remaining[:best])
+                remaining = remaining[best:]
+        if current.strip() or not lines:
+            lines.append(current.rstrip())
+    return lines
+
+
+def _fit_note_preview(text: str, text_font, max_width: int) -> str:
+    """Return full text when it fits two wrapped lines, else a two-line ellipsis preview."""
+    if not text:
+        return ""
+    lines = _wrap_text_lines(text, text_font, max(1, max_width - 2))
+    if len(lines) <= 2:
+        return text
+    second = lines[1].rstrip() if len(lines) > 1 else ""
+    ellipsis = "…"
+    while second and text_font.measure(second + ellipsis) > max_width:
+        second = second[:-1]
+    second = second.rstrip()
+    return (lines[0].rstrip() if lines else "") + "\n" + second + ellipsis
+
+
+def _note_wrap_width(available: int) -> int:
+    # Label internal horizontal padding is 12 px each side; keep a small safety
+    # margin so Tk never wraps the last glyph past the right window edge.
+    return max(40, int(available) - 26)
+
+
 def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False,
                     progress_fields: dict[str, bool] | None = None) -> dict[str, ttk.Widget]:
     """Render the same control layout in the panel and in its inert preview.
@@ -885,19 +967,31 @@ class PanelWindow:
         self.catalog_status[key] = (adapter_id, status)
         note = None
         note_button = None
-        note_state = {"expanded": False}
+        note_state = {"expanded": False, "width": 0}
         note_parts: list[str] = []
         if notes:
             note = ttk.Label(page, text="", padding=(12, 3),
-                             justify="left", wraplength=100000, anchor="w")
+                             justify="left", anchor="w", wraplength=40)
+            note._menumenu_notes = note_state
             note.pack(side="bottom", fill="x", anchor="w")
+            note_font = font.nametofont("TkDefaultFont")
+            if note.cget("font"):
+                note_font = font.Font(root=page, font=note.cget("font"))
 
             def apply_note():
+                width = note_state["width"]
+                if width <= 1:
+                    width = page.winfo_width()
+                if width <= 1:
+                    width = 600
+                wrap = _note_wrap_width(width)
+                note_state["wrap"] = wrap
                 if note_state["expanded"]:
-                    note.configure(text="\n\n".join(note_parts),
-                                   wraplength=max(100, page.winfo_width() - 24))
+                    note.configure(text="\n\n".join(note_parts), wraplength=wrap)
                 else:
-                    note.configure(text="  ·  ".join(note_parts), wraplength=100000)
+                    collapsed = "  ·  ".join(note_parts)
+                    note.configure(text=_fit_note_preview(collapsed, note_font, wrap),
+                                   wraplength=wrap)
 
             def toggle_note():
                 note_state["expanded"] = not note_state["expanded"]
@@ -911,8 +1005,10 @@ class PanelWindow:
             note_button.pack(side="bottom", anchor="w", padx=12, pady=(2, 0))
 
             def update_note_wrap(event):
-                if note_state["expanded"]:
-                    note.configure(wraplength=max(100, event.width - 24))
+                width = max(1, event.width)
+                if width != note_state["width"]:
+                    note_state["width"] = width
+                    apply_note()
 
             page.bind("<Configure>", update_note_wrap, add="+")
         if len(pages) > 1:

@@ -1031,18 +1031,136 @@ class UiTests(unittest.TestCase):
                           if isinstance(child, ttk.Label) and child.cget("text") == note)
         self.assertEqual(note_label.pack_info()["side"], "bottom")
         collapsed_height = note_label.winfo_height()
-        self.assertLessEqual(collapsed_height, 30)
+        self.assertLessEqual(collapsed_height, 40)
         toggle = next(child for child in page.winfo_children()
                       if isinstance(child, ttk.Button) and child.cget("text") == "Show notes")
         toggle.invoke()
         root.update()
-        self.assertGreater(note_label.winfo_height(), collapsed_height)
+        self.assertGreaterEqual(note_label.winfo_height(), collapsed_height)
         self.assertEqual(note_label.cget("text"), note)
         self.assertEqual(toggle.cget("text"), "Hide notes")
         toggle.invoke()
         root.update()
-        self.assertLessEqual(note_label.winfo_height(), 30)
+        self.assertLessEqual(note_label.winfo_height(), 40)
         self.assertEqual(toggle.cget("text"), "Show notes")
+
+    def test_catalog_notes_wrap_and_reflow_responsively_on_resize_and_skins(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
+        from tkinter import font as tkfont, ttk
+
+        note = ("This is a deliberately long shared note that must wrap to the available "
+                "width instead of extending past the right window edge, with enough words "
+                "to require more than two lines at both compact and wide window sizes. "
+                "It is reused by adapters and skins without adapter-specific UI logic. ") * 3
+        note = note.strip()
+
+        class NoteAdapter:
+            def catalog(self):
+                return Catalog("notes", (Action("act", "Act", category=("Status",),
+                                                note=note),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"act"}), {})
+
+            def invoke(self, action_id):
+                return Result(True, "Done")
+
+        def assert_note_geometry(root, page, note_label, check_ellipsis):
+            root.update_idletasks()
+            root.update()
+            wrap = int(note_label.cget("wraplength"))
+            self.assertGreater(wrap, 0)
+            self.assertLessEqual(wrap, max(40, page.winfo_width() - 24))
+            self.assertLessEqual(note_label.winfo_x() + note_label.winfo_width(),
+                                 page.winfo_width() + 1)
+            text = note_label.cget("text")
+            self.assertLessEqual(len(text.splitlines()), 2)
+            self.assertEqual(note_label.pack_info()["side"], "bottom")
+            text_font = tkfont.nametofont("TkDefaultFont")
+            for line in text.splitlines():
+                self.assertLessEqual(text_font.measure(line), wrap + 1)
+            if check_ellipsis:
+                self.assertTrue(text.endswith("…"), text)
+                self.assertNotEqual(text, note)
+
+        for skin in ("dark", "light"):
+            with self.subTest(skin=skin):
+                root = tk.Toplevel(self.root)
+                self.addCleanup(lambda r=root: r.destroy() if r.winfo_exists() else None)
+                window = PanelWindow(root, Path(self.temp.name) / f"notes-{skin}-panel.json",
+                                     Path(self.temp.name) / f"notes-{skin}-prefs.json",
+                                     applications=(Application("Notes demo", NoteAdapter()),))
+                window.skin_id.set(skin)
+                window.change_skin()
+                for width, height in ((730, 650), (1000, 800), (560, 520), (730, 650),
+                                      (1000, 800)):
+                    root.geometry(f"{width}x{height}")
+                    root.update_idletasks()
+                    root.update()
+                    if not window.workspace.tabs:
+                        window.open_catalog("notes")
+                        window.open_catalog_node("action:act", "notes")
+                        root.update_idletasks()
+                        root.update()
+                    page = window.workspace.tabs[window.workspace.active].page
+                    note_label = next(child for child in page.winfo_children()
+                                      if hasattr(child, "_menumenu_notes"))
+                    toggle = next(child for child in page.winfo_children()
+                                  if isinstance(child, ttk.Button)
+                                  and child.cget("text") in ("Show notes", "Hide notes"))
+                    # collapsed state: max two lines with ellipsis, wrapped to width
+                    if toggle.cget("text") == "Hide notes":
+                        toggle.invoke()
+                        root.update()
+                    assert_note_geometry(root, page, note_label, check_ellipsis=True)
+                    collapsed_wrap = int(note_label.cget("wraplength"))
+                    collapsed_text = note_label.cget("text")
+                    collapsed_height = note_label.winfo_height()
+                    # expanded state: full text, still wrapped and resizable
+                    toggle.invoke()
+                    root.update_idletasks()
+                    root.update()
+                    self.assertEqual(toggle.cget("text"), "Hide notes")
+                    self.assertEqual(note_label.cget("text"), note)
+                    expanded_wrap = int(note_label.cget("wraplength"))
+                    self.assertEqual(expanded_wrap, collapsed_wrap)
+                    self.assertGreater(note_label.winfo_height(), collapsed_height)
+                    self.assertLessEqual(note_label.winfo_x() + note_label.winfo_width(),
+                                         page.winfo_width() + 1)
+                    # resize while expanded: wraplength must recalculate
+                    root.geometry(f"{width - 60}x{height - 20}")
+                    root.update_idletasks()
+                    root.update()
+                    resized_wrap = int(note_label.cget("wraplength"))
+                    self.assertNotEqual(resized_wrap, expanded_wrap)
+                    self.assertLessEqual(resized_wrap, max(40, page.winfo_width() - 24))
+                    self.assertEqual(note_label.cget("text"), note)
+                    # back to collapsed: preview reflows to new width
+                    toggle.invoke()
+                    root.update_idletasks()
+                    root.update()
+                    assert_note_geometry(root, page, note_label, check_ellipsis=True)
+                    self.assertNotEqual(note_label.cget("text"), "")
+                    self.assertEqual(collapsed_text.endswith("…"), True)
+                    root.geometry(f"{width}x{height}")
+                    root.update_idletasks()
+                    root.update()
+
+    def test_note_preview_wraps_unbreakable_tokens_without_clipping(self):
+        from tkinter import font as tkfont
+        from menumenu.ui import _fit_note_preview
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        root.update_idletasks()
+        text_font = tkfont.nametofont("TkDefaultFont")
+        long_token = "https://example.invalid/" + "a" * 300
+        preview = _fit_note_preview(long_token, text_font, 220)
+        lines = preview.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[-1].endswith("…"))
+        for line in lines:
+            self.assertLessEqual(text_font.measure(line), 220 + 1)
 
     def test_generic_progress_state_field_renders_compact_meter_in_catalog_and_panel(self):
         from menumenu.adapter import Action, Application, Catalog, Result, Snapshot, StateField
