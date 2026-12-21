@@ -449,6 +449,14 @@ class HermesCatalogTests(unittest.TestCase):
         self.assertTrue(activity_fields["hermes_context_percent"].progress)
         self.assertIn(("[89]*%", "warning"),
                       activity_fields["hermes_context_percent"].tone_map)
+        self.assertEqual(activity_fields["hermes_usage_session"].label,
+                         "Session used for metrics")
+        for field_id in ("hermes_daily_input_tokens", "hermes_daily_output_tokens",
+                         "hermes_daily_cached_tokens", "hermes_daily_cost_estimated",
+                         "hermes_daily_cost_actual", "hermes_usage_by_model",
+                         "hermes_usage_by_provider"):
+            self.assertTrue(activity_fields[field_id].label.startswith("Started today:"),
+                            activity_fields[field_id].label)
         taxonomy = default_taxonomy(catalog)
         self.assertEqual(len(taxonomy.categories), 6)
         self.assertEqual(len(taxonomy.placements), 10)
@@ -498,7 +506,7 @@ class HermesCatalogTests(unittest.TestCase):
                                             USAGE_ACTION: "usage"})
         self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 32)
+        self.assertEqual(len(STATE_FIELDS), 33)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
@@ -1537,6 +1545,13 @@ class HermesUsageTests(unittest.TestCase):
             self.assertNotIn("private-fingerprint", repr(values))
             self.assertNotIn("session-current", repr(values))
             self.assertNotIn("session-earlier", repr(values))
+            import hashlib
+            expected_ref = hashlib.sha256(b"session-current").hexdigest()[:8]
+            session_label = values["hermes_usage_session"]
+            self.assertIn("Most recent session", session_label)
+            self.assertIn("local", session_label)
+            self.assertNotIn("m/one", session_label)
+            self.assertIn(f"ref {expected_ref}", session_label)
             self.assertIn(USAGE_ACTION, adapter.snapshot().enabled)
             self.assertNotIn("session-ticket", gateway.verbs)
         self.assertEqual(database.read_bytes(), before)
@@ -1558,6 +1573,10 @@ class HermesUsageTests(unittest.TestCase):
                                     auto_refresh_models=False)
             values = wait_for_usage(adapter)
             for key in USAGE_STATE_IDS:
+                if key == "hermes_usage_session":
+                    self.assertIn("Most recent session", values[key])
+                    self.assertNotIn("session-empty", values[key])
+                    continue
                 self.assertEqual(values[key], "Unavailable", key)
                 self.assertNotEqual(values[key], "0", key)
 
@@ -1728,11 +1747,12 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn(indicators_key, window.workspace.tabs)
             self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
-            self.assertEqual(len(indicators_panel.groups[0].controls), 32)
+            self.assertEqual(len(indicators_panel.groups[0].controls), 33)
             for index, field in enumerate(indicators_panel.groups[0].controls):
                 widget = indicator_widgets[field.id]
-                self.assertEqual(int(widget.grid_info()["column"]), 1)
-                self.assertEqual(int(widget.grid_info()["row"]), index)
+                target = widget.master if field.binding == "hermes_context_percent" else widget
+                self.assertEqual(int(target.grid_info()["column"]), 1)
+                self.assertEqual(int(target.grid_info()["row"]), index)
             indicators_canvas = window.catalog_canvases[indicators_key]
             bbox = indicators_canvas.bbox("all")
             self.assertIsNotNone(bbox)
@@ -1809,6 +1829,8 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIsNotNone(meter)
             if meter is not None:
                 self.assertEqual(float(meter.cget("value")), 0.0)
+            self.assertEqual(usage_widgets["indicator:hermes_usage_session"].cget("text"),
+                             "Unavailable")
             window.open_catalog_node("category:hermes-models", "hermes")
             models_key = window.workspace.active
             models_panel, models_widgets = window.catalog_views[models_key]
@@ -1915,13 +1937,25 @@ class HermesGuiTests(unittest.TestCase):
             self.assertEqual(widgets["indicator:hermes_daily_cost_estimated"].cget("text"),
                              "~$0.12")
             self.assertEqual(widgets["indicator:hermes_compressions"].cget("text"), "1")
+            session_text = widgets["indicator:hermes_usage_session"].cget("text")
+            self.assertIn("Most recent session", session_text)
+            self.assertIn("ref ", session_text)
+            self.assertNotIn("m/gui", session_text)
+            self.assertNotIn("session-gui", session_text)
             percent_widget = widgets["indicator:hermes_context_percent"]
             self.assertEqual(percent_widget.cget("text"), "32%")
             self.assertEqual(str(percent_widget.cget("foreground")), window.palette.info)
             meter = getattr(percent_widget, "_menumenu_meter", None)
             self.assertIsNotNone(meter)
-            self.assertEqual(float(meter.cget("value")), 32.0)
-            self.assertEqual(str(meter.cget("style")), "Info.Meter.Horizontal.TProgressbar")
+            if meter is not None:
+                self.assertEqual(float(meter.cget("value")), 32.0)
+                self.assertEqual(str(meter.cget("style")),
+                                 "Info.Meter.Horizontal.TProgressbar")
+                self.assertIs(meter.master, percent_widget.master)
+                self.assertGreaterEqual(meter.winfo_x(),
+                                        percent_widget.winfo_x() + percent_widget.winfo_width())
+                self.assertLessEqual(meter.winfo_x() -
+                                     (percent_widget.winfo_x() + percent_widget.winfo_width()), 8)
             canvas = window.catalog_canvases[key]
             bbox = canvas.bbox("all")
             self.assertIsNotNone(bbox)
@@ -1952,15 +1986,23 @@ class HermesGuiTests(unittest.TestCase):
             save_panel(target, personal)
             personal_key = window.open_panel(target)
             window.refresh()
+            self.root.update()
             view = window.personal_views[personal_key]
             self.assertEqual(view.widgets["percent"].cget("text"), "32%")
             self.assertEqual(str(view.widgets["percent"].cget("foreground")),
                              window.palette.info)
             personal_meter = getattr(view.widgets["percent"], "_menumenu_meter", None)
             self.assertIsNotNone(personal_meter)
-            self.assertEqual(float(personal_meter.cget("value")), 32.0)
-            self.assertEqual(str(personal_meter.cget("style")),
-                             "Info.Meter.Horizontal.TProgressbar")
+            if personal_meter is not None:
+                pct_widget = view.widgets["percent"]
+                self.assertIs(personal_meter.master, pct_widget.master)
+                self.assertEqual(float(personal_meter.cget("value")), 32.0)
+                self.assertEqual(str(personal_meter.cget("style")),
+                                 "Info.Meter.Horizontal.TProgressbar")
+                self.assertGreaterEqual(personal_meter.winfo_x(),
+                                        pct_widget.winfo_x() + pct_widget.winfo_width())
+                self.assertLessEqual(personal_meter.winfo_x() -
+                                     (pct_widget.winfo_x() + pct_widget.winfo_width()), 8)
             self.assertEqual(view.widgets["input"].cget("text"), "1,000")
             self.assertEqual(view.widgets["cost"].cget("text"), "~$0.12")
 

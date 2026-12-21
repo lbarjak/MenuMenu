@@ -13,6 +13,7 @@ result. Running sessions are never switched, approved or interrupted.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -81,6 +82,7 @@ ACTIVITY_STATE_IDS = (
 )
 ACTIVITY_VALUES_IDS = ("hermes_session_model", *ACTIVITY_STATE_IDS)
 USAGE_STATE_IDS = (
+    "hermes_usage_session",
     "hermes_session_input_tokens",
     "hermes_session_output_tokens",
     "hermes_session_cached_tokens",
@@ -349,7 +351,8 @@ def _read_usage_database(path: Path) -> dict[str, str]:
         latest_columns = ["id", "input_tokens", "output_tokens", "cache_read_tokens",
                           "cache_write_tokens", "estimated_cost_usd", "actual_cost_usd",
                           "cost_status"]
-        for optional in ("model_config", "last_activity_at", "started_at", "archived", "hidden"):
+        for optional in ("model_config", "last_activity_at", "started_at", "archived", "hidden",
+                         "source", "model"):
             if optional in session_columns:
                 latest_columns.append(optional)
         conditions = []
@@ -371,6 +374,23 @@ def _read_usage_database(path: Path) -> dict[str, str]:
             session = None
         if session is not None:
             latest = dict(session)
+            session_id = latest.get("id")
+            if isinstance(session_id, str) and session_id:
+                reference = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:8]
+                parts = ["Most recent session"]
+                source = _clean_text(latest.get("source"), 24)
+                if source:
+                    parts.append(source)
+                started_at = _number_nonneg(latest.get("started_at"))
+                if started_at is not None:
+                    try:
+                        parts.append("started " + datetime.fromtimestamp(started_at)
+                                     .strftime("%Y-%m-%d %H:%M"))
+                    except (OverflowError, OSError, ValueError):
+                        pass
+                parts.append(f"ref {reference}")
+                values["hermes_usage_session"] = (_clean_text(" · ".join(parts), MAX_USAGE_TEXT)
+                                                  or f"ref {reference}")
             for key, column in (("hermes_session_input_tokens", "input_tokens"),
                                 ("hermes_session_output_tokens", "output_tokens")):
                 number = _int_nonneg(latest.get(column))
@@ -385,7 +405,6 @@ def _read_usage_database(path: Path) -> dict[str, str]:
                                              latest.get("actual_cost_usd"))
             values["hermes_session_cost_estimated"] = estimated
             values["hermes_session_cost_actual"] = actual
-            session_id = latest.get("id")
             if (isinstance(session_id, str) and session_id
                     and {"session_id", "task", "api_call_count"} <= model_usage_columns):
                 try:
@@ -518,7 +537,7 @@ def _read_usage_database(path: Path) -> dict[str, str]:
                     if text:
                         values["hermes_usage_by_model"] = text
                 elif sessions_today == 0:
-                    values["hermes_usage_by_model"] = "None today"
+                    values["hermes_usage_by_model"] = "No sessions started today"
                 try:
                     provider_rows = [(row["name"], int(row["tokens"] or 0)) for row in
                                      connection.execute(base.format(field="billing_provider"),
@@ -530,7 +549,7 @@ def _read_usage_database(path: Path) -> dict[str, str]:
                     if text:
                         values["hermes_usage_by_provider"] = text
                 elif sessions_today == 0:
-                    values["hermes_usage_by_provider"] = "None today"
+                    values["hermes_usage_by_provider"] = "No sessions started today"
         return values
     except sqlite3.Error:
         return values
@@ -636,12 +655,13 @@ STATE_FIELDS = (
         ("No active work", "muted"), ("In progress*", "info"),
         ("Waiting for approval*", "warning"), ("Error*", "danger"), ("Unavailable", "muted"),
     )),
+    StateField("hermes_usage_session", "Session used for metrics"),
     StateField("hermes_session_input_tokens", "Session input tokens"),
     StateField("hermes_session_output_tokens", "Session output tokens"),
     StateField("hermes_session_cached_tokens", "Session cached tokens"),
-    StateField("hermes_daily_input_tokens", "Daily input tokens"),
-    StateField("hermes_daily_output_tokens", "Daily output tokens"),
-    StateField("hermes_daily_cached_tokens", "Daily cached tokens"),
+    StateField("hermes_daily_input_tokens", "Started today: input tokens"),
+    StateField("hermes_daily_output_tokens", "Started today: output tokens"),
+    StateField("hermes_daily_cached_tokens", "Started today: cached tokens"),
     StateField("hermes_context_used", "Context usage"),
     StateField("hermes_context_limit", "Context limit"),
     StateField("hermes_context_percent", "Context utilization", (
@@ -650,11 +670,11 @@ STATE_FIELDS = (
     ), progress=True),
     StateField("hermes_session_cost_estimated", "Session cost (estimated)"),
     StateField("hermes_session_cost_actual", "Session cost (actual)"),
-    StateField("hermes_daily_cost_estimated", "Daily cost (estimated)"),
-    StateField("hermes_daily_cost_actual", "Daily cost (actual)"),
+    StateField("hermes_daily_cost_estimated", "Started today: cost (estimated)"),
+    StateField("hermes_daily_cost_actual", "Started today: cost (actual)"),
     StateField("hermes_compressions", "Compressions (session)"),
-    StateField("hermes_usage_by_model", "Usage by model (today)"),
-    StateField("hermes_usage_by_provider", "Usage by provider (today)"),
+    StateField("hermes_usage_by_model", "Started today: by model"),
+    StateField("hermes_usage_by_provider", "Started today: by provider"),
 )
 _STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
 if any(not set(action.related_state_fields) <= _STATE_FIELD_IDS for action in ACTIONS):

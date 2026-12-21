@@ -996,13 +996,19 @@ class UiTests(unittest.TestCase):
                          ["refresh", "pct"])
         widget = widgets["indicator:pct"]
         self.assertIsInstance(widget, ttk.Label)
-        self.assertEqual(int(widget.grid_info()["column"]), 1)
+        cell = widget.master
+        self.assertIsInstance(cell, ttk.Frame)
+        self.assertEqual(int(cell.grid_info()["column"]), 1)
         self.assertEqual(widget.cget("text"), "42%")
         self.assertEqual(str(widget.cget("foreground")), window.palette.info)
         meter = getattr(widget, "_menumenu_meter", None)
         self.assertIsInstance(meter, ttk.Progressbar)
+        self.assertIs(meter.master, cell)
         self.assertEqual(float(meter.cget("value")), 42.0)
         self.assertEqual(str(meter.cget("style")), "Info.Meter.Horizontal.TProgressbar")
+        root.update()
+        self.assertGreaterEqual(meter.winfo_x(), widget.winfo_x() + widget.winfo_width())
+        self.assertLessEqual(meter.winfo_x() - (widget.winfo_x() + widget.winfo_width()), 8)
 
         adapter.value = "96%"
         window.refresh()
@@ -1032,9 +1038,16 @@ class UiTests(unittest.TestCase):
         self.assertEqual(view.widgets["pct"].cget("text"), "42%")
         personal_meter = getattr(view.widgets["pct"], "_menumenu_meter", None)
         self.assertIsInstance(personal_meter, ttk.Progressbar)
+        self.assertIs(personal_meter.master, view.widgets["pct"].master)
         self.assertEqual(float(personal_meter.cget("value")), 42.0)
         self.assertEqual(str(personal_meter.cget("style")),
                          "Info.Meter.Horizontal.TProgressbar")
+        root.update()
+        pct_widget = view.widgets["pct"]
+        self.assertGreaterEqual(personal_meter.winfo_x(),
+                                pct_widget.winfo_x() + pct_widget.winfo_width())
+        self.assertLessEqual(personal_meter.winfo_x() -
+                             (pct_widget.winfo_x() + pct_widget.winfo_width()), 8)
         window.skin_id.set("light")
         window.change_skin()
         self.assertEqual(str(view.widgets["pct"].cget("foreground")), window.palette.info)

@@ -63,30 +63,41 @@ def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False,
             elif compact_group:
                 ttk.Label(frame, text=control.label).grid(
                     row=row, column=0, sticky="w", padx=(2, 14), pady=0)
-                widget = ttk.Label(frame, text="Sample value" if invoke is None else "Unavailable",
-                                   anchor="w", justify="left")
-                widget.grid(row=row, column=1, sticky="w", pady=0)
-                if progress_fields and progress_fields.get(control.binding):
-                    frame.columnconfigure(2, weight=1)
-                    meter = ttk.Progressbar(frame, style="Meter.Horizontal.TProgressbar",
+                is_progress = bool(progress_fields and progress_fields.get(control.binding))
+                if is_progress:
+                    cell = ttk.Frame(frame)
+                    cell.grid(row=row, column=1, sticky="w", pady=0)
+                    widget = ttk.Label(cell, text="Sample value" if invoke is None else "Unavailable",
+                                       anchor="w", justify="left")
+                    widget.pack(side="left")
+                    meter = ttk.Progressbar(cell, style="Meter.Horizontal.TProgressbar",
                                             length=110, mode="determinate", maximum=100)
-                    meter.grid(row=row, column=2, sticky="w", padx=(10, 0), pady=0)
+                    meter.pack(side="left", padx=(6, 0))
                     setattr(widget, "_menumenu_meter", meter)
+                else:
+                    widget = ttk.Label(frame, text="Sample value" if invoke is None else "Unavailable",
+                                       anchor="w", justify="left")
+                    widget.grid(row=row, column=1, sticky="w", pady=0)
             else:
                 is_progress = bool(progress_fields and progress_fields.get(control.binding))
-                holder = ttk.Frame(frame, padding=(8, 6 if is_progress else 8), width=208,
-                                   height=82 if is_progress else 70)
+                holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
                 holder.pack_propagate(False)
                 holder.grid(row=row, column=0, sticky="ew", pady=4)
                 ttk.Label(holder, text=control.label).pack(anchor="w")
-                widget = ttk.Label(holder, text="Sample value" if invoke is None else "Unavailable", font=("TkDefaultFont", 14, "bold"),
-                                   width=20)
-                widget.pack(anchor="w")
                 if is_progress:
-                    meter = ttk.Progressbar(holder, style="Meter.Horizontal.TProgressbar",
-                                            length=180, mode="determinate", maximum=100)
-                    meter.pack(anchor="w", pady=(3, 0))
+                    value_row = ttk.Frame(holder)
+                    value_row.pack(anchor="w")
+                    widget = ttk.Label(value_row, text="Sample value" if invoke is None else "Unavailable",
+                                       font=("TkDefaultFont", 14, "bold"), width=6)
+                    widget.pack(side="left")
+                    meter = ttk.Progressbar(value_row, style="Meter.Horizontal.TProgressbar",
+                                            length=100, mode="determinate", maximum=100)
+                    meter.pack(side="left", padx=(6, 0))
                     setattr(widget, "_menumenu_meter", meter)
+                else:
+                    widget = ttk.Label(holder, text="Sample value" if invoke is None else "Unavailable", font=("TkDefaultFont", 14, "bold"),
+                                       width=20)
+                    widget.pack(anchor="w")
             widgets[control.id] = widget
     return widgets
 
