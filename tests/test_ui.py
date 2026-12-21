@@ -27,6 +27,15 @@ class UiTests(unittest.TestCase):
         self.window = PanelWindow(self.root, Path(self.temp.name) / "panel.json",
                                   Path(self.temp.name) / "preferences.json")
         self.root.update_idletasks()
+        self.assertTrue(self.window.wait_for_status())
+
+    def wait_status(self, window=None):
+        self.assertTrue((window or self.window).wait_for_status())
+
+    def refresh_status(self, window=None):
+        target = window or self.window
+        target.request_status_refresh()
+        self.wait_status(target)
 
     def test_widgets_stay_in_place_during_state_changes(self):
         self.window.open_personal_panel()
@@ -35,12 +44,14 @@ class UiTests(unittest.TestCase):
         self.assertFalse(widgets["start-button"].instate(["disabled"]))
         widgets["start-button"].invoke()
         self.root.update_idletasks()
+        self.wait_status()
         self.assertTrue(widgets["start-button"].instate(["disabled"]))
         self.assertFalse(widgets["complete-button"].instate(["disabled"]))
         self.assertEqual(widgets["phase-field"].cget("text"), "Running")
         self.assertEqual(self.window.widgets, widgets)
         self.assertEqual(positions, {key: widget.grid_info() for key, widget in widgets.items() if widget.winfo_manager() == "grid"})
         self.window.toggle_connection()
+        self.wait_status()
         self.assertTrue(widgets["complete-button"].instate(["disabled"]))
         self.assertEqual(widgets["phase-field"].cget("text"), "Unavailable")
 
@@ -132,6 +143,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.adapter.snapshot(), before)
         self.window.catalog_views[key][1]["action:start"].invoke()
         self.assertEqual(self.window.adapter.phase, "Running")
+        self.wait_status()
         self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
         self.window.workspace.close(key)
         self.assertNotIn(key, self.window.workspace.tabs)
@@ -184,6 +196,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.widgets, {})
         self.assertFalse(self.window.path.exists())
         self.window.toggle_connection()
+        self.wait_status()
         self.window.open_personal_panel()
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
 
@@ -448,6 +461,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "other.json",
                              Path(self.temp.name) / "other-preferences.json",
                              applications=(Application("Example application", adapter),))
+        self.wait_status(window)
         button = next(w for w in window.workspace.home.winfo_children()
                       if isinstance(w, ttk.Button) and w.cget("text") == "Example application")
         button.invoke()
@@ -461,7 +475,7 @@ class UiTests(unittest.TestCase):
         self.assertTrue(widget.instate(["disabled"]))
         self.assertEqual(adapter.invoked, [])
         adapter.connected = True
-        window.refresh()
+        self.refresh_status(window)
         self.assertFalse(widget.instate(["disabled"]))
         widget.invoke()
         self.assertEqual(adapter.invoked, ["start"])
@@ -506,6 +520,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "note-panel.json",
                              Path(self.temp.name) / "note-preferences.json",
                              applications=(Application("Visual Studio Code", adapter),))
+        self.wait_status(window)
         window.open_catalog("vscode")
         command_id = "workbench.action.terminal.toggleTerminal"
         expected = next(action.note for action in COMMANDS if action.id == command_id)
@@ -528,8 +543,9 @@ class UiTests(unittest.TestCase):
             self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
             with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
                  patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
-                window.refresh()
+                self.refresh_status(window)
                 second.invoke()
+                self.wait_status(window)
                 invoke.assert_called_once_with(related_id)
         window.open_catalog_node("placement:p-explorer", "vscode")
         page = window.workspace.tabs[window.workspace.active].page
@@ -548,6 +564,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "bridge-panel.json",
                              Path(self.temp.name) / "bridge-preferences.json",
                              applications=(Application("Visual Studio Code", adapter),))
+        self.wait_status(window)
         window.open_catalog("vscode")
         reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
         nodes = window.catalog_nodes["vscode"]
@@ -564,18 +581,19 @@ class UiTests(unittest.TestCase):
         active = Snapshot(True, frozenset({reload_id}), {})
         with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
              patch.object(adapter, "invoke", return_value=Result(True, "Accepted")) as invoke:
-            window.refresh()
+            self.refresh_status(window)
             self.assertTrue(reload.instate(["disabled"]))
             self.assertFalse(start.instate(["disabled"]))
             self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
             start.invoke()
             invoke.assert_called_once_with(start_id)
             snapshot.return_value = active
-            window.refresh()
+            self.refresh_status(window)
             self.assertFalse(reload.instate(["disabled"]))
             self.assertTrue(start.instate(["disabled"]))
             reload.invoke()
             self.assertEqual(invoke.call_args.args, (reload_id,))
+            self.wait_status(window)
             window.open_catalog_node("placement:p-reload-window", "vscode")
             leaf, _ = window.catalog_views[window.workspace.active]
             self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])
@@ -683,6 +701,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "related-panel.json",
                              Path(self.temp.name) / "related-preferences.json",
                              applications=(Application("Related demo", RelatedAdapter()),))
+        self.wait_status(window)
         window.open_catalog("related")
         window.open_catalog_node("category:cat-a", "related")
         key = window.workspace.active
@@ -716,6 +735,7 @@ class UiTests(unittest.TestCase):
         vs_window = PanelWindow(vs_root, Path(self.temp.name) / "vs-panel.json",
                                 Path(self.temp.name) / "vs-preferences.json",
                                 applications=(Application("Visual Studio Code", vscode),))
+        self.wait_status(vs_window)
         vs_window.open_catalog("vscode")
         vs_window.open_catalog_node("category:workspace-window", "vscode")
         vs_panel, _ = vs_window.catalog_views[vs_window.workspace.active]
@@ -758,19 +778,21 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "notice-panel.json",
                              Path(self.temp.name) / "notice-preferences.json",
                              applications=(Application("Notice demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("notice")
         window.open_catalog_node("action:refresh", "notice")
         key = "catalog:notice:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshing...")
         adapter.notice = "Refreshed."
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         window.status.set("Unrelated feedback")
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_fast_background_completion_notice_is_not_lost_before_first_refresh(self):
@@ -797,16 +819,18 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "fast-panel.json",
                              Path(self.temp.name) / "fast-preferences.json",
                              applications=(Application("Fast demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("fast")
         window.open_catalog_node("action:refresh", "fast")
         key = "catalog:fast:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshed fast.")
         window.status.set("Unrelated feedback")
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_consecutive_identical_completion_notices_with_revisions_are_not_lost(self):
@@ -839,28 +863,31 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "rev-panel.json",
                              Path(self.temp.name) / "rev-preferences.json",
                              applications=(Application("Revision demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("rev")
         window.open_catalog_node("action:refresh", "rev")
         key = "catalog:rev:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshing...")
         adapter.revision += 1
         adapter.notice = "Refreshed."
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         # Second action completes with the identical text before the first refresh:
         # revision change must still replace the pending progress text.
         adapter.fast = True
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         window.status.set("Unrelated feedback")
         adapter.revision += 1
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_favorite_choice_preferences_are_bounded_and_preserve_other_settings(self):
@@ -1078,6 +1105,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "choice-panel.json",
                              Path(self.temp.name) / "choice-preferences.json",
                              applications=(Application("Choice demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("choice")
         window.open_catalog_node("action:choose", "choice")
         key = window.workspace.active
@@ -1152,6 +1180,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "tones-panel.json",
                              Path(self.temp.name) / "tones-preferences.json",
                              applications=(Application("Tone demo", ToneAdapter()),))
+        self.wait_status(window)
         window.open_catalog("tones")
         window.open_catalog_node("action:refresh", "tones")
         key = window.workspace.active
@@ -1491,6 +1520,7 @@ class UiTests(unittest.TestCase):
                              applications=(Application("Progress demo", adapter),))
         root.geometry("780x540")
         root.update()
+        self.wait_status(window)
         window.open_catalog("progress")
         window.open_catalog_node("action:refresh", "progress")
         root.update()
@@ -1515,14 +1545,14 @@ class UiTests(unittest.TestCase):
         self.assertLessEqual(meter.winfo_x() - (widget.winfo_x() + widget.winfo_width()), 8)
 
         adapter.value = "96%"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(widget.cget("text"), "96%")
         self.assertEqual(str(widget.cget("foreground")), window.palette.warning)
         self.assertEqual(float(meter.cget("value")), 96.0)
         self.assertEqual(str(meter.cget("style")), "Warning.Meter.Horizontal.TProgressbar")
 
         adapter.value = "Unavailable"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(widget.cget("text"), "Unavailable")
         self.assertEqual(str(widget.cget("foreground")), window.palette.muted)
         self.assertEqual(float(meter.cget("value")), 0.0)
@@ -1537,7 +1567,7 @@ class UiTests(unittest.TestCase):
         target = Path(self.temp.name) / "progress-personal.json"
         save_panel(target, personal)
         personal_key = window.open_panel(target)
-        window.refresh()
+        self.refresh_status(window)
         view = window.personal_views[personal_key]
         self.assertEqual(view.widgets["pct"].cget("text"), "42%")
         personal_meter = getattr(view.widgets["pct"], "_menumenu_meter", None)
@@ -1687,6 +1717,7 @@ class UiTests(unittest.TestCase):
             settings = Path(self.temp.name) / "form-dispatch-prefs.json"
             window = PanelWindow(root, panel_path, settings, applications=(
                 Application("Form Demo", adapter),))
+            self.assertTrue(window.wait_for_status())
             panel = Panel("Form panel", "formapp", 1, (
                 Group("g", "Group", (
                     Control("form-control", "New entry...", "action", "formapp.new"),)),)).validated()

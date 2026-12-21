@@ -158,3 +158,34 @@ Continued on `task/hermes-009-skills-tools-mcp` after the B4 report. Reproduced 
 - Existing Designer preview/save tests, ChoiceActionDialog search/favorites tests and taxonomy editor save/reset tests pass unchanged, confirming dialog functionality remains intact.
 - No other per-dialog trace registrations were found; `PanelWindow.designer`/`taxonomy_editor` were the remaining persistent parent references to closed dialogs.
 - Full regression suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 248 tests OK.
+
+## RELEASE-0.3.0-B5 — Non-blocking adapter status refresh
+
+Continued on `task/hermes-009-skills-tools-mcp` after `e863bdd`. Status acquisition is now adapter-neutral and runs in bounded background workers; Tk widget work remains exclusively on the main thread. Owner configuration, preferences and running sessions were preserved. No polling-interval or socket-timeout workaround was used: the existing 1,000 ms status cadence remains, and the existing socket timeouts are unchanged.
+
+### Implementation
+
+- New `menumenu/status.py`: one daemon status worker per registered adapter with a single in-flight probe, coalescing pending requests to the latest state version, and a single result slot (no unbounded queues). Duplicate requests for the same active version do not enqueue extra probes.
+- `Runtime`: added `display_from_snapshot()` and optional cached snapshot to `invoke()`; existing `display()`/`invoke()` behavior remains for direct callers.
+- `PanelWindow`: caches one `Snapshot` per adapter; `refresh()` only applies cached snapshots and never calls `adapter.snapshot()` on the Tk thread. `_poll_catalogs()` schedules background probes every 1,000 ms; a 50 ms main-thread drain applies completed results. `_show_invoke_result()` no longer probes synchronously; it records the action result, invalidates the adapter's status version and requests a fresh background probe so completion notices reconcile asynchronously.
+- Per-adapter monotonic state versions and probe sequences reject stale results so an older probe cannot overwrite newer state or action feedback. Changed snapshots trigger one widget refresh; unchanged snapshots do not cause redundant UI work. Adapter errors/timeouts are contained in the worker, keep the last cached snapshot, and the worker continues retrying. Closed tabs remove only their views; late results update the adapter cache without touching closed widgets. Shutdown cancels timers and joins workers with a bounded wait.
+- `VSCodeAdapter`: added an internal `RLock` around `snapshot()`/`invoke()` to serialize the worker probe and UI invocation against the adapter cache.
+
+### Measurements — before and after
+
+Responsiveness harness used the same 20 ms Tk heartbeat, isolated XDG config/runtime/Hermes home and the equivalent `fake_endpoints.py` slow endpoints (Hermes 0.25 s per identify/status request, VS Code 0.5 s per socket request).
+
+| Scenario | Before (B3 report) | After B5 |
+| --- | --- | --- |
+| Slow Hermes only (7 s, idle-equivalent `measure_ui.py`) | 249 samples, p50 1.63 ms, p95 17.07 ms, max 510.23 ms, 4 samples >250 ms | 348 samples, p50 9.21 ms, p95 22.39 ms, max 25.40 ms, 0 >100 ms, 0 >250 ms |
+| Slow VS Code only (7 s, idle-equivalent) | 313 samples, p50 1.51 ms, p95 6.57 ms, max 122.59 ms, 6 samples >100 ms | 348 samples, p50 19.09 ms, p95 28.23 ms, max 30.63 ms, 0 >100 ms, 0 >250 ms |
+| Both slow simultaneously (7 s, idle-equivalent) | not previously measured combined | 348 samples, p50 22.60 ms, p95 33.50 ms, max 36.85 ms, 0 >100 ms, 0 >250 ms; long status 474 chars preserved |
+| No slow endpoint (7 s, idle-equivalent) | — | 348 samples, p50 15.28 ms, p95 28.48 ms, max 31.39 ms, 0 >100 ms |
+| Normal use: panels incl. 64-control, resize, skin, close, catalog (7 s) | normal p95 39.48 ms, max 81.93 ms | none: 338 samples p50 22.31 ms p95 37.83 ms max 80.98 ms; Hermes: 336 p50 5.19 p95 20.46 max 86.95; VS Code: 342 p50 3.85 p95 31.11 max 50.09; both: 336 p50 5.09 p95 31.74 max 77.48 — all 0 >100 ms, 0 >250 ms |
+| Repeated panels/resize/skin + simulator command execution with both slow endpoints (8 s) | — | 380 samples, p50 4.49 ms, p95 39.44 ms, max 90.95 ms, 0 >100 ms, 0 >250 ms; Start result `Operation: Running` and Complete result `Operation: Completed` preserved; status workers 3 (Simulator, VS Code, Hermes), RSS 42,332→43,260 kB, fds 8→7, workers alive after destroy 0 |
+
+### Regression coverage and verification
+
+- Added `tests/test_status.py` (10 tests): coalesced duplicate requests/single in-flight probe, slow adapter not delaying a fast adapter, worker survival after adapter exceptions and clean stop, cached refresh never calling `adapter.snapshot()` on the main thread, slow-probe Tk heartbeat non-blocking and recovery, stale result rejection after invalidation, action result preservation while a stale probe finishes, unavailable/error/recovery state, repeated tab open/close + resize + skin switching with slow probes and bounded workers/fds, and clean shutdown with an in-flight slow probe.
+- Existing GUI tests were adapted to await asynchronous status updates via `wait_for_status()` / status refresh helpers; full suite: `MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 DISPLAY=:0 python3 -m unittest discover -s tests -v` — 258 tests OK.
+- Remaining limitation: external `adapter.invoke()` remains a synchronous adapter API call (command execution itself is outside the status-acquisition path); slow status probes no longer block UI refresh, and command execution tested here uses the simulator personal panel while both slow endpoints remain active.

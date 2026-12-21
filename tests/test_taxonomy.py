@@ -230,6 +230,14 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.adapter = VSCodeAdapter(self.dir / "runtime")
         self.window = PanelWindow(self.root, self.panel_path, self.dir / "preferences.json",
                                   applications=(Application("Visual Studio Code", self.adapter),))
+        self.assertTrue(self.window.wait_for_status())
+
+    def wait_status(self):
+        self.assertTrue(self.window.wait_for_status())
+
+    def refresh_status(self):
+        self.window.request_status_refresh()
+        self.wait_status()
 
     def descendant_iids(self, tree, parent=""):
         result = []
@@ -259,10 +267,12 @@ class TaxonomyGuiTests(unittest.TestCase):
         ready = Snapshot(True, frozenset({"workbench.action.togglePanel"}), {})
         with patch.object(self.adapter, "snapshot", return_value=ready), \
              patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
-            self.window.refresh()
+            self.refresh_status()
             self.assertFalse(widgets["p-panel-terminal"].instate(["disabled"]))
             widgets["p-panel-terminal"].invoke()
+            self.wait_status()
             invoke.assert_called_once_with("workbench.action.togglePanel")
+        self.refresh_status()
         self.window.open_catalog_node("placement:p-panel-workspace", "vscode")
         panel2, widgets2 = self.window.catalog_views[self.window.workspace.active]
         self.assertEqual(panel2.groups[0].controls[0].binding, "workbench.action.togglePanel")
@@ -281,10 +291,11 @@ class TaxonomyGuiTests(unittest.TestCase):
         with patch.object(self.adapter, "snapshot", return_value=Snapshot(
                 True, frozenset({"opensshremotes.showLog"}), {})), \
              patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
-            self.window.refresh()
+            self.refresh_status()
             self.assertFalse(widgets["p-ssh-log"].instate(["disabled"]))
             self.assertTrue(widgets["p-ssh-connect"].instate(["disabled"]))
             widgets["p-ssh-log"].invoke()
+            self.wait_status()
             invoke.assert_called_once_with("opensshremotes.showLog")
         self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
 
@@ -330,7 +341,7 @@ class TaxonomyGuiTests(unittest.TestCase):
         with patch.object(self.adapter, "snapshot", return_value=Snapshot(True, frozenset({toggle}), {})), \
              patch.object(self.adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
             while True:
-                self.window.refresh()
+                self.refresh_status()
                 panel, widgets = self.window.catalog_views[key]
                 for control in panel.groups[0].controls:
                     seen.append(control.id)
@@ -340,8 +351,10 @@ class TaxonomyGuiTests(unittest.TestCase):
                 buttons["Next"].invoke()
             self.assertEqual(seen, [f"large-{i}" for i in range(201)])
             widgets["large-200"].invoke()
+            self.wait_status()
             invoke.assert_called_once_with(toggle)
             buttons["Previous"].invoke()
+            self.wait_status()
             self.assertFalse(buttons["Next"].instate(["disabled"]))
         self.assertEqual(self.panel_path.read_bytes(), self.panel_bytes)
 
@@ -434,7 +447,7 @@ class TaxonomyGuiTests(unittest.TestCase):
         self.assertTrue(widget.instate(["disabled"]))
         adapter = self.adapter
         with patch.object(adapter, "invoke") as invoke:
-            self.window.refresh()
+            self.refresh_status()
             self.assertFalse(widget.instate(["disabled"]) is False)
             invoke.assert_not_called()
         self.assertIn("p-missing", [p.id for p in load_taxonomy_file(

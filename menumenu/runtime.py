@@ -1,7 +1,7 @@
 """Resolve panel bindings and authorize execution against a live adapter snapshot."""
 
 from dataclasses import dataclass
-from menumenu.adapter import Adapter, Result
+from menumenu.adapter import Adapter, Result, Snapshot
 from menumenu.model import Panel
 
 
@@ -17,8 +17,11 @@ class Runtime:
         self.adapter = adapter
 
     def display(self, panel: Panel) -> dict[str, DisplayState]:
+        return self.display_from_snapshot(panel, self.adapter.snapshot())
+
+    def display_from_snapshot(self, panel: Panel, snapshot: Snapshot) -> dict[str, DisplayState]:
+        """Resolve bindings against a snapshot supplied by the UI's status cache."""
         catalog = self.adapter.catalog()
-        snapshot = self.adapter.snapshot()
         matches = panel.adapter_id == catalog.adapter_id
         action_ids = {a.id for a in catalog.actions}
         field_ids = {s.id for s in catalog.state_fields}
@@ -38,11 +41,14 @@ class Runtime:
                     output[control.id] = DisplayState(value=str(value))
         return output
 
-    def invoke(self, panel: Panel, control_id: str) -> Result:
+    def invoke(self, panel: Panel, control_id: str,
+               snapshot: Snapshot | None = None) -> Result:
         control = next((c for g in panel.groups for c in g.controls if c.id == control_id), None)
         if control is None or control.kind != "action":
             return Result(False, "Unknown action control.")
-        state = self.display(panel)[control_id]
+        states = (self.display(panel) if snapshot is None
+                  else self.display_from_snapshot(panel, snapshot))
+        state = states[control_id]
         if not state.enabled:
             return Result(False, state.reason)
         return self.adapter.invoke(control.binding)

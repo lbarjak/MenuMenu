@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import stat
+import threading
 import time
 
 from menumenu.adapter import Action, Catalog, Result, Snapshot
@@ -37,6 +38,7 @@ class VSCodeAdapter:
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._endpoint = None
+        self._lock = threading.RLock()
 
     def catalog(self) -> Catalog:
         return Catalog("vscode", COMMANDS, (), taxonomy=VSCODE_TAXONOMY)
@@ -103,26 +105,28 @@ class VSCodeAdapter:
         return None, Snapshot(False, frozenset(), {})
 
     def snapshot(self) -> Snapshot:
-        if time.monotonic() - self._checked >= 0.5:
-            self._endpoint, self._cached = self._discover()
-            self._checked = time.monotonic()
-        return self._cached
+        with self._lock:
+            if time.monotonic() - self._checked >= 0.5:
+                self._endpoint, self._cached = self._discover()
+                self._checked = time.monotonic()
+            return self._cached
 
     def invoke(self, action_id: str) -> Result:
         if action_id not in COMMAND_IDS:
             return Result(False, "Unknown VS Code action.")
-        endpoint, state = self._discover()
-        # Reject a changed target instead of accidentally using another window.
-        if endpoint is None or endpoint != self._endpoint or action_id not in state.enabled:
-            self._checked = float("-inf")
-            return Result(False, "VS Code bridge unavailable or changed. Refresh and try again.")
-        try:
-            reply = self._request(endpoint, {"op": "invoke", "id": action_id}, 1.5)
-            message = reply.get("message")
-            if not isinstance(message, str):
-                raise ValueError("Invalid bridge response.")
-            return Result(reply["ok"], message)
-        except (OSError, ValueError):
-            return Result(False, "No command acknowledgement. Check VS Code before trying again.")
-        finally:
-            self._checked = float("-inf")
+        with self._lock:
+            endpoint, state = self._discover()
+            # Reject a changed target instead of accidentally using another window.
+            if endpoint is None or endpoint != self._endpoint or action_id not in state.enabled:
+                self._checked = float("-inf")
+                return Result(False, "VS Code bridge unavailable or changed. Refresh and try again.")
+            try:
+                reply = self._request(endpoint, {"op": "invoke", "id": action_id}, 1.5)
+                message = reply.get("message")
+                if not isinstance(message, str):
+                    raise ValueError("Invalid bridge response.")
+                return Result(reply["ok"], message)
+            except (OSError, ValueError):
+                return Result(False, "No command acknowledgement. Check VS Code before trying again.")
+            finally:
+                self._checked = float("-inf")

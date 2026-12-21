@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+import time
 import tkinter as tk
 import uuid
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Application, Catalog, Choice, FormField, FormSpec, Result
+from menumenu.adapter import Application, Catalog, Choice, FormField, FormSpec, Result, Snapshot
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
@@ -22,6 +23,7 @@ from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
+from menumenu.status import StatusMonitor
 from menumenu import skins
 
 
@@ -266,6 +268,14 @@ class PanelWindow:
         if len(self.applications) != len(registered):
             raise ValueError("Duplicate application adapter IDs.")
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
+        self.status_monitor = StatusMonitor()
+        self.snapshots = {}
+        self._status_sequences = {}
+        self._pending_action_messages = {}
+        for adapter_id, app in self.applications.items():
+            self.status_monitor.register(adapter_id, app.adapter)
+            self.snapshots[adapter_id] = Snapshot(False, frozenset(), {})
+            self._status_sequences[adapter_id] = 0
         self.adapter_notices = {key: None for key in self.applications}
         self.adapter_notice_revisions = {key: 0 for key in self.applications}
         self.catalog_nodes = {}
@@ -280,6 +290,8 @@ class PanelWindow:
         self.catalog_search_refresh = {}
         self.catalog_search_traces = {}
         self._poll = None
+        self._drain_after = None
+        self._closed = False
         self.designer = None
         self.taxonomy_editor = None
         self.about_logo_image = None
@@ -307,8 +319,9 @@ class PanelWindow:
         self._discover_saved_panels()
         self._refresh_personal_home()
         self.workspace.show_home()
-        if applications:
-            self._poll = self.root.after(1000, self._poll_catalogs)
+        self._drain_after = self.root.after(50, self._drain_status_loop)
+        self._poll = self.root.after(1000, self._poll_catalogs)
+        self.request_status_refresh()
 
     def _menu(self):
         # Classic Tk menubuttons share the native menu grab and switch directly
@@ -521,14 +534,113 @@ class PanelWindow:
             self.theme.stop()
 
     def _stop_poll_on_exit(self, event):
-        if event.widget is self.root and self._poll is not None:
-            self.root.after_cancel(self._poll)
-            self._poll = None
+        if event.widget is self.root:
+            self._closed = True
+            if self._poll is not None:
+                self.root.after_cancel(self._poll)
+                self._poll = None
+            if self._drain_after is not None:
+                self.root.after_cancel(self._drain_after)
+                self._drain_after = None
+            self.status_monitor.stop()
 
     def _poll_catalogs(self):
         self._poll = None
-        self.refresh()
+        if self._closed:
+            return
+        self.request_status_refresh()
         self._poll = self.root.after(1000, self._poll_catalogs)
+
+    def request_status_refresh(self, adapter_id: str | None = None, *, invalidate: bool = False):
+        """Schedule a bounded background snapshot probe; never blocks the UI."""
+        if self._closed:
+            return
+        if adapter_id is not None:
+            if invalidate:
+                self.status_monitor.invalidate(adapter_id)
+            else:
+                self.status_monitor.request(adapter_id)
+            return
+        if invalidate:
+            for key in self.status_monitor.adapter_ids:
+                self.status_monitor.invalidate(key)
+        else:
+            self.status_monitor.request()
+
+    def _drain_status_loop(self):
+        self._drain_after = None
+        if self._closed:
+            return
+        self._apply_status_results()
+        self._drain_after = self.root.after(50, self._drain_status_loop)
+
+    def _apply_status_results(self) -> bool:
+        results = self.status_monitor.drain()
+        applied = False
+        for result in results:
+            if self._apply_status_probe(result):
+                applied = True
+        if applied:
+            self.refresh()
+        return applied
+
+    def _apply_status_probe(self, result) -> bool:
+        if result.error is not None or result.snapshot is None:
+            return False
+        if result.version != self.status_monitor.version(result.adapter_id):
+            return False
+        previous_sequence = self._status_sequences.get(result.adapter_id, 0)
+        if result.sequence <= previous_sequence:
+            return False
+        self._status_sequences[result.adapter_id] = result.sequence
+        previous = self.snapshots.get(result.adapter_id)
+        changed = result.snapshot != previous
+        self.snapshots[result.adapter_id] = result.snapshot
+        action_message = self._pending_action_messages.pop(result.adapter_id, None)
+        self._apply_adapter_notice(result.adapter_id, result.snapshot, action_message)
+        return changed
+
+    def _apply_adapter_notice(self, adapter_id: str, snapshot: Snapshot,
+                              action_message: str | None = None):
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return
+        notice = snapshot.notice
+        previous = self.adapter_notices.get(adapter_id)
+        revision = getattr(snapshot, "notice_revision", 0)
+        previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
+        changed = (revision != previous_revision
+                   or (revision == 0 and notice != previous))
+        if changed:
+            if notice is not None:
+                if action_message is not None:
+                    if notice != action_message:
+                        self.status.set(notice)
+                elif previous is not None and self.status.get() == previous:
+                    self.status.set(notice)
+            self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
+        elif action_message is not None and notice == action_message:
+            self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
+
+    def wait_for_status(self, timeout: float = 3.0) -> bool:
+        """Pump the Tk loop until current background probes are drained.
+
+        Used by tests and diagnostics; ordinary UI paths never wait here.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            self.root.update()
+            self._apply_status_results()
+            if not self.status_monitor.busy() and not self.status_monitor.has_results():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.002)
+
+    def _snapshot_for(self, adapter_id: str) -> Snapshot:
+        return self.snapshots.get(adapter_id, Snapshot(False, frozenset(), {}))
 
     def _tab_closed(self, key):
         self.catalog_views.pop(key, None)
@@ -1259,7 +1371,8 @@ class PanelWindow:
         for key, view in self.personal_views.items():
             panel = self.personal_documents[key].panel
             runtime = self._personal_runtime(key)
-            states = runtime.display(panel)
+            snapshot = self._snapshot_for(panel.adapter_id)
+            states = runtime.display_from_snapshot(panel, snapshot)
             for group in panel.groups:
                 for control in group.controls:
                     widget = view.widgets[control.id]
@@ -1272,7 +1385,6 @@ class PanelWindow:
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)
-            snapshot = runtime.adapter.snapshot()
             if panel.adapter_id == "simulator":
                 view.connection.state(["!disabled"])
                 view.connection.configure(text="Disconnect" if snapshot.connected else "Connect")
@@ -1282,13 +1394,14 @@ class PanelWindow:
                                           ("Connected" if snapshot.connected and panel.adapter_id in self.runtimes else "Disconnected"))
 
         for adapter_id, status in self.catalog_status.values():
-            snapshot = self.applications[adapter_id].adapter.snapshot()
+            snapshot = self._snapshot_for(adapter_id)
             status.configure(text=snapshot.connection_label or ("Connected" if snapshot.connected else "Disconnected"))
         for key, (panel, widgets) in list(self.catalog_views.items()):
             if key not in self.workspace.tabs:
                 del self.catalog_views[key]
                 continue
-            states = self.runtimes[panel.adapter_id].display(panel)
+            states = self.runtimes[panel.adapter_id].display_from_snapshot(
+                panel, self._snapshot_for(panel.adapter_id))
             for group in panel.groups:
                 for control in group.controls:
                     widget = widgets[control.id]
@@ -1301,25 +1414,9 @@ class PanelWindow:
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)
-        # Adapters may publish a transient notice for background work. Only
-        # replace the status bar when it still shows the previous notice, so a
-        # later unrelated user action is never overwritten.
-        for adapter_id, app in self.applications.items():
-            snapshot = app.adapter.snapshot()
-            notice = snapshot.notice
-            previous = self.adapter_notices.get(adapter_id)
-            revision = getattr(snapshot, "notice_revision", 0)
-            previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
-            changed = (revision != previous_revision
-                       or (revision == 0 and notice != previous))
-            if changed:
-                if notice is not None and previous is not None and self.status.get() == previous:
-                    self.status.set(notice)
-                self.adapter_notices[adapter_id] = notice
-                self.adapter_notice_revisions[adapter_id] = revision
 
     def _show_invoke_result(self, adapter_id: str, result: Result):
-        """Show an action result and keep background notices race-free.
+        """Show an action result without blocking on adapter status.
 
         A fast background worker can publish its completion notice before the
         first refresh observes the pending one; in that case show the new notice
@@ -1330,21 +1427,10 @@ class PanelWindow:
         app = self.applications.get(adapter_id)
         if app is None:
             return
-        snapshot = app.adapter.snapshot()
-        notice = snapshot.notice
-        revision = getattr(snapshot, "notice_revision", 0)
-        previous = self.adapter_notices.get(adapter_id)
-        previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
-        changed = (revision != previous_revision
-                   or (revision == 0 and notice != previous))
-        if changed:
-            if notice is not None and notice != result.message:
-                self.status.set(notice)
-            self.adapter_notices[adapter_id] = notice
-            self.adapter_notice_revisions[adapter_id] = revision
-        elif notice == result.message:
-            self.adapter_notices[adapter_id] = notice
-            self.adapter_notice_revisions[adapter_id] = revision
+        # Notices and completion feedback are reconciled from the next
+        # background snapshot, never by probing synchronously on the UI thread.
+        self._pending_action_messages[adapter_id] = result.message
+        self.request_status_refresh(adapter_id, invalidate=True)
 
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key
@@ -1461,19 +1547,20 @@ class PanelWindow:
 
     def perform_invoke(self, panel: Panel, control_id: str) -> Result:
         runtime = self.runtimes.get(panel.adapter_id, self.runtime)
+        snapshot = self._snapshot_for(panel.adapter_id)
         action = self._action_for_control(panel, control_id)
         kind = getattr(action, "kind", "action") if action is not None else "action"
         if kind == "choice":
-            state = runtime.display(panel).get(control_id)
+            state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
             if state is not None and not state.enabled:
                 return Result(False, state.reason or "Action is unavailable.")
             return self._invoke_choice(panel.adapter_id, action)
         if kind == "form":
-            state = runtime.display(panel).get(control_id)
+            state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
             if state is not None and not state.enabled:
                 return Result(False, state.reason or "Action is unavailable.")
             return self._invoke_form(panel.adapter_id, action)
-        return runtime.invoke(panel, control_id)
+        return runtime.invoke(panel, control_id, snapshot)
 
     def toggle_connection(self, key=None):
         panel = self.personal_documents[key or self._personal_key].panel
@@ -1485,6 +1572,7 @@ class PanelWindow:
     def toggle_simulator(self):
         self.adapter.connected = not self.adapter.connected
         self.status.set("Simulator connected" if self.adapter.connected else "Simulator disconnected")
+        self.request_status_refresh("simulator", invalidate=True)
         self.refresh()
 
     def open_panel(self, path=None):

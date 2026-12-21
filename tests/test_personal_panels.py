@@ -135,6 +135,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
                                   self.dir / "preferences.json",
                                   applications=(self.application,))
         self.root.update_idletasks()
+        self.assertTrue(self.window.wait_for_status())
 
     def test_create_via_adapter_selection_edit_save_reopen_offline_disabled(self):
         target = self.dir / "vscode-personal.json"
@@ -246,6 +247,7 @@ class PersonalPanelGuiTests(unittest.TestCase):
         self.assertFalse(self.window.widgets["start-button"].instate(["disabled"]))
         self.window.widgets["start-button"].invoke()
         self.root.update_idletasks()
+        self.assertTrue(self.window.wait_for_status())
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
         self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
 
@@ -270,14 +272,17 @@ class PersonalPanelGuiTests(unittest.TestCase):
         with patch.object(adapter, "snapshot", return_value=Snapshot(
                 True, frozenset({"workbench.view.explorer"}), {})), \
              patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
-            self.window.refresh()
+            self.window.request_status_refresh()
+            self.assertTrue(self.window.wait_for_status())
             # Even a hidden view's button retains its original document and adapter.
             first_widgets["start-button"].invoke()
+            self.assertTrue(self.window.wait_for_status())
             self.assertEqual(self.window.adapter.phase, "Running")
             self.assertEqual(first_widgets["phase-field"].cget("text"), "Running")
             invoke.assert_not_called()
             self.window.workspace.select(first_key)
             second_widgets["start-button"].invoke()
+            self.assertTrue(self.window.wait_for_status())
             invoke.assert_called_once_with("workbench.view.explorer")
             self.assertEqual(self.window.adapter.phase, "Running")
         self.assertEqual(first.read_bytes(), first_before)
