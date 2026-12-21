@@ -62,6 +62,14 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Ctrl+J", notes["workbench.action.terminal.toggleTerminal"])
         self.assertIn("Start Bridge", notes[RELOAD_WINDOW])
 
+    def test_terminal_toggle_note_explains_focus_and_keyboard_shortcuts_modal(self):
+        note = next(a.note for a in COMMANDS if a.id == "workbench.action.terminal.toggleTerminal")
+        self.assertIn("visible but unfocused", note)
+        self.assertIn("focused first", note)
+        self.assertIn("invoke again", note)
+        self.assertIn("Keyboard Shortcuts", note)
+        self.assertIn("cover the panel until closed", note)
+
     def test_terminal_toggle_has_panel_toggle_as_related_action(self):
         terminal, panel = [a for a in COMMANDS if a.category == ("Command Palette (Ctrl+Shift+P)", "Terminal")]
         self.assertEqual(terminal.id, "workbench.action.terminal.toggleTerminal")

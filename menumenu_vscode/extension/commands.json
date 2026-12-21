@@ -11,7 +11,7 @@
   {"id":"workbench.action.zoomIn","label":"Zoom In","category":["Command Palette (Ctrl+Shift+P)","View","Appearance"]},
   {"id":"workbench.action.zoomOut","label":"Zoom Out","category":["Command Palette (Ctrl+Shift+P)","View","Appearance"]},
   {"id":"workbench.action.zoomReset","label":"Reset Zoom","category":["Command Palette (Ctrl+Shift+P)","View","Appearance"]},
-  {"id":"workbench.action.terminal.toggleTerminal","label":"Toggle Integrated Terminal","category":["Command Palette (Ctrl+Shift+P)","Terminal"],"note":"Tip: If Toggle Integrated Terminal stops responding, use Toggle Panel (Ctrl+J), or press Ctrl+J in VS Code. Toggling the panel restored the command in our tests.","related_actions":["workbench.action.togglePanel"]},
+  {"id":"workbench.action.terminal.toggleTerminal","label":"Toggle Integrated Terminal","category":["Command Palette (Ctrl+Shift+P)","Terminal"],"note":"Tip: A visible but unfocused terminal is focused first; invoke again or use Toggle Panel (Ctrl+J). Keyboard Shortcuts can cover the panel until closed.","related_actions":["workbench.action.togglePanel"]},
   {"id":"workbench.action.togglePanel","label":"Toggle Panel (Ctrl+J)","category":["Command Palette (Ctrl+Shift+P)","Terminal"]},
   {"id":"workbench.action.openSettings","label":"Settings","category":["Command Palette (Ctrl+Shift+P)","Preferences"]},
   {"id":"workbench.action.openGlobalKeybindings","label":"Keyboard Shortcuts","category":["Command Palette (Ctrl+Shift+P)","Preferences"]},
