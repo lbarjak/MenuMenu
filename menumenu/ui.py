@@ -726,9 +726,9 @@ class PanelWindow:
                 leaf_keys.add(node_id)
             search_entries.append((node_id, item))
         self.catalog_search_entries[adapter_id] = tuple(search_entries)
-        # Preserve the existing read-only state-field catalog root.
+        # Keep the existing read-only state-field overview as a generic page.
         if catalog.state_fields:
-            tree.insert("", "end", iid="indicators", text="Indicators", open=False)
+            tree.insert("", "end", iid="indicators", text="Status overview", open=False)
             indicator_controls = []
             for field in catalog.state_fields:
                 control = Control(f"indicator:{field.id}", field.label, "indicator", field.id)
@@ -736,7 +736,7 @@ class PanelWindow:
                 nodes[control.id] = (control.label, (control,))
                 leaf_keys.add(control.id)
                 indicator_controls.append(control)
-            nodes["indicators"] = ("Indicators", tuple(indicator_controls))
+            nodes["indicators"] = ("Status overview", tuple(indicator_controls))
 
     def choose_taxonomy(self):
         if len(self.applications) == 1:
@@ -795,14 +795,17 @@ class PanelWindow:
         app = self.applications[adapter_id]
         runtime = self.runtimes[adapter_id]
         label, controls = nodes[node_id]
-        actions = {action.id: action for action in app.adapter.catalog().actions}
+        catalog = app.adapter.catalog()
+        actions = {action.id: action for action in catalog.actions}
+        state_fields = {field.id: field for field in catalog.state_fields}
         # The catalog can declare supporting actions for a leaf page. They are
         # ordinary separately invoked controls, never implicit action chains.
         notes = list(dict.fromkeys(actions[control.binding].note for control in controls
                                    if control.kind == "action" and control.binding in actions
                                    and actions[control.binding].note))
-        if node_id in self.catalog_leaf_keys.get(adapter_id, set()) and len(controls) == 1:
-            primary = actions.get(controls[0].binding)
+        action_controls = [control for control in controls if control.kind == "action"]
+        if node_id in self.catalog_leaf_keys.get(adapter_id, set()) and len(action_controls) == 1:
+            primary = actions.get(action_controls[0].binding)
             if primary:
                 included = {primary.id}
                 for related_id in primary.related_actions:
@@ -813,6 +816,26 @@ class PanelWindow:
                             related_control_id = f"related:{related.id}"
                         controls += (Control(related_control_id, related.label, "action", related.id),)
                         included.add(related_id)
+        # Adapter-neutral metadata: an action may name the state fields that
+        # belong with it. Show those fields on every category or action page
+        # containing the action, de-duplicated in action and field order.
+        existing_state = {control.binding for control in controls if control.kind == "indicator"}
+        related_controls = []
+        for control in controls:
+            if control.kind != "action":
+                continue
+            action = actions.get(control.binding)
+            if action is None:
+                continue
+            for field_id in action.related_state_fields:
+                if field_id in existing_state or field_id not in state_fields:
+                    continue
+                existing_state.add(field_id)
+                field = state_fields[field_id]
+                related_controls.append(
+                    Control(f"indicator:{field.id}", field.label, "indicator", field.id))
+        if related_controls:
+            controls += tuple(related_controls)
         pages = catalog_pages(label, adapter_id, controls)
         page = self.workspace.add(key, label)
         ttk.Label(page, text=f"{app.name} / {label}", padding=12,

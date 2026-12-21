@@ -3,8 +3,9 @@
     "id": "hermes.refreshStatus",
     "label": "Refresh gateway status",
     "category": ["Hermes Agent", "Gateway"],
-    "note": "Queries the local Hermes control socket. Read-only: it never starts, stops or reconfigures the gateway.",
+    "note": "Queries the local Hermes gateway control socket (identify, status and active-work). Read-only; never starts, stops or reconfigures the gateway.",
     "related_actions": ["hermes.checkVersion"],
+    "related_state_fields": ["hermes_version", "hermes_profile", "hermes_gateway", "hermes_active_agents"],
     "transport": "control",
     "argv": []
   },
@@ -14,6 +15,7 @@
     "category": ["Hermes Agent", "Status"],
     "note": "Runs the installed Hermes CLI with --version. Read-only, and available while the gateway is offline.",
     "related_actions": ["hermes.refreshStatus"],
+    "related_state_fields": ["hermes_version"],
     "transport": "cli",
     "argv": ["--version"]
   },
@@ -23,6 +25,8 @@
     "category": ["Hermes Agent", "Models"],
     "note": "Re-reads the configured default model, provider, reasoning and fallback chain from Hermes' local configuration. Read-only: it never selects or changes a model, provider or running session.",
     "related_actions": ["hermes.refreshStatus"],
+    "related_state_fields": ["hermes_session_model", "hermes_default_model", "hermes_provider",
+                             "hermes_reasoning", "hermes_fallbacks"],
     "transport": "model_config",
     "argv": []
   }

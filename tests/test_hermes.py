@@ -897,6 +897,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn("category:hermes-gateway", nodes)
             self.assertIn("placement:p-check-version-status", nodes)
             self.assertIn("placement:p-refresh-models-models", nodes)
+            self.assertEqual(window.catalog_nodes["hermes"]["indicators"][0], "Status overview")
             self.assertEqual([control.binding for control in nodes["indicators"][1]],
                              ["hermes_version", "hermes_profile", "hermes_gateway",
                               "hermes_active_agents", "hermes_session_model",
@@ -908,6 +909,7 @@ class HermesGuiTests(unittest.TestCase):
             self.root.update()
             indicators_key = "catalog:hermes:indicators"
             self.assertIn(indicators_key, window.workspace.tabs)
+            self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
             self.assertEqual(len(indicators_panel.groups[0].controls), 9)
             for index, field in enumerate(indicators_panel.groups[0].controls):
@@ -923,7 +925,11 @@ class HermesGuiTests(unittest.TestCase):
             key = window.workspace.active
             panel, widgets = window.catalog_views[key]
             self.assertEqual([control.binding for control in panel.groups[0].controls],
-                             [VERSION_ACTION, CONTROL_ACTION, MODELS_ACTION])
+                             [VERSION_ACTION, CONTROL_ACTION, MODELS_ACTION,
+                              "hermes_version", "hermes_profile", "hermes_gateway",
+                              "hermes_active_agents", "hermes_session_model",
+                              "hermes_default_model", "hermes_provider",
+                              "hermes_reasoning", "hermes_fallbacks"])
             window.refresh()
             self.assertEqual(window.catalog_status[key][1].cget("text"),
                              "Connected — gateway running")
@@ -933,11 +939,38 @@ class HermesGuiTests(unittest.TestCase):
             getattr(widgets["p-refresh-status-status"], "invoke")()
             self.assertEqual(window.status.get(), "Gateway running — profile test.")
             self.assertTrue(any(verb == "status" for verb in gateway.verbs))
+            model_fields = ["hermes_session_model", "hermes_default_model", "hermes_provider",
+                            "hermes_reasoning", "hermes_fallbacks"]
+            gateway_fields = ["hermes_version", "hermes_profile", "hermes_gateway",
+                              "hermes_active_agents"]
             window.open_catalog_node("category:hermes-models", "hermes")
             models_key = window.workspace.active
-            models_panel, _models_widgets = window.catalog_views[models_key]
+            models_panel, models_widgets = window.catalog_views[models_key]
             self.assertEqual([control.binding for control in models_panel.groups[0].controls],
-                             [MODELS_ACTION])
+                             [MODELS_ACTION, *model_fields])
+            self.assertTrue(models_widgets["p-refresh-models-models"].instate(["disabled"]))
+            self.assertEqual(models_widgets["indicator:hermes_session_model"].cget("text"),
+                             "No active turn")
+            self.assertEqual(models_widgets["indicator:hermes_default_model"].cget("text"),
+                             "Unavailable")
+            window.open_catalog_node("category:hermes-gateway", "hermes")
+            gateway_key = window.workspace.active
+            gateway_panel, gateway_widgets = window.catalog_views[gateway_key]
+            self.assertEqual([control.binding for control in gateway_panel.groups[0].controls],
+                             [CONTROL_ACTION, *gateway_fields])
+            self.assertFalse(gateway_widgets["p-refresh-status-gateway"].instate(["disabled"]))
+            self.assertEqual(gateway_widgets["indicator:hermes_gateway"].cget("text"), "Running")
+            self.assertEqual(gateway_widgets["indicator:hermes_active_agents"].cget("text"), "2")
+            window.open_catalog_node("placement:p-refresh-models-models", "hermes")
+            placement_key = window.workspace.active
+            placement_panel, placement_widgets = window.catalog_views[placement_key]
+            placement_bindings = [control.binding
+                                  for control in placement_panel.groups[0].controls]
+            self.assertIn(MODELS_ACTION, placement_bindings)
+            self.assertIn(CONTROL_ACTION, placement_bindings)
+            for field_id in model_fields:
+                self.assertIn(field_id, placement_bindings)
+                self.assertIn(f"indicator:{field_id}", placement_widgets)
 
             personal = Panel("Hermes status", "hermes", 1, (
                 Group("status", "Status", (

@@ -215,13 +215,19 @@ With Hermes installed and optionally its gateway running:
 python3 -m menumenu
 ```
 
-On Home, select **Hermes Agent**. The **Indicators** tree shows the nine fields
-above; the default task-oriented taxonomy places **Check Hermes version**,
+On Home, select **Hermes Agent**. The **Status overview** tree page shows all nine
+fields; the default task-oriented taxonomy places **Check Hermes version**,
 **Refresh gateway status** and **Refresh model configuration** under **Status**,
-**Models**, **Gateway** and **Diagnostics**. The catalog's **Edit command
-catalog...**, live **Search commands** field, personal panels and skins work as
-for any registered adapter. Personal panels can bind controls to all nine
-indicator IDs and the three action IDs above.
+**Models**, **Gateway** and **Diagnostics**. Each action declares its relevant
+state fields through the adapter-neutral `Action.related_state_fields` metadata,
+so category and action pages show the matching compact label/value rows together
+with their actions: **Models** shows all five model values with **Refresh model
+configuration**, and **Gateway** shows the four gateway fields with **Refresh
+gateway status**. Multiple placements of the same action repeat its state fields
+on each page. The catalog's **Edit command catalog...**, live **Search commands**
+field, personal panels and skins work as for any registered adapter. Personal
+panels retain their card styling and can bind controls to all nine indicator IDs
+and the three action IDs above.
 
 Without Hermes installed the catalog remains visible and every action is disabled.
 

@@ -105,6 +105,11 @@ def _load_manifest():
         argv = item.get("argv", [])
         if not isinstance(argv, list) or not all(isinstance(arg, str) and arg for arg in argv):
             raise ValueError(f"Invalid fixed argv for Hermes action {action_id}.")
+        related_state = item.get("related_state_fields", [])
+        if (not isinstance(related_state, list)
+                or not all(isinstance(field_id, str) and field_id for field_id in related_state)
+                or len(set(related_state)) != len(related_state)):
+            raise ValueError(f"Invalid related_state_fields for Hermes action {action_id}.")
         if transport == "cli":
             if not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
@@ -118,7 +123,8 @@ def _load_manifest():
         transport_by_id[action_id] = transport
         actions.append(Action(action_id, item["label"], category=tuple(item["category"]),
                               note=item.get("note", ""),
-                              related_actions=tuple(item.get("related_actions", ()))))
+                              related_actions=tuple(item.get("related_actions", ())),
+                              related_state_fields=tuple(related_state)))
     if (argv_by_id.get(VERSION_ACTION) != ("--version",)
             or argv_by_id.get(CONTROL_ACTION) is not None
             or argv_by_id.get(MODELS_ACTION) is not None
@@ -142,6 +148,9 @@ STATE_FIELDS = (
     StateField("hermes_reasoning", "Reasoning (config)"),
     StateField("hermes_fallbacks", "Fallbacks (config)"),
 )
+_STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
+if any(not set(action.related_state_fields) <= _STATE_FIELD_IDS for action in ACTIONS):
+    raise ValueError("Hermes action related_state_fields references an undeclared state field.")
 
 
 def _probe_status(result):

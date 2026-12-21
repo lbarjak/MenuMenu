@@ -487,10 +487,12 @@ class UiTests(unittest.TestCase):
         root.geometry("780x540")
         root.update()
         window.open_catalog("indicators")
+        self.assertEqual(window.catalog_nodes["indicators"]["indicators"][0], "Status overview")
         window.open_catalog_node("indicators", "indicators")
         root.update()
         key = "catalog:indicators:indicators"
         self.assertIn(key, window.workspace.tabs)
+        self.assertEqual(window.workspace.tabs[key].label, "Status overview")
         panel, widgets = window.catalog_views[key]
         self.assertEqual(len(panel.groups[0].controls), len(labels))
         plain_font = ttk.Label(root, text="plain").cget("font")
@@ -518,6 +520,86 @@ class UiTests(unittest.TestCase):
         self.assertGreater(canvas.winfo_height(), 0)
         self.assertLessEqual(bbox[3] - bbox[1], canvas.winfo_height())
         self.assertEqual(canvas.yview(), (0.0, 1.0))
+
+    def test_action_related_state_fields_follow_multiple_placements(self):
+        from menumenu.adapter import Action, Application, Catalog, Snapshot, StateField
+        from tkinter import ttk
+
+        class RelatedAdapter:
+            def catalog(self):
+                actions = (
+                    Action("primary", "Primary", related_actions=("support",),
+                           related_state_fields=("alpha", "shared", "missing")),
+                    Action("support", "Support", related_state_fields=("shared", "beta")),
+                )
+                fields = (StateField("alpha", "Alpha state"), StateField("shared", "Shared state"),
+                          StateField("beta", "Beta state"))
+                taxonomy = {
+                    "schema": "menumenu_taxonomy_v1",
+                    "adapter_id": "related",
+                    "categories": [
+                        {"id": "cat-a", "label": "Category A", "parent_id": None},
+                        {"id": "cat-b", "label": "Category B", "parent_id": None},
+                    ],
+                    "placements": [
+                        {"id": "p-primary-a", "category_id": "cat-a", "action_id": "primary"},
+                        {"id": "p-primary-b", "category_id": "cat-b", "action_id": "primary"},
+                        {"id": "p-support-a", "category_id": "cat-a", "action_id": "support"},
+                    ],
+                }
+                return Catalog("related", actions, fields, taxonomy=taxonomy)
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"primary", "support"}), {
+                    "alpha": "A", "shared": "S", "beta": "B"})
+
+            def invoke(self, action_id):
+                raise AssertionError("No action expected.")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "related-panel.json",
+                             Path(self.temp.name) / "related-preferences.json",
+                             applications=(Application("Related demo", RelatedAdapter()),))
+        window.open_catalog("related")
+        window.open_catalog_node("category:cat-a", "related")
+        key = window.workspace.active
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["primary", "support", "alpha", "shared", "beta"])
+        for index, field_id in enumerate(("alpha", "shared", "beta"), start=2):
+            widget = widgets[f"indicator:{field_id}"]
+            self.assertIsInstance(widget, ttk.Label)
+            self.assertEqual(int(widget.grid_info()["column"]), 1)
+            self.assertEqual(int(widget.grid_info()["row"]), index)
+        window.open_catalog_node("category:cat-b", "related")
+        panel, widgets = window.catalog_views[window.workspace.active]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["primary", "alpha", "shared"])
+        window.open_catalog_node("placement:p-primary-a", "related")
+        panel, widgets = window.catalog_views[window.workspace.active]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["primary", "support", "alpha", "shared", "beta"])
+        window.open_catalog_node("placement:p-primary-b", "related")
+        panel, widgets = window.catalog_views[window.workspace.active]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["primary", "support", "alpha", "shared", "beta"])
+        self.assertEqual(widgets["indicator:alpha"].cget("text"), "A")
+        self.assertFalse(widgets["action:support"].instate(["disabled"]))
+        # The repository adapter without related_state_fields stays unchanged.
+        from menumenu_vscode.adapter import VSCodeAdapter
+        vscode = VSCodeAdapter(Path(self.temp.name) / "vscode-runtime")
+        vs_root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: vs_root.destroy() if vs_root.winfo_exists() else None)
+        vs_window = PanelWindow(vs_root, Path(self.temp.name) / "vs-panel.json",
+                                Path(self.temp.name) / "vs-preferences.json",
+                                applications=(Application("Visual Studio Code", vscode),))
+        vs_window.open_catalog("vscode")
+        vs_window.open_catalog_node("category:workspace-window", "vscode")
+        vs_panel, _ = vs_window.catalog_views[vs_window.workspace.active]
+        self.assertEqual([control.binding for control in vs_panel.groups[0].controls],
+                         ["workbench.action.reloadWindow"])
+
 
     def test_personal_panel_keeps_card_indicator_styling(self):
         from tkinter import ttk

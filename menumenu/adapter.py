@@ -14,6 +14,10 @@ class Action:
     category: tuple[str, ...] = ()
     note: str = ""  # Optional action-page guidance; never executable.
     related_actions: tuple[str, ...] = ()  # Other catalog IDs shown below this action.
+    # State field IDs to show alongside this action on catalog category and
+    # action pages. Presentation metadata only; all IDs still come from the
+    # adapter's declared Catalog.state_fields.
+    related_state_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
