@@ -1,13 +1,5 @@
 # MenuMenu
 
-**Midnight — dark skin**
-
-![MenuMenu Midnight skin — actual personal panel](assets/screenshots/dark-panel-900x600.png)
-
-**Daylight — light skin**
-
-![MenuMenu Daylight skin — actual personal panel](assets/screenshots/light-panel-900x600.png)
-
 **Your applications. Your interface.**
 
 **VS Code — that's where MenuMenu began.** What started as an idea for making Visual Studio Code easier to navigate grew into a project for other software applications as well.
@@ -17,6 +9,14 @@ Modern applications such as Visual Studio Code and Hermes Agent offer far more c
 MenuMenu is an independent, user-configurable control panel for software applications. Its goal is to make complex software easier to discover, operate, and remember by giving users control over the location of their own controls. VS Code is the first external integration.
 
 Choose **☰ → View → Visual skin → Midnight / Daylight** to switch skins live without restart; the choice persists in UI preferences independently of panels. See [Visual skins](docs/VISUAL_SKINS.md) for design decisions, screenshots and how to add a skin.
+
+**Midnight — dark skin**
+
+![MenuMenu Midnight skin — actual personal panel](assets/screenshots/dark-panel-900x600.png)
+
+**Daylight — light skin**
+
+![MenuMenu Daylight skin — actual personal panel](assets/screenshots/light-panel-900x600.png)
 
 The application catalogs are organized as an editable, adapter-neutral **task-oriented command catalog**. Multiple branches can present the same canonical action (for example **Toggle Panel** under *Terminal* and *Workspace & Appearance*), and **☰ → View → Edit command catalog...** lets you add, rename, move or remove categories and action references without changing panels or adapter permissions. The catalog's live **Search commands** field searches labels, category paths and canonical IDs and shows separate results for each placement. See [Task-oriented command catalog](docs/TASK_CATALOG.md) for usage, persistence, compatibility and current limits (a curated SSH catalog is included; automatic extension discovery is not required).
 
