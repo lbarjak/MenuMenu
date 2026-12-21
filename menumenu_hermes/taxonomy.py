@@ -5,6 +5,7 @@ Presentation data only: every placement refers to an action ID in commands.json.
 
 _CATEGORIES = [
     ("hermes-status", "Status", None),
+    ("hermes-models", "Models", None),
     ("hermes-gateway", "Gateway", None),
     ("hermes-diagnostics", "Diagnostics", None),
 ]
@@ -14,6 +15,8 @@ _PLACEMENTS = [
     ("p-check-version-diagnostics", "hermes-diagnostics", "hermes.checkVersion"),
     ("p-refresh-status-status", "hermes-status", "hermes.refreshStatus"),
     ("p-refresh-status-gateway", "hermes-gateway", "hermes.refreshStatus"),
+    ("p-refresh-models-models", "hermes-models", "hermes.refreshModels"),
+    ("p-refresh-models-status", "hermes-status", "hermes.refreshModels"),
 ]
 
 HERMES_TAXONOMY = {

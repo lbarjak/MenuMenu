@@ -17,9 +17,9 @@ from menumenu.adapter import Application
 from menumenu.model import Control, Group, Panel
 from menumenu.runtime import Runtime
 from menumenu.taxonomy import default_taxonomy
-from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, CONTROL_ACTION,
-                                     SNAPSHOT_TTL, STATE_FIELDS, VERSION_ACTION,
-                                     HermesAdapter)
+from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TRANSPORT,
+                                     CONTROL_ACTION, MODEL_STATE_IDS, MODELS_ACTION,
+                                     SNAPSHOT_TTL, STATE_FIELDS, VERSION_ACTION, HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -36,6 +36,7 @@ STATUS = {
     "protocol": 1, "kind": "hermes-gateway", "gateway_state": "running",
     "active_agents": 2, "code_version": "1.2.3",
 }
+ACTIVE_WORK = {"active_agents": 0, "active_work": []}
 
 
 class FakeGateway:
@@ -121,7 +122,14 @@ class FakeGateway:
             custom(connection, request)
             return
         if custom is None:
-            result = IDENTIFY if verb == "identify" else STATUS
+            if verb == "identify":
+                result = IDENTIFY
+            elif verb == "status":
+                result = STATUS
+            elif verb == "active-work":
+                result = ACTIVE_WORK
+            else:
+                result = {}
             custom = {"protocol": 1, "id": request.get("id"), "ok": True, "result": result}
         if custom is False:
             return
@@ -149,6 +157,65 @@ def make_fake_hermes(directory: Path, body: str, name: str = "hermes") -> Path:
     return path
 
 
+def wait_for_models(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    """Wait for the background configuration loader, then return its snapshot values."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        snapshot = adapter.snapshot()
+        values = dict(snapshot.values)
+        if all(values.get(key) not in {"Loading...", "Not loaded"} for key in MODEL_STATE_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Model configuration did not finish loading.")
+
+
+def wait_for_model_worker(adapter: HermesAdapter, timeout: float = 5.0) -> None:
+    thread = adapter._model_thread
+    if thread is not None:
+        thread.join(timeout)
+        if thread.is_alive():
+            raise AssertionError("Model configuration worker did not finish.")
+
+
+MODEL_RESPONSE_SCRIPT = """
+import json, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+with Path(LOG).open("a", encoding="utf-8") as stream:
+    stream.write(json.dumps(args) + "\\n")
+responses = json.loads(Path(RESPONSES).read_text(encoding="utf-8"))
+item = responses.get(" ".join(args), {"stdout": "Hermes Agent v9.9.9 (test)\\n"})
+if item.get("sleep"):
+    time.sleep(item["sleep"])
+sys.stdout.write(item.get("stdout", ""))
+sys.stderr.write(item.get("stderr", ""))
+sys.exit(item.get("code", 0))
+"""
+
+
+MODEL_SCRIPT = """
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Hermes Agent v9.9.9 (test) · local abc")
+elif args == ["config", "get", "model", "--json"]:
+    print(json.dumps({"default": "default/model", "provider": "testprov",
+                      "base_url": "https://private.example/v1", "api_key": "private-model-key"}))
+elif args == ["config", "get", "agent.reasoning_effort", "--json"]:
+    sys.stderr.write("⚠ 'agent.reasoning_effort' is not a recognized config key; value from file\\n")
+    print(json.dumps("high"))
+elif args == ["config", "get", "fallback_providers", "--json"]:
+    print(json.dumps([{"provider": "backup", "model": "backup/model",
+                       "api_key": "private-fallback-key", "base_url": "https://private.example/v2"}]))
+elif args == ["config", "get", "fallback_model", "--json"]:
+    sys.stderr.write("Config key not set: fallback_model\\n")
+    sys.exit(1)
+else:
+    sys.exit(2)
+"""
+
+
 class HermesCatalogTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -159,23 +226,27 @@ class HermesCatalogTests(unittest.TestCase):
         self.missing_binary = self.root / "missing" / "hermes"
 
     def test_catalog_and_taxonomy_stay_available_without_hermes(self):
-        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 2)
+        self.assertEqual(len(ACTIONS), 3)
         self.assertEqual({action.id for action in catalog.actions},
-                         {CONTROL_ACTION, VERSION_ACTION})
+                         {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION})
         self.assertTrue(all(action.category for action in catalog.actions))
         self.assertEqual([field.id for field in catalog.state_fields],
                          ["hermes_version", "hermes_profile", "hermes_gateway",
-                          "hermes_active_agents"])
+                          "hermes_active_agents", "hermes_session_model", "hermes_default_model",
+                          "hermes_provider", "hermes_reasoning", "hermes_fallbacks"])
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 3)
-        self.assertEqual(len(taxonomy.placements), 4)
+        self.assertEqual(len(taxonomy.categories), 4)
+        self.assertEqual(len(taxonomy.placements), 6)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
         for action_id in ACTION_IDS:
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
         self.assertEqual(taxonomy.path("hermes-gateway"), ("Gateway",))
+        self.assertEqual(taxonomy.path("hermes-models"), ("Models",))
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(MODELS_ACTION)},
+                         {"hermes-models", "hermes-status"})
         self.assertNotIn("Command Palette", " ".join(c.label for c in taxonomy.categories))
         snapshot = adapter.snapshot()
         self.assertFalse(snapshot.connected)
@@ -190,12 +261,15 @@ class HermesCatalogTests(unittest.TestCase):
         self.assertIn("unavailable", adapter.invoke(CONTROL_ACTION).message.lower())
 
     def test_manifest_is_a_fixed_argv_allowlist(self):
-        self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",)})
+        self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",),
+                                       MODELS_ACTION: None})
+        self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
+                                            MODELS_ACTION: "model_config"})
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 4)
+        self.assertEqual(len(STATE_FIELDS), 9)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
-        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         panel = Panel("Hermes", "hermes", 1, (
             Group("g", "Status", (
                 Control("version", "Hermes version", "indicator", "hermes_version"),
@@ -229,14 +303,18 @@ class HermesCliTests(unittest.TestCase):
 
     def test_cli_actions_remain_usable_while_gateway_is_offline(self):
         binary = self.fake_version()
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, auto_refresh_models=False)
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
-        self.assertEqual(snapshot.enabled, frozenset({VERSION_ACTION, CONTROL_ACTION}))
+        self.assertEqual(snapshot.enabled, frozenset({VERSION_ACTION, CONTROL_ACTION,
+                                                      MODELS_ACTION}))
         self.assertEqual(snapshot.connection_label, "Hermes CLI available — gateway offline")
         self.assertEqual(snapshot.values, {
             "hermes_version": "9.9.9", "hermes_profile": "Unavailable",
             "hermes_gateway": "Stopped", "hermes_active_agents": "Unavailable",
+            "hermes_session_model": "Unavailable",
+            "hermes_default_model": "Not loaded", "hermes_provider": "Not loaded",
+            "hermes_reasoning": "Not loaded", "hermes_fallbacks": "Not loaded",
         })
         panel = Panel("Hermes", "hermes", 1, (
             Group("g", "Status", (
@@ -271,7 +349,7 @@ class HermesCliTests(unittest.TestCase):
             "count = len(log.read_text(encoding='utf-8').splitlines())\n"
             "print(f'Hermes Agent v9.9.{count} (test)')\n"
         ))
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300, auto_refresh_models=False)
         first = adapter.snapshot()
         second = adapter.snapshot()
         self.assertEqual(first.values["hermes_version"], "9.9.1")
@@ -290,7 +368,7 @@ class HermesCliTests(unittest.TestCase):
             f"open({str(self.log)!r}, 'a', encoding='utf-8').write('x\\n')\n"
             "print('Not a Hermes banner')\n"
         ))
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300, auto_refresh_models=False)
         self.assertEqual(adapter.snapshot().values["hermes_version"], "Unavailable")
         self.assertEqual(adapter.snapshot().values["hermes_version"], "Unavailable")
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 1)
@@ -307,7 +385,7 @@ class HermesCliTests(unittest.TestCase):
             "print('Hermes Agent v9.9.9 (test)')\n"
         ))
         adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300,
-                                command_timeout=0.25)
+                                command_timeout=0.25, auto_refresh_models=False)
         started = time.monotonic()
         snapshot = adapter.snapshot()
         elapsed = time.monotonic() - started
@@ -327,7 +405,7 @@ class HermesCliTests(unittest.TestCase):
             "print('Hermes Agent v9.9.9 ' + 'A' * 50000)\n"
         ))
         adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, version_ttl=300,
-                                command_timeout=1.0, output_limit=1024)
+                                command_timeout=1.0, output_limit=1024, auto_refresh_models=False)
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
         self.assertEqual(snapshot.values["hermes_version"], "Unavailable")
@@ -337,7 +415,7 @@ class HermesCliTests(unittest.TestCase):
 
     def test_binary_disappearing_disables_cli_action(self):
         binary = self.fake_version()
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, auto_refresh_models=False)
         self.assertTrue(adapter.snapshot().connected)
         binary.unlink()
         result = adapter.invoke(VERSION_ACTION)
@@ -368,7 +446,7 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_gateway_indicators_and_read_only_actions(self):
         with FakeGateway(self.home) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION}))
@@ -376,8 +454,11 @@ class HermesGatewayTests(unittest.TestCase):
             self.assertEqual(snapshot.values, {
                 "hermes_version": "1.2.3", "hermes_profile": "test",
                 "hermes_gateway": "Running", "hermes_active_agents": "2",
+                "hermes_session_model": "No active turn",
+                "hermes_default_model": "Unavailable", "hermes_provider": "Unavailable",
+                "hermes_reasoning": "Unavailable", "hermes_fallbacks": "Unavailable",
             })
-            self.assertEqual(gateway.verbs, ["identify", "status"])
+            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
             panel = Panel("Hermes", "hermes", 1, (
                 Group("g", "Status", (
                     Control("version", "Hermes version", "indicator", "hermes_version"),
@@ -399,15 +480,16 @@ class HermesGatewayTests(unittest.TestCase):
             result = runtime.invoke(panel, "refresh")
             self.assertTrue(result.ok)
             self.assertEqual(result.message, "Gateway running — profile test.")
-            self.assertEqual(gateway.verbs[-2:], ["identify", "status"])
+            self.assertEqual(gateway.verbs[-3:], ["identify", "status", "active-work"])
 
     def test_gateway_and_cli_actions_coexist(self):
         binary = make_fake_hermes(self.root, "print('Hermes Agent v9.9.9 (test)')\n")
         with FakeGateway(self.home):
-            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
-            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION}))
+            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION,
+                                                            MODELS_ACTION}))
             self.assertEqual(snapshot.values["hermes_version"], "1.2.3")
             self.assertTrue(adapter.invoke(VERSION_ACTION).ok)
             self.assertEqual(adapter.invoke(VERSION_ACTION).message, "Hermes 9.9.9")
@@ -419,7 +501,7 @@ class HermesGatewayTests(unittest.TestCase):
                 "active_agents": 0, "code_version": "1.2.3"}},
         }
         with FakeGateway(self.home, responses) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertEqual(snapshot.values["hermes_gateway"], "Draining")
             self.assertEqual(snapshot.values["hermes_active_agents"], "0")
@@ -427,12 +509,12 @@ class HermesGatewayTests(unittest.TestCase):
             self.assertEqual(adapter.invoke(CONTROL_ACTION).message, "Gateway draining — profile test.")
             self.assertEqual(gateway.verbs[:2], ["identify", "status"])
         with FakeGateway(self.home, {"status": b"bad\n"}) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.values["hermes_gateway"], "Running")
             self.assertEqual(snapshot.values["hermes_active_agents"], "Unavailable")
-            self.assertEqual(gateway.verbs, ["identify", "status"])
+            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
 
     def test_malformed_protocol_responses_are_rejected(self):
         cases = {
@@ -454,7 +536,8 @@ class HermesGatewayTests(unittest.TestCase):
         for name, (verb, response) in cases.items():
             with self.subTest(name=name):
                 with FakeGateway(self.home, {verb: response}):
-                    adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+                    adapter = HermesAdapter(self.home, binary=self.missing_binary,
+                                            snapshot_ttl=0, auto_refresh_models=False)
                     snapshot = adapter.snapshot()
                     self.assertFalse(snapshot.connected)
                     self.assertEqual(snapshot.enabled, frozenset())
@@ -467,7 +550,7 @@ class HermesGatewayTests(unittest.TestCase):
                 "active_agents": "2", "code_version": 123}},
         }
         with FakeGateway(self.home, responses):
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.values["hermes_active_agents"], "Unavailable")
@@ -475,7 +558,7 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_untrusted_socket_and_home_permissions_are_ignored(self):
         with FakeGateway(self.home) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             self.assertTrue(adapter.snapshot().connected)
             gateway.path.chmod(0o666)
             self.assertFalse(adapter.snapshot().connected)
@@ -490,7 +573,7 @@ class HermesGatewayTests(unittest.TestCase):
         fake = self.home / "gateway.sock"
         fake.write_text("not a socket", encoding="utf-8")
         fake.chmod(0o600)
-        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         self.assertFalse(adapter.snapshot().connected)
 
     def test_private_pointer_file_fallback(self):
@@ -501,7 +584,7 @@ class HermesGatewayTests(unittest.TestCase):
             pointer = self.home / "gateway.sock.path"
             pointer.write_text(str(gateway.path) + "\n", encoding="utf-8")
             pointer.chmod(0o600)
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
             self.assertEqual(snapshot.values["hermes_profile"], "test")
@@ -513,13 +596,13 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_refresh_bypasses_cache_and_reports_offline(self):
         with FakeGateway(self.home) as gateway:
-            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=5)
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=5, auto_refresh_models=False)
             self.assertTrue(adapter.snapshot().connected)
-            self.assertEqual(len(gateway.verbs), 2)
+            self.assertEqual(len(gateway.verbs), 3)
             adapter.snapshot()
-            self.assertEqual(len(gateway.verbs), 2)
+            self.assertEqual(len(gateway.verbs), 3)
             self.assertTrue(adapter.invoke(CONTROL_ACTION).ok)
-            self.assertEqual(len(gateway.verbs), 4)
+            self.assertEqual(len(gateway.verbs), 6)
             gateway.close()
             result = adapter.invoke(CONTROL_ACTION)
             self.assertFalse(result.ok)
@@ -528,7 +611,7 @@ class HermesGatewayTests(unittest.TestCase):
 
     def test_refresh_offline_with_cli_present_reports_gateway_offline(self):
         binary = make_fake_hermes(self.root, "print('Hermes Agent v9.9.9 (test)')\n")
-        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=5)
+        adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=5, auto_refresh_models=False)
         snapshot = adapter.snapshot()
         self.assertTrue(snapshot.connected)
         result = adapter.invoke(CONTROL_ACTION)
@@ -556,7 +639,7 @@ class HermesGatewayTests(unittest.TestCase):
         thread = threading.Thread(target=accept_and_hang, daemon=True)
         thread.start()
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
-                                socket_timeout=0.2)
+                                socket_timeout=0.2, auto_refresh_models=False)
         started = time.monotonic()
         snapshot = adapter.snapshot()
         elapsed = time.monotonic() - started
@@ -564,6 +647,204 @@ class HermesGatewayTests(unittest.TestCase):
         self.assertLess(elapsed, 1.5)
         for connection in accepted:
             connection.close()
+
+
+class HermesModelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.missing_binary = self.root / "missing" / "hermes"
+        self.log = self.root / "model-argv.log"
+        self.responses_file = self.root / "responses.json"
+        self.responses = {
+            "config get model --json": {"stdout": json.dumps({
+                "default": "default/model", "provider": "testprov",
+                "base_url": "https://private.example/v1", "api_key": "private-model-key"})},
+            "config get agent.reasoning_effort --json": {
+                "stdout": json.dumps("high"),
+                "stderr": "warning: value comes from config file\n"},
+            "config get fallback_providers --json": {"stdout": json.dumps([
+                {"provider": "backup", "model": "backup/model",
+                 "api_key": "private-fallback-key", "base_url": "https://private.example/v2"}])},
+            "config get fallback_model --json": {
+                "stderr": "Config key not set: fallback_model\n", "code": 1},
+        }
+        self.write_responses()
+        self.binary = make_fake_hermes(self.root, (
+            MODEL_RESPONSE_SCRIPT
+            .replace("LOG", repr(str(self.log)))
+            .replace("RESPONSES", repr(str(self.responses_file)))
+        ))
+
+    def write_responses(self):
+        self.responses_file.write_text(json.dumps(self.responses), encoding="utf-8")
+
+    def test_background_model_config_indicators_are_read_only_and_credential_free(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        first = adapter.snapshot()
+        self.assertTrue(first.connected)
+        self.assertEqual(first.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION}))
+        self.assertEqual(first.connection_label, "Hermes CLI available — gateway offline")
+        values = wait_for_models(adapter)
+        self.assertEqual(values["hermes_default_model"], "default/model")
+        self.assertEqual(values["hermes_provider"], "testprov")
+        self.assertEqual(values["hermes_reasoning"], "high")
+        self.assertEqual(values["hermes_fallbacks"], "backup:backup/model")
+        self.assertEqual(values["hermes_session_model"], "Unavailable")
+        self.assertNotEqual(values["hermes_session_model"], values["hermes_default_model"])
+        text = repr(dict(adapter.snapshot().values)) + repr(adapter.invoke(MODELS_ACTION))
+        self.assertNotIn("private-model-key", text)
+        self.assertNotIn("private-fallback-key", text)
+        self.assertNotIn("private.example", text)
+        seen = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        allowed = {"--version", "config get model --json",
+                   "config get agent.reasoning_effort --json",
+                   "config get fallback_providers --json", "config get fallback_model --json"}
+        self.assertTrue(all(" ".join(args) in allowed for args in seen), seen)
+        self.assertIn(["config", "get", "model", "--json"], seen)
+
+    def test_refresh_action_reloads_changed_configuration(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        wait_for_models(adapter)
+        self.assertEqual(adapter.snapshot().values["hermes_default_model"], "default/model")
+        self.responses["config get model --json"] = {"stdout": json.dumps({
+            "default": "changed/model", "provider": "changedprov"})}
+        self.responses["config get fallback_providers --json"] = {"stdout": "[]"}
+        self.write_responses()
+        result = adapter.invoke(MODELS_ACTION)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.message, "Refreshing model configuration...")
+        wait_for_model_worker(adapter)
+        values = adapter.snapshot().values
+        self.assertEqual(values["hermes_default_model"], "changed/model")
+        self.assertEqual(values["hermes_provider"], "changedprov")
+        self.assertEqual(values["hermes_fallbacks"], "None")
+
+    def test_configured_default_is_never_shown_as_live_session_model(self):
+        with FakeGateway(self.home) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+            snapshot = adapter.snapshot()
+            self.assertTrue(snapshot.connected)
+            values = wait_for_models(adapter)
+            self.assertEqual(values["hermes_default_model"], "default/model")
+            self.assertEqual(values["hermes_session_model"], "No active turn")
+            self.assertIn("active-work", gateway.verbs)
+
+    def test_reasoning_forms_and_missing_values(self):
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        wait_for_models(adapter)
+        self.assertEqual(adapter.snapshot().values["hermes_reasoning"], "high")
+        self.responses["config get agent.reasoning_effort --json"] = {
+            "stdout": json.dumps({"enabled": False})}
+        self.write_responses()
+        adapter.invoke(MODELS_ACTION)
+        wait_for_model_worker(adapter)
+        self.assertEqual(adapter.snapshot().values["hermes_reasoning"], "Disabled")
+        self.responses["config get agent.reasoning_effort --json"] = {
+            "stdout": json.dumps({"enabled": True, "effort": "thinking"})}
+        self.write_responses()
+        adapter.invoke(MODELS_ACTION)
+        wait_for_model_worker(adapter)
+        self.assertEqual(adapter.snapshot().values["hermes_reasoning"], "thinking")
+        self.responses["config get agent.reasoning_effort --json"] = {
+            "stderr": "Config key not set: agent.reasoning_effort\n", "code": 1}
+        self.write_responses()
+        adapter.invoke(MODELS_ACTION)
+        wait_for_model_worker(adapter)
+        self.assertEqual(adapter.snapshot().values["hermes_reasoning"], "Not set")
+
+    def test_fallback_merge_dedupe_and_truncation(self):
+        long_provider = "provider-" + "p" * 30
+        long_model = "model-" + "m" * 50
+        self.responses["config get fallback_providers --json"] = {"stdout": json.dumps([
+            {"provider": "provA", "model": "modelA"},
+            {"provider": "provB", "model": "modelB"},
+            {"provider": long_provider, "model": long_model},
+        ])}
+        self.responses["config get fallback_model --json"] = {"stdout": json.dumps(
+            {"provider": "provA", "model": "modelA"})}
+        self.write_responses()
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0)
+        values = wait_for_models(adapter)
+        self.assertNotIn("provA:modelA, provA:modelA", values["hermes_fallbacks"])
+        self.assertLessEqual(len(values["hermes_fallbacks"]), 80)
+        self.assertIn("(+2 more)", values["hermes_fallbacks"])
+        self.assertTrue(values["hermes_fallbacks"].endswith("(+2 more)"))
+
+    def test_model_probe_timeout_is_bounded_and_other_fields_survive(self):
+        self.responses["config get model --json"] = {"sleep": 5, "stdout": json.dumps({})}
+        self.write_responses()
+        adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                model_command_timeout=0.2)
+        started = time.monotonic()
+        snapshot = adapter.snapshot()
+        values = wait_for_models(adapter, timeout=4)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertTrue(snapshot.connected)
+        self.assertEqual(values["hermes_default_model"], "Unavailable")
+        self.assertEqual(values["hermes_provider"], "Unavailable")
+        self.assertEqual(values["hermes_reasoning"], "high")
+        self.assertEqual(values["hermes_fallbacks"], "backup:backup/model")
+
+    def test_model_action_requires_cli_and_auto_refresh_can_be_disabled(self):
+        adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0)
+        result = adapter.invoke(MODELS_ACTION)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, "Hermes CLI is unavailable.")
+        disabled = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
+                                 auto_refresh_models=False)
+        snapshot = disabled.snapshot()
+        self.assertEqual(snapshot.values["hermes_default_model"], "Not loaded")
+        self.assertFalse(disabled._model_loading)
+        preexisting = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(preexisting)
+        self.assertTrue(all(args == ["--version"] for args in preexisting), preexisting)
+        disabled.invoke(MODELS_ACTION)
+        wait_for_model_worker(disabled)
+        self.assertEqual(disabled.snapshot().values["hermes_default_model"], "default/model")
+
+    def test_live_session_model_comes_only_from_active_work(self):
+        cases = [
+            ("one-chat", {"active_work": [{"kind": "chat", "model": "live/model-x"}]},
+             "live/model-x"),
+            ("same-model", {"active_work": [{"kind": "chat", "model": "live/model-x"},
+                                            {"kind": "chat", "model": "live/model-x"}]},
+             "live/model-x"),
+            ("two-models", {"active_work": [{"kind": "chat", "model": "live/model-x"},
+                                            {"kind": "chat", "model": "live/model-y"}]},
+             "Multiple models"),
+            ("no-chat", {"active_work": [{"kind": "cron", "job_id": "job-1"}]},
+             "No active turn"),
+            ("empty", {"active_work": []}, "No active turn"),
+            ("malformed", {"active_work": "not-a-list"}, "Unavailable"),
+            ("missing", {}, "Unavailable"),
+        ]
+        for name, result, expected in cases:
+            with self.subTest(name=name):
+                responses = {"active-work": {"protocol": 1, "id": 1, "ok": True, "result": result}}
+                with FakeGateway(self.home, responses) as gateway:
+                    adapter = HermesAdapter(self.home, binary=self.missing_binary,
+                                            snapshot_ttl=0, auto_refresh_models=False)
+                    values = adapter.snapshot().values
+                    self.assertEqual(values["hermes_session_model"], expected)
+                    self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
+
+    def test_active_work_response_validation_and_no_private_fields_are_displayed(self):
+        responses = {"active-work": {"protocol": 1, "id": 1, "ok": True, "result": {
+            "active_work": [{"kind": "chat", "model": "live/model-x",
+                             "session": "private-session-key", "current_tool": "secret-tool"}],
+            "pid": 123}}}
+        with FakeGateway(self.home, responses) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            text = repr(dict(adapter.snapshot().values))
+            self.assertIn("live/model-x", text)
+            self.assertNotIn("private-session-key", text)
+            self.assertNotIn("secret-tool", text)
+            self.assertEqual(gateway.verbs, ["identify", "status", "active-work"])
 
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
@@ -598,7 +879,7 @@ class HermesGuiTests(unittest.TestCase):
 
         with FakeGateway(self.home) as gateway:
             adapter = HermesAdapter(self.home, binary=self.dir / "missing" / "hermes",
-                                    snapshot_ttl=0)
+                                    snapshot_ttl=0, auto_refresh_models=False)
             vscode = VSCodeAdapter(self.dir / "runtime")
             window = PanelWindow(self.root, self.dir / "panel.json",
                                  self.dir / "preferences.json",
@@ -611,24 +892,34 @@ class HermesGuiTests(unittest.TestCase):
             window.open_catalog("hermes")
             nodes = window.catalog_nodes["hermes"]
             self.assertIn("category:hermes-status", nodes)
+            self.assertIn("category:hermes-models", nodes)
             self.assertIn("category:hermes-gateway", nodes)
             self.assertIn("placement:p-check-version-status", nodes)
+            self.assertIn("placement:p-refresh-models-models", nodes)
             self.assertEqual([control.binding for control in nodes["indicators"][1]],
                              ["hermes_version", "hermes_profile", "hermes_gateway",
-                              "hermes_active_agents"])
+                              "hermes_active_agents", "hermes_session_model",
+                              "hermes_default_model", "hermes_provider",
+                              "hermes_reasoning", "hermes_fallbacks"])
             window.open_catalog_node("category:hermes-status", "hermes")
             key = window.workspace.active
             panel, widgets = window.catalog_views[key]
             self.assertEqual([control.binding for control in panel.groups[0].controls],
-                             [VERSION_ACTION, CONTROL_ACTION])
+                             [VERSION_ACTION, CONTROL_ACTION, MODELS_ACTION])
             window.refresh()
             self.assertEqual(window.catalog_status[key][1].cget("text"),
                              "Connected — gateway running")
             self.assertTrue(widgets["p-check-version-status"].instate(["disabled"]))
             self.assertFalse(widgets["p-refresh-status-status"].instate(["disabled"]))
+            self.assertTrue(widgets["p-refresh-models-status"].instate(["disabled"]))
             getattr(widgets["p-refresh-status-status"], "invoke")()
             self.assertEqual(window.status.get(), "Gateway running — profile test.")
             self.assertTrue(any(verb == "status" for verb in gateway.verbs))
+            window.open_catalog_node("category:hermes-models", "hermes")
+            models_key = window.workspace.active
+            models_panel, _models_widgets = window.catalog_views[models_key]
+            self.assertEqual([control.binding for control in models_panel.groups[0].controls],
+                             [MODELS_ACTION])
 
             personal = Panel("Hermes status", "hermes", 1, (
                 Group("status", "Status", (

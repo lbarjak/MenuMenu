@@ -16,5 +16,14 @@
     "related_actions": ["hermes.refreshStatus"],
     "transport": "cli",
     "argv": ["--version"]
+  },
+  {
+    "id": "hermes.refreshModels",
+    "label": "Refresh model configuration",
+    "category": ["Hermes Agent", "Models"],
+    "note": "Re-reads the configured default model, provider, reasoning and fallback chain from Hermes' local configuration. Read-only: it never selects or changes a model, provider or running session.",
+    "related_actions": ["hermes.refreshStatus"],
+    "transport": "model_config",
+    "argv": []
   }
 ]
