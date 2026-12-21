@@ -99,6 +99,23 @@ def _fit_note_preview(text: str, text_font, max_width: int) -> str:
     return (lines[0].rstrip() if lines else "") + "\n" + second + ellipsis
 
 
+def _rendered_label_font(widget) -> font.Font:
+    """Return the font ttk will actually render for this label."""
+    try:
+        style_name = str(widget.cget("style") or widget.winfo_class() or "TLabel")
+        spec = ttk.Style(widget).lookup(style_name, "font")
+    except Exception:
+        spec = None
+    if not spec:
+        spec = widget.cget("font") or "TkDefaultFont"
+    if isinstance(spec, font.Font):
+        return spec
+    try:
+        return font.nametofont(str(spec), root=widget)
+    except Exception:
+        return font.Font(root=widget, font=str(spec))
+
+
 def _note_wrap_width(available: int) -> int:
     # Label internal horizontal padding is 12 px each side; keep a small safety
     # margin so Tk never wraps the last glyph past the right window edge.
@@ -974,9 +991,7 @@ class PanelWindow:
                              justify="left", anchor="w", wraplength=40)
             note._menumenu_notes = note_state
             note.pack(side="bottom", fill="x", anchor="w")
-            note_font = font.nametofont("TkDefaultFont")
-            if note.cget("font"):
-                note_font = font.Font(root=page, font=note.cget("font"))
+            note_font = _rendered_label_font(note)
 
             def apply_note():
                 width = note_state["width"]

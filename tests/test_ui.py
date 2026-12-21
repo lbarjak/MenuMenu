@@ -998,6 +998,65 @@ class UiTests(unittest.TestCase):
         root.update()
         self.assertGreater(canvas.yview()[0], 0.0)
 
+    def assert_compact_note_rendered(self, root, page, note_label):
+        """Check collapsed note uses at most two rendered lines, with font metrics."""
+        from tkinter import font as tkfont, ttk
+
+        style_name = str(note_label.cget("style") or note_label.winfo_class() or "TLabel")
+        font_spec = ttk.Style(root).lookup(style_name, "font")
+        if isinstance(font_spec, tkfont.Font):
+            text_font = font_spec
+        elif font_spec:
+            try:
+                text_font = tkfont.nametofont(str(font_spec), root=root)
+            except Exception:
+                text_font = tkfont.Font(root=root, font=str(font_spec))
+        else:
+            text_font = tkfont.nametofont("TkDefaultFont", root=root)
+        line_height = max(1, int(text_font.metrics("linespace")))
+        padding_value = note_label.cget("padding")
+        if isinstance(padding_value, str):
+            padding = [int(part) for part in padding_value.split()]
+        elif isinstance(padding_value, (tuple, list)):
+            padding = [int(part) for part in padding_value]
+        else:
+            padding = []
+        if len(padding) >= 4:
+            vertical_padding = padding[1] + padding[3]
+        elif len(padding) >= 2:
+            vertical_padding = padding[1] * 2
+        elif padding:
+            vertical_padding = padding[0] * 2
+        else:
+            vertical_padding = 0
+        # Measure the ttk theme's non-font chrome (border/layout padding) with a
+        # one-line probe in the same style and padding, then add a second line.
+        probe = ttk.Label(root, text="X", style=str(note_label.cget("style") or ""),
+                          padding=padding_value)
+        probe.update_idletasks()
+        probe_height = probe.winfo_reqheight()
+        probe.destroy()
+        theme_border = max(0, probe_height - line_height - vertical_padding)
+        max_two_line_height = 2 * line_height + vertical_padding + theme_border
+        self.assertLessEqual(note_label.winfo_height(), max_two_line_height)
+        self.assertGreaterEqual(note_label.winfo_height(),
+                                line_height + vertical_padding)
+        usable_height = max(0, note_label.winfo_height() - vertical_padding
+                            - theme_border)
+        rendered_lines = max(1, (usable_height + line_height - 1) // line_height)
+        self.assertLessEqual(rendered_lines, 2)
+        wrap = int(note_label.cget("wraplength"))
+        self.assertGreater(wrap, 0)
+        self.assertLess(wrap, 100000)
+        self.assertLessEqual(wrap, max(40, page.winfo_width() - 24))
+        self.assertLessEqual(note_label.winfo_x() + note_label.winfo_width(),
+                             page.winfo_width() + 1)
+        text = note_label.cget("text")
+        self.assertLessEqual(len(text.splitlines()), 2)
+        if "\n" in text:
+            for line in text.splitlines():
+                self.assertLessEqual(text_font.measure(line), wrap + 1)
+
     def test_catalog_notes_are_compact_expandable_and_preserve_full_text(self):
         from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
         from tkinter import ttk
@@ -1030,8 +1089,8 @@ class UiTests(unittest.TestCase):
         note_label = next(child for child in page.winfo_children()
                           if isinstance(child, ttk.Label) and child.cget("text") == note)
         self.assertEqual(note_label.pack_info()["side"], "bottom")
+        self.assert_compact_note_rendered(root, page, note_label)
         collapsed_height = note_label.winfo_height()
-        self.assertLessEqual(collapsed_height, 40)
         toggle = next(child for child in page.winfo_children()
                       if isinstance(child, ttk.Button) and child.cget("text") == "Show notes")
         toggle.invoke()
@@ -1041,7 +1100,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(toggle.cget("text"), "Hide notes")
         toggle.invoke()
         root.update()
-        self.assertLessEqual(note_label.winfo_height(), 40)
+        self.assert_compact_note_rendered(root, page, note_label)
         self.assertEqual(toggle.cget("text"), "Show notes")
 
     def test_catalog_notes_wrap_and_reflow_responsively_on_resize_and_skins(self):
@@ -1079,6 +1138,7 @@ class UiTests(unittest.TestCase):
             text_font = tkfont.nametofont("TkDefaultFont")
             for line in text.splitlines():
                 self.assertLessEqual(text_font.measure(line), wrap + 1)
+            self.assert_compact_note_rendered(root, page, note_label)
             if check_ellipsis:
                 self.assertTrue(text.endswith("…"), text)
                 self.assertNotEqual(text, note)
