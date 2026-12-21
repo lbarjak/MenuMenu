@@ -472,7 +472,7 @@ class PanelWindow:
             self.workspace.select("about")
             return
         page = self.workspace.add("about", "About")
-        self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo.png"))
+        self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo-about.png"))
         self.about_logo_label = tk.Label(page, image=self.about_logo_image,
                                          background=self.palette.bg, borderwidth=0)
         self.about_logo_label.pack(anchor="w", padx=20, pady=(18, 10))

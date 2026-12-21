@@ -273,8 +273,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(workspace.active, "about")
         page = workspace.tabs["about"].page
         # Original brand artwork replaces the old text-based logo.
-        self.assertEqual(self.window.about_logo_image.width(), 560)
-        self.assertEqual(self.window.about_logo_image.height(), 208)
+        self.assertEqual(self.window.about_logo_image.width(), 280)
+        self.assertEqual(self.window.about_logo_image.height(), 104)
         self.assertTrue(self.window.about_logo_label.cget("image"))
         self.assertFalse(any(isinstance(child, tk.Label) and child.cget("text") == "Menu"
                              for child in page.winfo_children()))
