@@ -570,6 +570,8 @@ def wait_for_apply(adapter: HermesAdapter, timeout: float = 5.0) -> None:
         thread.join(timeout)
         if thread.is_alive():
             raise AssertionError("Model apply worker did not finish.")
+    if not adapter.wait_for_background_workers(timeout):
+        raise AssertionError("Background workers did not finish.")
 
 
 SELECTION_SCRIPT = """
@@ -1792,6 +1794,7 @@ class HermesSelectionTests(unittest.TestCase):
             "Default model set to new/model (openrouter) and verified."))
         sets = [args for args in self.log_args() if args[:3] == ["config", "set", "model.default"]]
         self.assertEqual(sets, [["config", "set", "model.default", "new/model"]])
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_provider_change_clears_route_and_verifies(self):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
@@ -1809,6 +1812,7 @@ class HermesSelectionTests(unittest.TestCase):
             ["config", "set", "model.provider", "nous"],
             ["config", "set", "model.default", "n/model"],
         ])
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_stale_route_is_detected_and_restored(self):
         state = dict(self.initial_state, base_url="https://private.example/v1")
@@ -1823,6 +1827,7 @@ class HermesSelectionTests(unittest.TestCase):
         self.assertIsNotNone(notice)
         self.assertIn("Model change failed: previous endpoint would remain active", notice)
         self.assertIn("previous configuration restored and verified.", notice)
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_provider_change_with_inline_credentials_is_refused(self):
         state = dict(self.initial_state, api_key="dummy-secret-value")
@@ -1836,6 +1841,7 @@ class HermesSelectionTests(unittest.TestCase):
         self.assertIn("endpoint-bound credentials", notice)
         self.assertNotIn("dummy-secret-value", notice)
         self.assertFalse(any(args[:2] == ["config", "set"] for args in self.log_args()))
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_failed_default_change_rolls_back_provider_and_route(self):
         self.write_behavior({"fail_key": "model.default"})
@@ -1848,6 +1854,7 @@ class HermesSelectionTests(unittest.TestCase):
         self.assertIsNotNone(notice)
         self.assertIn("Model change failed: default model set failed", notice)
         self.assertIn("previous configuration restored and verified.", notice)
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_uncertain_recovery_is_reported_when_restore_verification_fails(self):
         self.write_behavior({"fail_get_after_set": True})
@@ -1861,6 +1868,7 @@ class HermesSelectionTests(unittest.TestCase):
         self.assertIn("recovery could not be verified; check Hermes configuration manually.",
                       notice)
         self.assertNotIn("restored and verified", notice)
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_already_selected_model_needs_no_config_write(self):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
@@ -1871,6 +1879,7 @@ class HermesSelectionTests(unittest.TestCase):
         self.assertEqual(adapter.snapshot().notice,
                          "Default model is already old/model (openrouter).")
         self.assertFalse(any(args[:2] == ["config", "set"] for args in self.log_args()))
+        self.assertTrue(adapter.wait_for_background_workers())
 
     def test_invalid_choice_and_missing_binary_are_rejected(self):
         adapter = HermesAdapter(self.home, binary=self.binary, snapshot_ttl=0,
