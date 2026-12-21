@@ -10,11 +10,12 @@ Release checklist. Mark items complete only after verification and record the co
 
 ## HERMES-009 — Skills, Tools and MCP
 
-- [ ] Inspect the installed Hermes version and supported interfaces. Document which data is available offline and which changes affect future or running sessions.
-- [ ] Provide separate, searchable Skills, Tools and MCP Servers sections. Keep optional controls inside each section and show results alongside the relevant actions.
-- [ ] Show the target profile. Distinguish installed, configured, enabled and live states where supported. Display unknown state explicitly. Listing must not start servers, run tools, load third-party code or send prompts.
-- [ ] Support individual enable/disable operations where Hermes offers a reliable interface. Confirm the target and scope, revalidate before applying, read back and report the verified outcome. Do not expose secrets, arguments, environment variables or raw server URLs.
-- [ ] Test with isolated fixtures, both skins, resizing, empty and unavailable data, stale selections and failed operations. Record unsupported cases and owner feedback.
+- [x] Inspect the installed Hermes version and supported interfaces. Document which data is available offline and which changes affect future or running sessions. — Hermes Agent v1.0.4 (2026.9.24, local `3158e0779add`) inspected; offline local skill/config data vs CLI tools/MCP list and toggles documented in `menumenu_hermes/README.md`; changes affect future sessions only, running sessions/servers untouched.
+- [x] Provide separate, searchable Skills, Tools and MCP Servers sections. Keep optional controls inside each section and show results alongside the relevant actions. — Three independent taxonomy categories with searchable/group-filtered inspection choices and related enable/disable/refresh controls (regression suite: 235 tests OK).
+- [x] Show the target profile. Distinguish installed, configured, enabled and live states where supported. Display unknown state explicitly. Listing must not start servers, run tools, load third-party code or send prompts. — Profile/scope fields shown in every section; runtime MCP connection/live state `Not probed`/`Unknown (not probed)` (or disabled/not running); dependencies `Not evaluated`; malformed skill status `Unknown`; listing only reads local skill metadata and non-probing CLI output.
+- [x] Support individual enable/disable operations where Hermes offers a reliable interface. Confirm the target and scope, revalidate before applying, read back and report the verified outcome. Do not expose secrets, arguments, environment variables or raw server URLs. — Skills via fixed `config set skills.disabled` + local read-back; tools via fixed `tools enable|disable --platform cli` + re-list; MCP via fixed `mcp enable|disable` + re-list; all confirm profile/scope, revalidate fresh state, report verified/unverified, and fake-CLI tests assert decoy URLs/arguments/env values never appear in state, choices or notices.
+- [x] Test with isolated fixtures, both skins, resizing, empty and unavailable data, stale selections and failed operations. — Automated fake-CLI/fixture regression coverage includes both skins and 730×650/1000×800 resizing, empty stores, failed list refresh, stale/removed selections, essential-skill refusal, unverified/mismatched CLI outcomes; unsupported cases documented in `menumenu_hermes/README.md`.
+- [ ] Record owner feedback and acceptance for HERMES-009.
 
 ## Release verification
 

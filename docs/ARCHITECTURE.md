@@ -48,6 +48,28 @@ An `Action` may declare `kind="choice"`. The UI then opens a generic searchable 
 
 Favorites are MenuMenu user preferences stored under `favorite_choices` by adapter ID (bounded and sanitized, never adapter configuration or extra permissions). The dialog lets users search choices (label/group/id), filter by choice group through a generic group selector, mark or unmark favorites, sorts favorites first and preserves saved favorite metadata so quick-access favorites remain available if an adapter's current inventory is temporarily empty. Choice actions work in catalog pages and personal panels; adapters that do not declare choice actions or methods remain unchanged. Inspection-only choice actions (for example sessions/profiles) may update adapter-local selection state without mutating the controlled application, while still using this shared dialog and confirmation path.
 
+### Guarded resource inventories and optional controls
+
+Application adapters may expose independent catalog categories for optional
+resource management (for example Hermes Skills, Tools and MCP Servers). The core
+UI stays application-neutral: categories, action on-demand choice lists and
+selected-item state fields use the existing taxonomy, searchable/group-filtered
+generic choice dialog, compact rows, scrollable responsive pages and semantic
+tones. Read-only inspection choices carry no confirmation; state-changing
+choices use `Action.confirm_text` to confirm the target and scope.
+
+Discovery and mutations stay in the adapter behind fixed interfaces and bounded
+background workers so the Tk thread never performs filesystem scans, CLI calls or
+SQLite work. Adapters must never start a server, execute a tool, load third-party
+code or send prompts merely to populate a list; unknown runtime/connection or
+dependency state is shown explicitly instead of inferred. Mutation flows
+revalidate current state immediately before applying, change only the documented
+setting for the identified profile/scope, read actual persisted state back,
+report verified or unverified outcomes explicitly, preserve running sessions, and
+never retain or display credentials, URLs, arguments or environment values.
+Reusable helpers for these patterns live in application-specific modules (for
+example `menumenu_hermes/resources.py`) rather than in the core.
+
 ### Form and directory-selection capabilities
 
 An `Action` may declare `kind="form"`. The core renders the generic compact `FormDialog` backed by `Adapter.form_spec(action_id) -> FormSpec` and submits validated field values through `Adapter.invoke_form(action_id, values) -> Result`. `FormSpec` declares ordered `FormField`s of kind `text`, `directory` (text entry plus the reusable `choose_directory` browser helper) or `select` (bounded `Choice` options with optional blank `empty_label`), required flags, defaults, bounds and help text. The core never interprets field values; adapters validate directory existence, profiles, tokens and executable paths on the background/action side and return results or sequenced notices.

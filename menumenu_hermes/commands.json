@@ -425,5 +425,336 @@
     "confirm_text": "Open this historical session in a new terminal? MenuMenu checks that it is not currently active and prevents duplicate launches while its launched terminal process is running. Terminal launch does not verify Hermes session startup.",
     "transport": "choice",
     "argv": []
+  },
+  {
+    "id": "hermes.refreshSkills",
+    "label": "Refresh skills",
+    "category": [
+      "Hermes Agent",
+      "Skills"
+    ],
+    "note": "Re-reads installed skills from the guarded local profile skills directory without loading or executing skill code. Shows name, category, description, installation source and enabled/disabled/unknown state; never runs tools, installs or removes skills, or changes configuration. Target profile and scope are shown alongside the results.",
+    "related_actions": [
+      "hermes.selectSkill",
+      "hermes.enableSkill",
+      "hermes.disableSkill"
+    ],
+    "related_state_fields": [
+      "hermes_skills_overview",
+      "hermes_skills_list",
+      "hermes_skills_scope",
+      "hermes_skills_selected",
+      "hermes_skills_selected_status",
+      "hermes_skills_selected_category",
+      "hermes_skills_selected_source",
+      "hermes_skills_selected_description"
+    ],
+    "transport": "skills",
+    "argv": []
+  },
+  {
+    "id": "hermes.selectSkill",
+    "label": "Inspect skill...",
+    "category": [
+      "Hermes Agent",
+      "Skills"
+    ],
+    "note": "Search and filter installed skills by name, category and status, then show the selected skill's description, source and enabled/disabled state on the same page. Inspection is read-only; it does not load the skill, toggle it or change Hermes state.",
+    "related_actions": [
+      "hermes.refreshSkills",
+      "hermes.enableSkill",
+      "hermes.disableSkill"
+    ],
+    "related_state_fields": [
+      "hermes_skills_overview",
+      "hermes_skills_list",
+      "hermes_skills_scope",
+      "hermes_skills_selected",
+      "hermes_skills_selected_status",
+      "hermes_skills_selected_category",
+      "hermes_skills_selected_source",
+      "hermes_skills_selected_description"
+    ],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.enableSkill",
+    "label": "Enable skill...",
+    "category": [
+      "Hermes Agent",
+      "Skills"
+    ],
+    "note": "Enable one disabled skill for the target profile by updating only skills.disabled through fixed Hermes CLI configuration commands. Confirms the profile and scope, revalidates the current list, reads the change back and verifies the result. Essential skills stay enabled; no skill code is loaded, installed or run; running sessions are not changed.",
+    "related_actions": [
+      "hermes.refreshSkills",
+      "hermes.selectSkill",
+      "hermes.disableSkill"
+    ],
+    "related_state_fields": [
+      "hermes_skills_overview",
+      "hermes_skills_list",
+      "hermes_skills_scope",
+      "hermes_skills_selected",
+      "hermes_skills_selected_status",
+      "hermes_skills_selected_category",
+      "hermes_skills_selected_source",
+      "hermes_skills_selected_description"
+    ],
+    "kind": "choice",
+    "confirm_text": "Enable this skill for the Hermes profile and scope shown above? MenuMenu revalidates the current skills.disabled list before applying, then reads it back to verify. This affects future sessions; running sessions and skill files are not changed.",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.disableSkill",
+    "label": "Disable skill...",
+    "category": [
+      "Hermes Agent",
+      "Skills"
+    ],
+    "note": "Disable one enabled non-essential skill for the target profile by updating only skills.disabled through fixed Hermes CLI configuration commands. Confirms the profile and scope, revalidates the current list, reads the change back and verifies the result. Essential skills cannot be disabled; no skill files are removed; running sessions are not changed.",
+    "related_actions": [
+      "hermes.refreshSkills",
+      "hermes.selectSkill",
+      "hermes.enableSkill"
+    ],
+    "related_state_fields": [
+      "hermes_skills_overview",
+      "hermes_skills_list",
+      "hermes_skills_scope",
+      "hermes_skills_selected",
+      "hermes_skills_selected_status",
+      "hermes_skills_selected_category",
+      "hermes_skills_selected_source",
+      "hermes_skills_selected_description"
+    ],
+    "kind": "choice",
+    "confirm_text": "Disable this skill for the Hermes profile and scope shown above? MenuMenu revalidates the current skills.disabled list before applying, then reads it back to verify. This affects future sessions; running sessions and skill files are not changed.",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.refreshTools",
+    "label": "Refresh tools",
+    "category": [
+      "Hermes Agent",
+      "Tools"
+    ],
+    "note": "Reads available toolsets and their enabled/disabled state for the target profile and CLI platform from the fixed read-only Hermes `tools list` command. Shows concise descriptions, kind and configuration scope; dependencies are not probed and are shown as not evaluated. Never runs tools or changes configuration.",
+    "related_actions": [
+      "hermes.selectTool",
+      "hermes.enableTool",
+      "hermes.disableTool"
+    ],
+    "related_state_fields": [
+      "hermes_tools_overview",
+      "hermes_tools_list",
+      "hermes_tools_scope",
+      "hermes_tools_selected",
+      "hermes_tools_selected_status",
+      "hermes_tools_selected_kind",
+      "hermes_tools_selected_description",
+      "hermes_tools_selected_dependencies"
+    ],
+    "transport": "tools",
+    "argv": []
+  },
+  {
+    "id": "hermes.selectTool",
+    "label": "Inspect toolset...",
+    "category": [
+      "Hermes Agent",
+      "Tools"
+    ],
+    "note": "Search and filter toolsets by name, kind and enabled/disabled state, then show the selected toolset's concise description, status, kind, dependencies and configuration scope on the same page. Inspection is read-only; it does not run tools or change Hermes state.",
+    "related_actions": [
+      "hermes.refreshTools",
+      "hermes.enableTool",
+      "hermes.disableTool"
+    ],
+    "related_state_fields": [
+      "hermes_tools_overview",
+      "hermes_tools_list",
+      "hermes_tools_scope",
+      "hermes_tools_selected",
+      "hermes_tools_selected_status",
+      "hermes_tools_selected_kind",
+      "hermes_tools_selected_description",
+      "hermes_tools_selected_dependencies"
+    ],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.enableTool",
+    "label": "Enable toolset...",
+    "category": [
+      "Hermes Agent",
+      "Tools"
+    ],
+    "note": "Enable one disabled toolset for the target profile and CLI platform through the fixed Hermes `tools enable` command. Confirms profile and platform scope, revalidates the current list, reads the list back and verifies the result. Does not run tools, install dependencies or change running sessions.",
+    "related_actions": [
+      "hermes.refreshTools",
+      "hermes.selectTool",
+      "hermes.disableTool"
+    ],
+    "related_state_fields": [
+      "hermes_tools_overview",
+      "hermes_tools_list",
+      "hermes_tools_scope",
+      "hermes_tools_selected",
+      "hermes_tools_selected_status",
+      "hermes_tools_selected_kind",
+      "hermes_tools_selected_description",
+      "hermes_tools_selected_dependencies"
+    ],
+    "kind": "choice",
+    "confirm_text": "Enable this toolset for the Hermes profile and CLI platform shown above? MenuMenu revalidates the current tool list before applying, then reads it back to verify. This affects future CLI sessions; running sessions and installed dependencies are not changed.",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.disableTool",
+    "label": "Disable toolset...",
+    "category": [
+      "Hermes Agent",
+      "Tools"
+    ],
+    "note": "Disable one enabled toolset for the target profile and CLI platform through the fixed Hermes `tools disable` command. Confirms profile and platform scope, revalidates the current list, reads the list back and verifies the result. Does not uninstall dependencies or change running sessions.",
+    "related_actions": [
+      "hermes.refreshTools",
+      "hermes.selectTool",
+      "hermes.enableTool"
+    ],
+    "related_state_fields": [
+      "hermes_tools_overview",
+      "hermes_tools_list",
+      "hermes_tools_scope",
+      "hermes_tools_selected",
+      "hermes_tools_selected_status",
+      "hermes_tools_selected_kind",
+      "hermes_tools_selected_description",
+      "hermes_tools_selected_dependencies"
+    ],
+    "kind": "choice",
+    "confirm_text": "Disable this toolset for the Hermes profile and CLI platform shown above? MenuMenu revalidates the current tool list before applying, then reads it back to verify. This affects future CLI sessions; running sessions and installed dependencies are not changed.",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.refreshMcpServers",
+    "label": "Refresh MCP servers",
+    "category": [
+      "Hermes Agent",
+      "MCP Servers"
+    ],
+    "note": "Reads configured MCP servers for the target profile from fixed non-probing Hermes MCP commands. Shows only server name, transport, configured enabled/disabled state, configured tool filter and scope; never displays URLs, commands, arguments, environment variables or credentials. Runtime connection status is shown as unknown because no server is started or probed merely to populate the list.",
+    "related_actions": [
+      "hermes.selectMcpServer",
+      "hermes.enableMcpServer",
+      "hermes.disableMcpServer"
+    ],
+    "related_state_fields": [
+      "hermes_mcp_overview",
+      "hermes_mcp_list",
+      "hermes_mcp_scope",
+      "hermes_mcp_selected",
+      "hermes_mcp_selected_transport",
+      "hermes_mcp_selected_status",
+      "hermes_mcp_selected_connection",
+      "hermes_mcp_selected_runtime",
+      "hermes_mcp_selected_tools"
+    ],
+    "transport": "mcp",
+    "argv": []
+  },
+  {
+    "id": "hermes.selectMcpServer",
+    "label": "Inspect MCP server...",
+    "category": [
+      "Hermes Agent",
+      "MCP Servers"
+    ],
+    "note": "Search and filter configured MCP servers by name, transport and enabled/disabled state, then show the selected server's transport, configured state, connection/runtime status, configured tools filter and scope on the same page. Inspection is read-only; it never starts or probes a server and never displays credentials, URLs or arguments.",
+    "related_actions": [
+      "hermes.refreshMcpServers",
+      "hermes.enableMcpServer",
+      "hermes.disableMcpServer"
+    ],
+    "related_state_fields": [
+      "hermes_mcp_overview",
+      "hermes_mcp_list",
+      "hermes_mcp_scope",
+      "hermes_mcp_selected",
+      "hermes_mcp_selected_transport",
+      "hermes_mcp_selected_status",
+      "hermes_mcp_selected_connection",
+      "hermes_mcp_selected_runtime",
+      "hermes_mcp_selected_tools"
+    ],
+    "kind": "choice",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.enableMcpServer",
+    "label": "Enable MCP server...",
+    "category": [
+      "Hermes Agent",
+      "MCP Servers"
+    ],
+    "note": "Enable one configured MCP server for the target profile through the fixed Hermes `mcp enable` command. Confirms profile and scope, revalidates the current server list, reads the list back and verifies the result. Only updates configuration; does not start, stop or probe a server and does not change running sessions.",
+    "related_actions": [
+      "hermes.refreshMcpServers",
+      "hermes.selectMcpServer",
+      "hermes.disableMcpServer"
+    ],
+    "related_state_fields": [
+      "hermes_mcp_overview",
+      "hermes_mcp_list",
+      "hermes_mcp_scope",
+      "hermes_mcp_selected",
+      "hermes_mcp_selected_transport",
+      "hermes_mcp_selected_status",
+      "hermes_mcp_selected_connection",
+      "hermes_mcp_selected_runtime",
+      "hermes_mcp_selected_tools"
+    ],
+    "kind": "choice",
+    "confirm_text": "Enable this MCP server for the Hermes profile shown above? MenuMenu revalidates the current MCP server list before applying, then reads it back to verify. Only configuration is changed; no server is started or stopped and running sessions are not changed.",
+    "transport": "choice",
+    "argv": []
+  },
+  {
+    "id": "hermes.disableMcpServer",
+    "label": "Disable MCP server...",
+    "category": [
+      "Hermes Agent",
+      "MCP Servers"
+    ],
+    "note": "Disable one enabled MCP server for the target profile through the fixed Hermes `mcp disable` command. Confirms profile and scope, revalidates the current server list, reads the list back and verifies the result. Only updates configuration; does not start, stop or probe a server and does not change running sessions.",
+    "related_actions": [
+      "hermes.refreshMcpServers",
+      "hermes.selectMcpServer",
+      "hermes.enableMcpServer"
+    ],
+    "related_state_fields": [
+      "hermes_mcp_overview",
+      "hermes_mcp_list",
+      "hermes_mcp_scope",
+      "hermes_mcp_selected",
+      "hermes_mcp_selected_transport",
+      "hermes_mcp_selected_status",
+      "hermes_mcp_selected_connection",
+      "hermes_mcp_selected_runtime",
+      "hermes_mcp_selected_tools"
+    ],
+    "kind": "choice",
+    "confirm_text": "Disable this MCP server for the Hermes profile shown above? MenuMenu revalidates the current MCP server list before applying, then reads it back to verify. Only configuration is changed; no server is started or stopped and running sessions are not changed.",
+    "transport": "choice",
+    "argv": []
   }
 ]

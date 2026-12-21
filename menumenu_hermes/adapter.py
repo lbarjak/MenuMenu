@@ -37,6 +37,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from menumenu.adapter import Action, Catalog, Choice, Result, Snapshot, StateField
+from menumenu_hermes import resources as _res
 from menumenu_hermes.taxonomy import HERMES_TAXONOMY
 
 ADAPTER_ID = "hermes"
@@ -78,13 +79,41 @@ NEW_SESSION_ACTION = "hermes.newSession"
 RESUME_SESSION_ACTION = "hermes.resumeSession"
 PROFILES_ACTION = "hermes.refreshProfiles"
 SELECT_PROFILE_ACTION = "hermes.selectProfile"
+SKILLS_ACTION = "hermes.refreshSkills"
+SELECT_SKILL_ACTION = "hermes.selectSkill"
+ENABLE_SKILL_ACTION = "hermes.enableSkill"
+DISABLE_SKILL_ACTION = "hermes.disableSkill"
+TOOLS_ACTION = "hermes.refreshTools"
+SELECT_TOOL_ACTION = "hermes.selectTool"
+ENABLE_TOOL_ACTION = "hermes.enableTool"
+DISABLE_TOOL_ACTION = "hermes.disableTool"
+MCP_ACTION = "hermes.refreshMcpServers"
+SELECT_MCP_ACTION = "hermes.selectMcpServer"
+ENABLE_MCP_ACTION = "hermes.enableMcpServer"
+DISABLE_MCP_ACTION = "hermes.disableMcpServer"
 MODEL_CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 JOB_CHOICE_ACTIONS = frozenset({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION, RUN_JOB_ACTION})
 SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION, RESUME_SESSION_ACTION})
 PROFILES_CHOICE_ACTIONS = frozenset({SELECT_PROFILE_ACTION})
+SKILLS_CHOICE_ACTIONS = frozenset({SELECT_SKILL_ACTION, ENABLE_SKILL_ACTION,
+                                   DISABLE_SKILL_ACTION})
+TOOLS_CHOICE_ACTIONS = frozenset({SELECT_TOOL_ACTION, ENABLE_TOOL_ACTION,
+                                  DISABLE_TOOL_ACTION})
+MCP_CHOICE_ACTIONS = frozenset({SELECT_MCP_ACTION, ENABLE_MCP_ACTION,
+                                DISABLE_MCP_ACTION})
+RESOURCE_SELECT_ACTIONS = frozenset({SELECT_SKILL_ACTION, SELECT_TOOL_ACTION,
+                                     SELECT_MCP_ACTION})
+RESOURCE_TOGGLE_ACTIONS = frozenset({ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION,
+                                     ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION,
+                                     ENABLE_MCP_ACTION, DISABLE_MCP_ACTION})
+SKILL_TOGGLE_ACTIONS = frozenset({ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION})
+TOOL_TOGGLE_ACTIONS = frozenset({ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION})
+MCP_TOGGLE_ACTIONS = frozenset({ENABLE_MCP_ACTION, DISABLE_MCP_ACTION})
 FORM_ACTIONS = frozenset({NEW_SESSION_ACTION})
 CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS,
-                            *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS})
+                            *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS,
+                            *SKILLS_CHOICE_ACTIONS, *TOOLS_CHOICE_ACTIONS,
+                            *MCP_CHOICE_ACTIONS})
 
 MAX_INVENTORY_CHOICES = 2000
 MAX_INVENTORY_FILE_BYTES = 2 * 1024 * 1024
@@ -190,6 +219,12 @@ PROFILES_STATE_IDS = (
     "hermes_profiles_selected",
     "hermes_profiles_selected_status",
 )
+SKILLS_STATE_IDS = _res.SKILLS_STATE_IDS
+TOOLS_STATE_IDS = _res.TOOLS_STATE_IDS
+MCP_STATE_IDS = _res.MCP_STATE_IDS
+MAX_RESOURCE_CHOICES = 500
+RESOURCE_CACHE_SECONDS = 5.0
+RESOURCE_COMMAND_TIMEOUT = 15.0
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
 MODEL_PROBES = (
@@ -2093,7 +2128,7 @@ def _load_manifest():
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
         elif transport in {"control", "model_config", "activity", "usage", "jobs",
-                           "sessions", "profiles"}:
+                           "sessions", "profiles", "skills", "tools", "mcp"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
@@ -2131,6 +2166,18 @@ def _load_manifest():
             or argv_by_id.get(RESUME_SESSION_ACTION) is not None
             or argv_by_id.get(PROFILES_ACTION) is not None
             or argv_by_id.get(SELECT_PROFILE_ACTION) is not None
+            or argv_by_id.get(SKILLS_ACTION) is not None
+            or argv_by_id.get(SELECT_SKILL_ACTION) is not None
+            or argv_by_id.get(ENABLE_SKILL_ACTION) is not None
+            or argv_by_id.get(DISABLE_SKILL_ACTION) is not None
+            or argv_by_id.get(TOOLS_ACTION) is not None
+            or argv_by_id.get(SELECT_TOOL_ACTION) is not None
+            or argv_by_id.get(ENABLE_TOOL_ACTION) is not None
+            or argv_by_id.get(DISABLE_TOOL_ACTION) is not None
+            or argv_by_id.get(MCP_ACTION) is not None
+            or argv_by_id.get(SELECT_MCP_ACTION) is not None
+            or argv_by_id.get(ENABLE_MCP_ACTION) is not None
+            or argv_by_id.get(DISABLE_MCP_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
@@ -2147,13 +2194,31 @@ def _load_manifest():
             or transport_by_id.get(RESUME_SESSION_ACTION) != "choice"
             or transport_by_id.get(PROFILES_ACTION) != "profiles"
             or transport_by_id.get(SELECT_PROFILE_ACTION) != "choice"
+            or transport_by_id.get(SKILLS_ACTION) != "skills"
+            or transport_by_id.get(SELECT_SKILL_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_SKILL_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_SKILL_ACTION) != "choice"
+            or transport_by_id.get(TOOLS_ACTION) != "tools"
+            or transport_by_id.get(SELECT_TOOL_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_TOOL_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_TOOL_ACTION) != "choice"
+            or transport_by_id.get(MCP_ACTION) != "mcp"
+            or transport_by_id.get(SELECT_MCP_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_MCP_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_MCP_ACTION) != "choice"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                                    CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION,
                                    USAGE_ACTION, JOBS_ACTION, ENABLE_JOB_ACTION,
                                    DISABLE_JOB_ACTION, RUN_JOB_ACTION,
                                    SESSIONS_ACTION, SELECT_SESSION_ACTION,
                                    NEW_SESSION_ACTION, RESUME_SESSION_ACTION,
-                                   PROFILES_ACTION, SELECT_PROFILE_ACTION}):
+                                   PROFILES_ACTION, SELECT_PROFILE_ACTION,
+                                   SKILLS_ACTION, SELECT_SKILL_ACTION,
+                                   ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION,
+                                   TOOLS_ACTION, SELECT_TOOL_ACTION,
+                                   ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION,
+                                   MCP_ACTION, SELECT_MCP_ACTION,
+                                   ENABLE_MCP_ACTION, DISABLE_MCP_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -2311,6 +2376,101 @@ STATE_FIELDS = (
     StateField("hermes_profiles_selected_status", "Selected profile status", (
         ("Same as current profile", "info"),
         ("Different from current profile*", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_overview", "Skills overview", (
+        ("No installed skills*", "muted"), ("*Unknown*", "warning"),
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_list", "Installed skills", (
+        ("No installed skills", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_scope", "Skills target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_selected", "Selected skill (inspection only)", (
+        ("None selected", "muted"), ("Selected skill is no longer available", "warning"),
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_selected_status", "Selected skill status", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("Unknown", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_category", "Selected skill category", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_source", "Selected skill source", (
+        ("local", "muted"), ("builtin", "muted"), ("hub:*", "info"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_description", "Selected skill description", (
+        ("No description", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_overview", "Tools overview", (
+        ("No toolsets reported*", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_list", "Available toolsets", (
+        ("No toolsets reported", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_scope", "Tools target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_selected", "Selected toolset (inspection only)", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_selected_status", "Selected toolset status", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_kind", "Selected toolset kind", (
+        ("Built-in", "info"), ("Plugin", "info"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_description", "Selected toolset description", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_dependencies", "Selected toolset dependencies", (
+        ("Not evaluated*", "warning"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_overview", "MCP servers overview", (
+        ("No MCP servers configured*", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_list", "Configured MCP servers", (
+        ("No MCP servers configured", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_scope", "MCP target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_selected", "Selected MCP server (inspection only)", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_selected_transport", "Selected MCP transport", (
+        ("HTTP", "info"), ("stdio", "info"), ("Unknown", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_status", "Selected MCP configured state", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_connection", "Selected MCP connection", (
+        ("Not probed", "muted"), ("Not running (disabled)", "muted"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_runtime", "Selected MCP runtime status", (
+        ("Unknown (not probed)", "warning"), ("Not running (disabled)", "muted"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_tools", "Selected MCP tools filter", (
+        ("All tools*", "muted"), ("Included:*", "info"), ("Excluded:*", "info"),
         ("None selected", "muted"), ("Unavailable", "muted"),
     )),
 )
@@ -2597,6 +2757,13 @@ class HermesAdapter:
                  sessions_ttl: float = SESSIONS_CACHE_SECONDS,
                  auto_refresh_profiles: bool = True,
                  profiles_ttl: float = PROFILES_CACHE_SECONDS,
+                 auto_refresh_skills: bool = True,
+                 skills_ttl: float = RESOURCE_CACHE_SECONDS,
+                 auto_refresh_tools: bool = True,
+                 tools_ttl: float = RESOURCE_CACHE_SECONDS,
+                 auto_refresh_mcp: bool = True,
+                 mcp_ttl: float = RESOURCE_CACHE_SECONDS,
+                 resource_command_timeout: float = RESOURCE_COMMAND_TIMEOUT,
                  terminal: str | Path | None = None,
                  terminal_kind: str | None = None):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
@@ -2624,6 +2791,13 @@ class HermesAdapter:
         self.sessions_ttl = max(0.0, float(sessions_ttl))
         self.auto_refresh_profiles = bool(auto_refresh_profiles)
         self.profiles_ttl = max(0.0, float(profiles_ttl))
+        self.auto_refresh_skills = bool(auto_refresh_skills)
+        self.skills_ttl = max(0.0, float(skills_ttl))
+        self.auto_refresh_tools = bool(auto_refresh_tools)
+        self.tools_ttl = max(0.0, float(tools_ttl))
+        self.auto_refresh_mcp = bool(auto_refresh_mcp)
+        self.mcp_ttl = max(0.0, float(mcp_ttl))
+        self.resource_command_timeout = max(0.01, float(resource_command_timeout))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
@@ -2667,6 +2841,36 @@ class HermesAdapter:
         self._profiles_total = 0
         self._profiles_truncated = 0
         self._selected_profile_name = None
+        self._skills_lock = threading.Lock()
+        self._skills_thread = None
+        self._skills_loading = False
+        self._skills_loaded = False
+        self._skills_checked = float("-inf")
+        self._skills_values = {}
+        self._skills_catalog = ()
+        self._skills_available = False
+        self._selected_skill_name = None
+        self._tools_lock = threading.Lock()
+        self._tools_thread = None
+        self._tools_loading = False
+        self._tools_loaded = False
+        self._tools_checked = float("-inf")
+        self._tools_values = {}
+        self._tools_catalog = ()
+        self._tools_available = False
+        self._selected_tool_name = None
+        self._mcp_lock = threading.Lock()
+        self._mcp_thread = None
+        self._mcp_loading = False
+        self._mcp_loaded = False
+        self._mcp_checked = float("-inf")
+        self._mcp_values = {}
+        self._mcp_catalog = ()
+        self._mcp_available = False
+        self._selected_mcp_name = None
+        self._resource_action_lock = threading.Lock()
+        self._resource_action_thread = None
+        self._resource_action_running = False
         self._jobs_lock = threading.Lock()
         self._jobs_thread = None
         self._jobs_loading = False
@@ -3842,6 +4046,268 @@ class HermesAdapter:
             available.add(RUN_JOB_ACTION)
         return available
 
+    # ── skills, tools and MCP resource caches (background workers) ───────
+
+    def _resource_profile(self) -> str:
+        return _owning_profile_name(self._home())
+
+    @staticmethod
+    def _unavailable_resource_values(state_ids) -> dict[str, str]:
+        return {key: "Unavailable" for key in state_ids}
+
+    def _apply_skills_state(self, state: dict) -> None:
+        with self._skills_lock:
+            self._skills_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                   for key in SKILLS_STATE_IDS}
+            self._skills_catalog = tuple(state.get("rows", ()))
+            self._skills_available = bool(state.get("available"))
+            self._skills_loaded = True
+            self._skills_loading = False
+            self._skills_checked = time.monotonic()
+
+    def _apply_tools_state(self, state: dict) -> None:
+        with self._tools_lock:
+            self._tools_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                  for key in TOOLS_STATE_IDS}
+            self._tools_catalog = tuple(state.get("rows", ()))
+            self._tools_available = bool(state.get("available"))
+            self._tools_loaded = True
+            self._tools_loading = False
+            self._tools_checked = time.monotonic()
+
+    def _apply_mcp_state(self, state: dict) -> None:
+        with self._mcp_lock:
+            self._mcp_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                for key in MCP_STATE_IDS}
+            self._mcp_catalog = tuple(state.get("rows", ()))
+            self._mcp_available = bool(state.get("available"))
+            self._mcp_loaded = True
+            self._mcp_loading = False
+            self._mcp_checked = time.monotonic()
+
+    def _skills_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(SKILLS_STATE_IDS)
+        with self._skills_lock:
+            if not self._skills_loaded:
+                state = "Loading..." if self._skills_loading else "Not loaded"
+                return {key: state for key in SKILLS_STATE_IDS}
+            values = {key: self._skills_values.get(key, "Unavailable")
+                      for key in SKILLS_STATE_IDS}
+            catalog = self._skills_catalog
+            selected = self._selected_skill_name
+        values.update(_res.skill_selection_values(catalog, selected))
+        return values
+
+    def _tools_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(TOOLS_STATE_IDS)
+        with self._tools_lock:
+            if not self._tools_loaded:
+                state = "Loading..." if self._tools_loading else "Not loaded"
+                return {key: state for key in TOOLS_STATE_IDS}
+            values = {key: self._tools_values.get(key, "Unavailable")
+                      for key in TOOLS_STATE_IDS}
+            catalog = self._tools_catalog
+            selected = self._selected_tool_name
+        values.update(_res.tool_selection_values(catalog, selected,
+                                                 values.get("hermes_tools_scope", "Unavailable")))
+        return values
+
+    def _mcp_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(MCP_STATE_IDS)
+        with self._mcp_lock:
+            if not self._mcp_loaded:
+                state = "Loading..." if self._mcp_loading else "Not loaded"
+                return {key: state for key in MCP_STATE_IDS}
+            values = {key: self._mcp_values.get(key, "Unavailable")
+                      for key in MCP_STATE_IDS}
+            catalog = self._mcp_catalog
+            selected = self._selected_mcp_name
+        values.update(_res.mcp_selection_values(catalog, selected,
+                                                values.get("hermes_mcp_scope", "Unavailable")))
+        return values
+
+    def _start_skills_refresh(self, *, force: bool = False, announce: bool = False,
+                              pending_message: str | None = None) -> bool:
+        with self._skills_lock:
+            if self._skills_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._skills_loaded and now - self._skills_checked < self.skills_ttl:
+                return False
+            self._skills_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._skills_worker, args=(token,),
+                                      name="menumenu-hermes-skills", daemon=True)
+            self._skills_thread = thread
+        thread.start()
+        return True
+
+    def _skills_worker(self, notice_token: int | None = None) -> None:
+        try:
+            state = _res.scan_skills(self._home(), self._resource_profile())
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(SKILLS_STATE_IDS)}
+        self._apply_skills_state(state)
+        if notice_token is not None:
+            self._publish_notice("Skills refreshed." if state.get("available")
+                                 else "Skills unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _load_tools_state(self, binary: str) -> dict:
+        profile = self._resource_profile()
+        try:
+            code, stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "tools", "list", "--platform", "cli"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        if code != 0:
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        text = stdout.decode("utf-8", "replace")
+        return _res.parse_tools_output(text, profile)
+
+    def _start_tools_refresh(self, now: float, binary: str, *, force: bool = False,
+                             announce: bool = False, pending_message: str | None = None) -> bool:
+        with self._tools_lock:
+            if self._tools_loading:
+                return False
+            if not force and self._tools_loaded and now - self._tools_checked < self.tools_ttl:
+                return False
+            self._tools_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._tools_worker, args=(binary, token),
+                                      name="menumenu-hermes-tools", daemon=True)
+            self._tools_thread = thread
+        thread.start()
+        return True
+
+    def _tools_worker(self, binary: str, notice_token: int | None = None) -> None:
+        try:
+            state = self._load_tools_state(binary)
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        self._apply_tools_state(state)
+        if notice_token is not None:
+            self._publish_notice("Tools refreshed." if state.get("available")
+                                 else "Tools unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _load_mcp_state(self, binary: str) -> dict:
+        profile = self._resource_profile()
+        try:
+            code, stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "mcp", "list", "--json"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        if code != 0:
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        state = _res.parse_mcp_list(stdout.decode("utf-8", "replace"), profile)
+        if not state.get("available") or not state.get("rows"):
+            return state
+        rows = []
+        for item in state["rows"]:
+            row = dict(item)
+            try:
+                code2, stdout2, _stderr2 = self._run_bounded(
+                    [binary, "-p", profile, "mcp", "get", row["name"], "--json"],
+                    self.resource_command_timeout, self.output_limit)
+                row["tools"] = (_res.parse_mcp_tools(stdout2.decode("utf-8", "replace"))
+                                if code2 == 0 else "Unavailable")
+            except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+                row["tools"] = "Unavailable"
+            rows.append(row)
+        state = dict(state)
+        state["rows"] = tuple(rows)
+        return state
+
+    def _start_mcp_refresh(self, now: float, binary: str, *, force: bool = False,
+                           announce: bool = False, pending_message: str | None = None) -> bool:
+        with self._mcp_lock:
+            if self._mcp_loading:
+                return False
+            if not force and self._mcp_loaded and now - self._mcp_checked < self.mcp_ttl:
+                return False
+            self._mcp_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._mcp_worker, args=(binary, token),
+                                      name="menumenu-hermes-mcp", daemon=True)
+            self._mcp_thread = thread
+        thread.start()
+        return True
+
+    def _mcp_worker(self, binary: str, notice_token: int | None = None) -> None:
+        try:
+            state = self._load_mcp_state(binary)
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        self._apply_mcp_state(state)
+        if notice_token is not None:
+            self._publish_notice("MCP servers refreshed." if state.get("available")
+                                 else "MCP servers unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _available_skill_actions(self) -> set[str]:
+        with self._skills_lock:
+            if self._resource_action_running or not self._skills_loaded \
+                    or not self._skills_available:
+                return set()
+            rows = self._skills_catalog
+        available = set()
+        if any(row["status"] == "Disabled" and not row["essential"] for row in rows):
+            available.add(ENABLE_SKILL_ACTION)
+        if any(row["status"] == "Enabled" and not row["essential"] for row in rows):
+            available.add(DISABLE_SKILL_ACTION)
+        return available
+
+    def _available_tool_actions(self) -> set[str]:
+        with self._tools_lock:
+            if self._resource_action_running or not self._tools_loaded \
+                    or not self._tools_available:
+                return set()
+            rows = self._tools_catalog
+        available = set()
+        if any(row["status"] == "Disabled" for row in rows):
+            available.add(ENABLE_TOOL_ACTION)
+        if any(row["status"] == "Enabled" for row in rows):
+            available.add(DISABLE_TOOL_ACTION)
+        return available
+
+    def _available_mcp_actions(self) -> set[str]:
+        with self._mcp_lock:
+            if self._resource_action_running or not self._mcp_loaded \
+                    or not self._mcp_available:
+                return set()
+            rows = self._mcp_catalog
+        available = set()
+        if any(not row["enabled"] for row in rows):
+            available.add(ENABLE_MCP_ACTION)
+        if any(row["enabled"] for row in rows):
+            available.add(DISABLE_MCP_ACTION)
+        return available
+
+    def _resource_actions_enabled(self, binary: str | None, home_private: bool) -> set[str]:
+        enabled: set[str] = set()
+        if not home_private:
+            return enabled
+        enabled.update((SKILLS_ACTION, SELECT_SKILL_ACTION))
+        if binary is not None:
+            enabled.update((TOOLS_ACTION, SELECT_TOOL_ACTION, MCP_ACTION, SELECT_MCP_ACTION))
+            enabled.update(self._available_skill_actions())
+            enabled.update(self._available_tool_actions())
+            enabled.update(self._available_mcp_actions())
+        return enabled
+
     # ── allowlisted CLI probes ───────────────────────────────────────────
 
     def _run_version_check(self, binary: str) -> str | None:
@@ -4188,9 +4654,395 @@ class HermesAdapter:
             choices.append(Choice("__truncated__", label, detail, ""))
         return tuple(choices)
 
+    def _apply_skill_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile = self._resource_profile()
+        verb = "enable" if action_id == ENABLE_SKILL_ACTION else "disable"
+        state = _res.scan_skills(self._home(), profile)
+        if not state.get("available") or state.get("disabled_state") != "ok":
+            return _message("Skill change failed: skills or current disabled list could not be "
+                            "revalidated; no action was taken.")
+        row = next((item for item in state["rows"] if item["id"] == choice_id), None)
+        if row is None:
+            return _message("Skill change failed: selected skill is no longer installed; no "
+                            "action was taken.")
+        if action_id == DISABLE_SKILL_ACTION and row["essential"]:
+            return _message("Skill change refused: essential skills cannot be disabled.")
+        if action_id == ENABLE_SKILL_ACTION and row["status"] == "Enabled":
+            self._apply_skills_state(state)
+            return _message(f"Skill {row['name']} is already enabled for profile {profile}.")
+        if action_id == DISABLE_SKILL_ACTION and row["status"] == "Disabled":
+            self._apply_skills_state(state)
+            return _message(f"Skill {row['name']} is already disabled for profile {profile}.")
+        if action_id == ENABLE_SKILL_ACTION and row["status"] != "Disabled":
+            return _message("Skill change failed: current skill state could not be verified; no "
+                            "action was taken.")
+        if action_id == DISABLE_SKILL_ACTION and row["status"] != "Enabled":
+            return _message("Skill change failed: current skill state could not be verified; no "
+                            "action was taken.")
+        current = set(state["disabled_names"])
+        if action_id == DISABLE_SKILL_ACTION:
+            updated = current | {row["id"]}
+        else:
+            if row["id"] != row["name"] and row["name"] in current:
+                return _message("Skill change refused: this skill shares its declared name with "
+                                "another installed skill; enable it in the native Hermes skill "
+                                "configuration to avoid changing both.")
+            updated = current - {row["id"], row["name"]}
+        expected = sorted(updated)
+        value = json.dumps(expected, separators=(",", ":"))
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "config", "set", "skills.disabled", value],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        read_state, read_names = _res.read_disabled_skills(self._home())
+        desired_present = row["id"] in expected or row["name"] in expected
+        if action_id == DISABLE_SKILL_ACTION:
+            verified = read_state == "ok" and desired_present and row["id"] in read_names
+        else:
+            verified = read_state == "ok" and not desired_present and row["id"] not in read_names \
+                and (row["id"] != row["name"] or row["name"] not in read_names)
+        if verified:
+            try:
+                self._apply_skills_state(_res.scan_skills(self._home(), profile))
+            except Exception:
+                pass
+            verb_past = "enabled" if action_id == ENABLE_SKILL_ACTION else "disabled"
+            extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+            return _message(f"Skill {row['name']} {verb_past} for profile {profile} and verified "
+                            f"(global skills.disabled scope). Running sessions were not "
+                            f"changed.{extra}")
+        return _message(f"Skill {verb} failed: the change could not be verified; check Hermes "
+                        "config.yaml skills.disabled manually.")
+
+    def _apply_tool_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile = self._resource_profile()
+        verb = "enable" if action_id == ENABLE_TOOL_ACTION else "disable"
+        wanted = "Enabled" if action_id == ENABLE_TOOL_ACTION else "Disabled"
+        fresh = self._load_tools_state(binary)
+        if not fresh.get("available"):
+            return _message("Toolset change failed: tools could not be revalidated; no action "
+                            "was taken.")
+        row = next((item for item in fresh["rows"] if item["name"] == choice_id), None)
+        if row is None:
+            return _message("Toolset change failed: selected toolset is no longer listed; no "
+                            "action was taken.")
+        if row["status"] == wanted:
+            self._apply_tools_state(fresh)
+            return _message(f"Toolset {row['name']} is already {wanted.lower()} for profile "
+                            f"{profile} (CLI platform).")
+        if row["status"] != ("Enabled" if action_id == DISABLE_TOOL_ACTION else "Disabled"):
+            return _message("Toolset change failed: current toolset state is not eligible; no "
+                            "action was taken.")
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "tools", verb, row["name"], "--platform", "cli"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        post = self._load_tools_state(binary)
+        post_row = next((item for item in post.get("rows", ())
+                         if item["name"] == row["name"]), None) if post.get("available") else None
+        if post_row is None or post_row["status"] != wanted:
+            return _message(f"Toolset {verb} failed: the change could not be verified; check "
+                            "Hermes tools configuration manually.")
+        self._apply_tools_state(post)
+        extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+        return _message(f"Toolset {row['name']} {wanted.lower()} for profile {profile} (CLI "
+                        f"platform) and verified. Running sessions were not changed.{extra}")
+
+    def _apply_mcp_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile = self._resource_profile()
+        verb = "enable" if action_id == ENABLE_MCP_ACTION else "disable"
+        wanted = True if action_id == ENABLE_MCP_ACTION else False
+        fresh = self._load_mcp_state(binary)
+        if not fresh.get("available"):
+            return _message("MCP server change failed: server list could not be revalidated; "
+                            "no action was taken.")
+        row = next((item for item in fresh["rows"] if item["name"] == choice_id), None)
+        if row is None:
+            return _message("MCP server change failed: selected server is no longer configured; "
+                            "no action was taken.")
+        if row["enabled"] == wanted:
+            self._apply_mcp_state(fresh)
+            return _message(f"MCP server {row['name']} is already {verb}d for profile {profile}.")
+        if row["enabled"] != (not wanted):
+            return _message("MCP server change failed: current configured state is not eligible; "
+                            "no action was taken.")
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "mcp", verb, row["name"]],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        post = self._load_mcp_state(binary)
+        post_row = next((item for item in post.get("rows", ())
+                         if item["name"] == row["name"]), None) if post.get("available") else None
+        if post_row is None or post_row["enabled"] != wanted:
+            return _message(f"MCP server {verb} failed: the change could not be verified; check "
+                            "Hermes mcp_servers configuration manually.")
+        with self._mcp_lock:
+            previous = {item["name"]: item.get("tools", "Unavailable")
+                        for item in self._mcp_catalog}
+        rows = []
+        for item in post["rows"]:
+            row_copy = dict(item)
+            if previous.get(row_copy["name"]) not in (None, "Unavailable"):
+                row_copy["tools"] = previous[row_copy["name"]]
+            rows.append(row_copy)
+        post = dict(post)
+        post["rows"] = tuple(rows)
+        self._apply_mcp_state(post)
+        extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+        return _message(f"MCP server {row['name']} {verb}d for profile {profile} and verified. "
+                        "Configuration only: no server was started or stopped and running "
+                        f"sessions were not changed.{extra}")
+
+    def _resource_action_worker(self, binary: str, action_id: str, choice_id: str,
+                                notice_token: int | None = None) -> None:
+        notice = None
+        try:
+            if action_id in SKILL_TOGGLE_ACTIONS:
+                notice = self._apply_skill_toggle(binary, action_id, choice_id)
+            elif action_id in TOOL_TOGGLE_ACTIONS:
+                notice = self._apply_tool_toggle(binary, action_id, choice_id)
+            elif action_id in MCP_TOGGLE_ACTIONS:
+                notice = self._apply_mcp_toggle(binary, action_id, choice_id)
+        except Exception:
+            notice = _message("Resource change failed unexpectedly; state could not be verified.")
+        finally:
+            with self._resource_action_lock:
+                self._resource_action_running = False
+            if notice is None:
+                notice = _message("Resource change failed unexpectedly; state could not be verified.")
+            self._publish_notice(notice, notice_token)
+            self._checked = float("-inf")
+
+    def _skill_choices(self, action_id: str) -> tuple[Choice, ...]:
+        with self._skills_lock:
+            if not self._skills_loaded or not self._skills_available:
+                return ()
+            rows = list(self._skills_catalog)
+        if action_id == ENABLE_SKILL_ACTION:
+            rows = [row for row in rows if row["status"] == "Disabled" and not row["essential"]]
+        elif action_id == DISABLE_SKILL_ACTION:
+            rows = [row for row in rows if row["status"] == "Enabled" and not row["essential"]]
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.skill_choice(row)
+            label = row["name"]
+            if identifier != row["name"]:
+                label = f"{row['name']} ({identifier})"
+            choices.append(Choice(identifier, _clean_text(label, 80) or row["name"],
+                                  _clean_text(detail, 160) or "", group))
+        if len(rows) > MAX_RESOURCE_CHOICES:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        return tuple(choices)
+
+    def _tool_choices(self, action_id: str) -> tuple[Choice, ...]:
+        with self._tools_lock:
+            if not self._tools_loaded or not self._tools_available:
+                return ()
+            rows = list(self._tools_catalog)
+        if action_id == ENABLE_TOOL_ACTION:
+            rows = [row for row in rows if row["status"] == "Disabled"]
+        elif action_id == DISABLE_TOOL_ACTION:
+            rows = [row for row in rows if row["status"] == "Enabled"]
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.tool_choice(row)
+            choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
+                                  _clean_text(detail, 160) or "", group))
+        if len(rows) > MAX_RESOURCE_CHOICES:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        return tuple(choices)
+
+    def _mcp_choices(self, action_id: str) -> tuple[Choice, ...]:
+        with self._mcp_lock:
+            if not self._mcp_loaded or not self._mcp_available:
+                return ()
+            rows = list(self._mcp_catalog)
+        if action_id == ENABLE_MCP_ACTION:
+            rows = [row for row in rows if not row["enabled"]]
+        elif action_id == DISABLE_MCP_ACTION:
+            rows = [row for row in rows if row["enabled"]]
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.mcp_choice(row)
+            choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
+                                  _clean_text(detail, 160) or "", group))
+        if len(rows) > MAX_RESOURCE_CHOICES:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        return tuple(choices)
+
+    @staticmethod
+    def _valid_resource_choice_id(action_id: str, choice_id: str) -> bool:
+        if not isinstance(choice_id, str) or not choice_id or len(choice_id) > 160:
+            return False
+        if any(not ch.isprintable() or ch.isspace() for ch in choice_id):
+            return False
+        if choice_id.startswith("-"):
+            return False
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return bool(_res._SKILL_NAME.fullmatch(choice_id))
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return bool(_res._TOOL_NAME.fullmatch(choice_id))
+        if action_id in MCP_CHOICE_ACTIONS:
+            return bool(_res._MCP_NAME.fullmatch(choice_id))
+        return False
+
+    def _invoke_resource_selection(self, action_id: str, choice_id: str) -> Result:
+        if not self._valid_resource_choice_id(action_id, choice_id):
+            return Result(False, "Invalid resource selection.")
+        if action_id == SELECT_SKILL_ACTION:
+            with self._skills_lock:
+                loaded, available = self._skills_loaded, self._skills_available
+                rows = self._skills_catalog
+            if not loaded:
+                return Result(False, "Skills are still loading; try again.")
+            if not available:
+                return Result(False, "Skills are unavailable.")
+            row = next((item for item in rows if item["id"] == choice_id), None)
+            if row is None:
+                return Result(False, "Skill was not found.")
+            with self._skills_lock:
+                self._selected_skill_name = choice_id
+            self._checked = float("-inf")
+            return Result(True, _message(f"Skill inspected: {row['name']}."))
+        if action_id == SELECT_TOOL_ACTION:
+            with self._tools_lock:
+                loaded, available = self._tools_loaded, self._tools_available
+                rows = self._tools_catalog
+            if not loaded:
+                return Result(False, "Tools are still loading; try again.")
+            if not available:
+                return Result(False, "Tools are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "Toolset was not found.")
+            with self._tools_lock:
+                self._selected_tool_name = choice_id
+            self._checked = float("-inf")
+            return Result(True, _message(f"Toolset inspected: {row['name']}."))
+        with self._mcp_lock:
+            loaded, available = self._mcp_loaded, self._mcp_available
+            rows = self._mcp_catalog
+        if not loaded:
+            return Result(False, "MCP servers are still loading; try again.")
+        if not available:
+            return Result(False, "MCP servers are unavailable.")
+        row = next((item for item in rows if item["name"] == choice_id), None)
+        if row is None:
+            return Result(False, "MCP server was not found.")
+        with self._mcp_lock:
+            self._selected_mcp_name = choice_id
+        self._checked = float("-inf")
+        return Result(True, _message(f"MCP server inspected: {row['name']}."))
+
+    def _invoke_resource_toggle(self, action_id: str, choice_id: str) -> Result:
+        if not self._valid_resource_choice_id(action_id, choice_id):
+            return Result(False, "Invalid resource selection.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable.")
+        if not private_path(self._home(), stat.S_ISDIR):
+            return Result(False, "Hermes profile data is unavailable.")
+        if action_id in SKILL_TOGGLE_ACTIONS:
+            with self._skills_lock:
+                loaded, available = self._skills_loaded, self._skills_available
+                rows = self._skills_catalog
+            if not loaded:
+                return Result(False, "Skills are still loading; try again.")
+            if not available:
+                return Result(False, "Skills are unavailable.")
+            row = next((item for item in rows if item["id"] == choice_id), None)
+            if row is None:
+                return Result(False, "Skill was not found.")
+            if action_id == ENABLE_SKILL_ACTION:
+                if row["status"] != "Disabled":
+                    return Result(False, "Only disabled skills can be enabled.")
+            else:
+                if row["essential"]:
+                    return Result(False, "Essential skills cannot be disabled.")
+                if row["status"] != "Enabled":
+                    return Result(False, "Only enabled skills can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_SKILL_ACTION else "Disabling"
+        elif action_id in TOOL_TOGGLE_ACTIONS:
+            with self._tools_lock:
+                loaded, available = self._tools_loaded, self._tools_available
+                rows = self._tools_catalog
+            if not loaded:
+                return Result(False, "Tools are still loading; try again.")
+            if not available:
+                return Result(False, "Tools are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "Toolset was not found.")
+            if action_id == ENABLE_TOOL_ACTION and row["status"] != "Disabled":
+                return Result(False, "Only disabled toolsets can be enabled.")
+            if action_id == DISABLE_TOOL_ACTION and row["status"] != "Enabled":
+                return Result(False, "Only enabled toolsets can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_TOOL_ACTION else "Disabling"
+        else:
+            with self._mcp_lock:
+                loaded, available = self._mcp_loaded, self._mcp_available
+                rows = self._mcp_catalog
+            if not loaded:
+                return Result(False, "MCP servers are still loading; try again.")
+            if not available:
+                return Result(False, "MCP servers are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "MCP server was not found.")
+            if action_id == ENABLE_MCP_ACTION and row["enabled"]:
+                return Result(False, "Only disabled MCP servers can be enabled.")
+            if action_id == DISABLE_MCP_ACTION and not row["enabled"]:
+                return Result(False, "Only enabled MCP servers can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_MCP_ACTION else "Disabling"
+        with self._resource_action_lock:
+            if self._resource_action_running:
+                return Result(False, "A skill, tool or MCP change is already in progress.")
+            self._resource_action_running = True
+            pending = _message(f"{verb_text} {target} and verifying...")
+            token = self._begin_notice(pending)
+            thread = threading.Thread(
+                target=self._resource_action_worker,
+                args=(binary, action_id, choice_id, token),
+                name="menumenu-hermes-resource-action", daemon=True)
+            self._resource_action_thread = thread
+        try:
+            thread.start()
+        except Exception:
+            with self._resource_action_lock:
+                self._resource_action_running = False
+            self._publish_notice("Resource change failed to start; no action was taken.", token)
+            self._checked = float("-inf")
+            return Result(False, "Resource change could not be started.")
+        self._checked = float("-inf")
+        return Result(True, pending)
+
     def choices(self, action_id: str) -> tuple[Choice, ...]:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._job_choices(action_id)
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return self._skill_choices(action_id)
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return self._tool_choices(action_id)
+        if action_id in MCP_CHOICE_ACTIONS:
+            return self._mcp_choices(action_id)
         if action_id == RESUME_SESSION_ACTION:
             return self._resume_session_choices()
         if action_id == SELECT_SESSION_ACTION:
@@ -4717,6 +5569,10 @@ class HermesAdapter:
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._invoke_job_choice(action_id, choice_id)
+        if action_id in RESOURCE_SELECT_ACTIONS:
+            return self._invoke_resource_selection(action_id, choice_id)
+        if action_id in RESOURCE_TOGGLE_ACTIONS:
+            return self._invoke_resource_toggle(action_id, choice_id)
         if action_id == RESUME_SESSION_ACTION:
             return self._invoke_resume_session(choice_id)
         if action_id == SELECT_SESSION_ACTION:
@@ -4772,6 +5628,15 @@ class HermesAdapter:
                 and home_private:
             self._start_profiles_refresh()
         profiles_values = self._profiles_display_values(home_private)
+        if home_private and self.auto_refresh_skills:
+            self._start_skills_refresh()
+        skills_values = self._skills_display_values(home_private)
+        if binary is not None and home_private and self.auto_refresh_tools:
+            self._start_tools_refresh(now, binary)
+        tools_values = self._tools_display_values(home_private)
+        if binary is not None and home_private and self.auto_refresh_mcp:
+            self._start_mcp_refresh(now, binary)
+        mcp_values = self._mcp_display_values(home_private)
         cron_present = False
         if home_private:
             try:
@@ -4793,6 +5658,7 @@ class HermesAdapter:
                         self._jobs_checked = now
         jobs_values = self._jobs_display_values(home_private)
         job_actions = self._available_job_actions() if binary else set()
+        resource_actions = self._resource_actions_enabled(binary, home_private)
         model_values = self._model_display_values(binary)
         if gateway is not None:
             if self.auto_refresh_activity and self._gateway_endpoint is not None:
@@ -4818,10 +5684,14 @@ class HermesAdapter:
                 **usage_values,
                 **sessions_values,
                 **profiles_values,
+                **skills_values,
+                **tools_values,
+                **mcp_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
+            enabled.update(resource_actions)
             if database is not None:
                 enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
@@ -4852,11 +5722,15 @@ class HermesAdapter:
                 **usage_values,
                 **sessions_values,
                 **profiles_values,
+                **skills_values,
+                **tools_values,
+                **mcp_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                        CHOOSE_ACTION, FAVORITE_ACTION}
+            enabled.update(resource_actions)
             if database is not None:
                 enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
@@ -4980,10 +5854,45 @@ class HermesAdapter:
             if self._profiles_loading:
                 return Result(True, "Profiles refresh is already running.")
             return Result(False, "Profile data is unavailable.")
+        if action_id == SKILLS_ACTION:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Skills are unavailable.")
+            pending = "Refreshing skills..."
+            started = self._start_skills_refresh(force=True, announce=True,
+                                                 pending_message=pending)
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if self._skills_loading:
+                return Result(True, "Skills refresh is already running.")
+            return Result(False, "Skills are unavailable.")
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")
             return Result(False, "Hermes CLI is unavailable.")
+        if action_id in {TOOLS_ACTION, MCP_ACTION}:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Hermes tools and MCP data are unavailable.")
+            if action_id == TOOLS_ACTION:
+                pending = "Refreshing tools..."
+                started = self._start_tools_refresh(time.monotonic(), binary, force=True,
+                                                    announce=True, pending_message=pending)
+                loading = self._tools_loading
+                unavailable = "Tools are unavailable."
+            else:
+                pending = "Refreshing MCP servers..."
+                started = self._start_mcp_refresh(time.monotonic(), binary, force=True,
+                                                  announce=True, pending_message=pending)
+                loading = self._mcp_loading
+                unavailable = "MCP servers are unavailable."
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if loading:
+                return Result(True, "Refresh is already running.")
+            return Result(False, unavailable)
         if action_id == MODELS_ACTION:
             pending = "Refreshing model configuration..."
             started = self._start_model_refresh(binary, force=True,

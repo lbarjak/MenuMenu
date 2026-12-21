@@ -11,6 +11,9 @@ _CATEGORIES = [
     ("hermes-jobs", "Scheduled Jobs", None),
     ("hermes-sessions", "Sessions", None),
     ("hermes-profiles", "Profiles", None),
+    ("hermes-skills", "Skills", None),
+    ("hermes-tools", "Tools", None),
+    ("hermes-mcp", "MCP Servers", None),
     ("hermes-gateway", "Gateway", None),
     ("hermes-diagnostics", "Diagnostics", None),
 ]
@@ -37,6 +40,18 @@ _PLACEMENTS = [
     ("p-new-session-profiles", "hermes-profiles", "hermes.newSession"),
     ("p-refresh-profiles-profiles", "hermes-profiles", "hermes.refreshProfiles"),
     ("p-select-profile-profiles", "hermes-profiles", "hermes.selectProfile"),
+    ("p-refresh-skills-skills", "hermes-skills", "hermes.refreshSkills"),
+    ("p-select-skill-skills", "hermes-skills", "hermes.selectSkill"),
+    ("p-enable-skill-skills", "hermes-skills", "hermes.enableSkill"),
+    ("p-disable-skill-skills", "hermes-skills", "hermes.disableSkill"),
+    ("p-refresh-tools-tools", "hermes-tools", "hermes.refreshTools"),
+    ("p-select-tool-tools", "hermes-tools", "hermes.selectTool"),
+    ("p-enable-tool-tools", "hermes-tools", "hermes.enableTool"),
+    ("p-disable-tool-tools", "hermes-tools", "hermes.disableTool"),
+    ("p-refresh-mcp-mcp", "hermes-mcp", "hermes.refreshMcpServers"),
+    ("p-select-mcp-mcp", "hermes-mcp", "hermes.selectMcpServer"),
+    ("p-enable-mcp-mcp", "hermes-mcp", "hermes.enableMcpServer"),
+    ("p-disable-mcp-mcp", "hermes-mcp", "hermes.disableMcpServer"),
 ]
 
 HERMES_TAXONOMY = {
