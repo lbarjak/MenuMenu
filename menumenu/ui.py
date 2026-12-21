@@ -23,7 +23,8 @@ from menumenu.theme import ThemePlayer
 from menumenu import skins
 
 
-def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False) -> dict[str, ttk.Widget]:
+def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False,
+                    progress_fields: dict[str, bool] | None = None) -> dict[str, ttk.Widget]:
     """Render the same control layout in the panel and in its inert preview.
 
     ``compact`` is used by catalog pages (including the generic Indicators page)
@@ -65,14 +66,27 @@ def render_controls(grid, panel: Panel, invoke=None, *, compact: bool = False) -
                 widget = ttk.Label(frame, text="Sample value" if invoke is None else "Unavailable",
                                    anchor="w", justify="left")
                 widget.grid(row=row, column=1, sticky="w", pady=0)
+                if progress_fields and progress_fields.get(control.binding):
+                    frame.columnconfigure(2, weight=1)
+                    meter = ttk.Progressbar(frame, style="Meter.Horizontal.TProgressbar",
+                                            length=110, mode="determinate", maximum=100)
+                    meter.grid(row=row, column=2, sticky="w", padx=(10, 0), pady=0)
+                    setattr(widget, "_menumenu_meter", meter)
             else:
-                holder = ttk.Frame(frame, padding=(8, 8), width=208, height=70)
+                is_progress = bool(progress_fields and progress_fields.get(control.binding))
+                holder = ttk.Frame(frame, padding=(8, 6 if is_progress else 8), width=208,
+                                   height=82 if is_progress else 70)
                 holder.pack_propagate(False)
                 holder.grid(row=row, column=0, sticky="ew", pady=4)
                 ttk.Label(holder, text=control.label).pack(anchor="w")
                 widget = ttk.Label(holder, text="Sample value" if invoke is None else "Unavailable", font=("TkDefaultFont", 14, "bold"),
                                    width=20)
                 widget.pack(anchor="w")
+                if is_progress:
+                    meter = ttk.Progressbar(holder, style="Meter.Horizontal.TProgressbar",
+                                            length=180, mode="determinate", maximum=100)
+                    meter.pack(anchor="w", pady=(3, 0))
+                    setattr(widget, "_menumenu_meter", meter)
             widgets[control.id] = widget
     return widgets
 
@@ -156,7 +170,7 @@ class PanelWindow:
         self.personal_views: dict[str, PersonalView] = {}
         self._personal_key = "panel"
         self.root.title("MenuMenu")
-        self.root.geometry("790x540")
+        self.root.geometry("1000x800")
         self.root.minsize(360, 260)
         self.status = tk.StringVar(value="Ready")
         self._layout()
@@ -808,6 +822,8 @@ class PanelWindow:
         catalog = app.adapter.catalog()
         actions = {action.id: action for action in catalog.actions}
         state_fields = {field.id: field for field in catalog.state_fields}
+        progress_fields = {field.id: field.progress for field in catalog.state_fields
+                           if field.progress}
         # The catalog can declare supporting actions for a leaf page. They are
         # ordinary separately invoked controls, never implicit action chains.
         notes = list(dict.fromkeys(actions[control.binding].note for control in controls
@@ -922,7 +938,8 @@ class PanelWindow:
                 self.status.set(self.perform_invoke(panel, control_id).message)
                 self.refresh()
 
-            widgets = render_controls(area, panel, invoke, compact=True)
+            widgets = render_controls(area, panel, invoke, compact=True,
+                                      progress_fields=progress_fields)
             self.catalog_views[key] = (panel, widgets)
             canvas.yview_moveto(0)
             if note is not None:
@@ -955,7 +972,17 @@ class PanelWindow:
             return
         panel = self.personal_documents[key].panel
         view.title.configure(text=f"{panel.title} ({panel.adapter_id})")
-        view.widgets = render_controls(view.grid, panel, lambda control_id: self.invoke(control_id, key))
+        progress_fields = {}
+        app = self.applications.get(panel.adapter_id)
+        if app is not None:
+            try:
+                progress_fields = {field.id: field.progress
+                                   for field in app.adapter.catalog().state_fields
+                                   if field.progress}
+            except Exception:
+                progress_fields = {}
+        view.widgets = render_controls(view.grid, panel, lambda control_id: self.invoke(control_id, key),
+                                       progress_fields=progress_fields)
         self.refresh()
         self._resize_canvas(key)
 
@@ -1030,12 +1057,40 @@ class PanelWindow:
             "muted": self.palette.muted,
         }.get(tone, self.palette.fg)
 
+    def _meter_style(self, tone: str) -> str:
+        prefix = {"success": "Success", "warning": "Warning", "danger": "Danger",
+                  "info": "Info", "muted": "Muted"}.get(tone)
+        return (f"{prefix}.Meter.Horizontal.TProgressbar" if prefix
+                else "Meter.Horizontal.TProgressbar")
+
     def _apply_status_tone(self, widget, tone_map, value):
+        meter = getattr(widget, "_menumenu_meter", None)
         for pattern, tone in tone_map:
             if fnmatchcase(str(value), pattern):
                 widget.configure(foreground=self._status_color(tone))
+                if meter is not None:
+                    meter.configure(style=self._meter_style(tone))
                 return
         widget.configure(foreground=self.palette.fg)
+        if meter is not None:
+            meter.configure(style=self._meter_style(""))
+
+    @staticmethod
+    def _update_meter(widget, value):
+        meter = getattr(widget, "_menumenu_meter", None)
+        if meter is None:
+            return
+        text = str(value).strip()
+        number = None
+        if text.endswith("%"):
+            try:
+                number = float(text[:-1].strip())
+            except ValueError:
+                number = None
+        if number is None or not (number == number):
+            meter.configure(value=0)
+        else:
+            meter.configure(value=max(0.0, min(100.0, number)))
 
     def refresh(self):
         """Change properties of existing widgets, never their position or identity."""
@@ -1060,6 +1115,7 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
+                        self._update_meter(widget, state.value)
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)
@@ -1088,6 +1144,7 @@ class PanelWindow:
                         widget.state(["!disabled"] if state.enabled else ["disabled"])
                     else:
                         widget.configure(text=state.value)
+                        self._update_meter(widget, state.value)
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)

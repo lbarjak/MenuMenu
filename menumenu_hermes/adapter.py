@@ -1,12 +1,14 @@
-"""Hermes Agent adapter: status/activity monitoring, explicit model selection.
+"""Hermes Agent adapter: activity/usage monitoring and explicit model selection.
 
 The adapter never starts the gateway and never uses WebSocket RPC. Gateway state
 comes only from the read-only ``identify``, ``status`` and ``active-work``
 control-socket verbs; ``active-work`` is polled in a bounded daemon worker so
-snapshots stay non-blocking. Model configuration reads use fixed allowlisted CLI
-probes; confirmed model-selection choices update only the persistent default in
-Hermes configuration on a background worker and verify the result. Running
-sessions are never switched, approved or interrupted.
+snapshots stay non-blocking. Aggregate usage and context metrics come from the
+local Hermes session store opened read-only with schema guards and no content or
+credential reads, also in a bounded daemon worker. Model configuration reads use
+fixed allowlisted CLI probes; confirmed model-selection choices update only the
+persistent default in Hermes configuration on a background worker and verify the
+result. Running sessions are never switched, approved or interrupted.
 """
 
 from __future__ import annotations
@@ -19,10 +21,13 @@ import re
 import selectors
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import threading
 import time
+from datetime import datetime
+from urllib.parse import quote
 
 from menumenu.adapter import Action, Catalog, Choice, Result, Snapshot, StateField
 from menumenu_hermes.taxonomy import HERMES_TAXONOMY
@@ -38,6 +43,7 @@ MAX_COMMAND_OUTPUT = 65536
 SNAPSHOT_TTL = 1.0
 ACTIVITY_CACHE_SECONDS = 1.0
 ACTIVITY_SOCKET_TIMEOUT = 1.0
+USAGE_CACHE_SECONDS = 2.0
 VERSION_CACHE_SECONDS = 300.0
 MODEL_CACHE_SECONDS = 300.0
 MAX_MESSAGE = 160
@@ -51,6 +57,7 @@ MODELS_ACTION = "hermes.refreshModels"
 CHOOSE_ACTION = "hermes.chooseDefaultModel"
 FAVORITE_ACTION = "hermes.chooseFavoriteModel"
 ACTIVITY_ACTION = "hermes.refreshActivity"
+USAGE_ACTION = "hermes.refreshUsage"
 CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 
 MAX_INVENTORY_CHOICES = 2000
@@ -73,6 +80,25 @@ ACTIVITY_STATE_IDS = (
     "hermes_completion_status",
 )
 ACTIVITY_VALUES_IDS = ("hermes_session_model", *ACTIVITY_STATE_IDS)
+USAGE_STATE_IDS = (
+    "hermes_session_input_tokens",
+    "hermes_session_output_tokens",
+    "hermes_session_cached_tokens",
+    "hermes_daily_input_tokens",
+    "hermes_daily_output_tokens",
+    "hermes_daily_cached_tokens",
+    "hermes_context_used",
+    "hermes_context_limit",
+    "hermes_context_percent",
+    "hermes_session_cost_estimated",
+    "hermes_session_cost_actual",
+    "hermes_daily_cost_estimated",
+    "hermes_daily_cost_actual",
+    "hermes_compressions",
+    "hermes_usage_by_model",
+    "hermes_usage_by_provider",
+)
+MAX_USAGE_TEXT = 120
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
 MODEL_PROBES = (
@@ -223,6 +249,298 @@ def private_path(path: Path, kind) -> bool:
         return False
 
 
+def _int_nonneg(value) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+def _number_nonneg(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _format_estimated_cost(value: float) -> str:
+    if value == 0:
+        return "~$0.00"
+    if value < 0.01:
+        return f"~${value:.4f}"
+    return f"~${value:.2f}"
+
+
+def _format_actual_cost(value: float) -> str:
+    if value == 0:
+        return "$0.00"
+    if value < 0.01:
+        return f"${value:.4f}"
+    return f"${value:.2f}"
+
+
+def _cost_fields(status, estimated, actual) -> tuple[str, str]:
+    state = status.lower() if isinstance(status, str) else ""
+    if state == "included":
+        return "Included", "Included"
+    est = _number_nonneg(estimated)
+    act = _number_nonneg(actual)
+    estimated_text = (_format_estimated_cost(est)
+                      if state in {"estimated", "actual"} and est is not None else "Unavailable")
+    actual_text = (_format_actual_cost(act)
+                   if state == "actual" and act is not None else "Unavailable")
+    return estimated_text, actual_text
+
+
+def _compact_tokens(value: int) -> str:
+    number = float(value)
+    if number < 1000:
+        return str(int(number))
+    if number < 1_000_000:
+        text = f"{number / 1000:.1f}"
+        unit = "K"
+    elif number < 1_000_000_000:
+        text = f"{number / 1_000_000:.1f}"
+        unit = "M"
+    else:
+        text = f"{number / 1_000_000_000:.2f}"
+        unit = "B"
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text + unit
+
+
+def _usage_breakdown(rows: list[tuple[str, int]]) -> str | None:
+    parts = []
+    for name, tokens in rows[:2]:
+        clean = _clean_text(str(name), 44) or "unknown"
+        parts.append(f"{clean} {_compact_tokens(tokens)}")
+    if len(rows) > 2:
+        parts.append(f"+{len(rows) - 2} more")
+    return _clean_text("; ".join(parts), MAX_USAGE_TEXT) if parts else None
+
+
+def _read_usage_database(path: Path) -> dict[str, str]:
+    """Read aggregate, numeric usage metrics from Hermes' local session store read-only."""
+    values = {key: "Unavailable" for key in USAGE_STATE_IDS}
+    try:
+        connection = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 500")
+    except sqlite3.Error:
+        return values
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "sessions" not in tables:
+            return values
+        session_columns = {row[1] for row in connection.execute("PRAGMA table_info(sessions)")}
+        required_session = {"id", "started_at", "input_tokens", "output_tokens",
+                            "cache_read_tokens", "cache_write_tokens",
+                            "estimated_cost_usd", "actual_cost_usd", "cost_status"}
+        if not required_session <= session_columns:
+            return values
+        model_usage_columns = set()
+        if "session_model_usage" in tables:
+            model_usage_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(session_model_usage)")}
+
+        latest_columns = ["id", "input_tokens", "output_tokens", "cache_read_tokens",
+                          "cache_write_tokens", "estimated_cost_usd", "actual_cost_usd",
+                          "cost_status"]
+        for optional in ("model_config", "last_activity_at", "started_at", "archived", "hidden"):
+            if optional in session_columns:
+                latest_columns.append(optional)
+        conditions = []
+        if "archived" in session_columns:
+            conditions.append("COALESCE(archived, 0) = 0")
+        if "hidden" in session_columns:
+            conditions.append("COALESCE(hidden, 0) = 0")
+        if "last_activity_at" in session_columns:
+            order = "COALESCE(last_activity_at, started_at, 0)"
+        else:
+            order = "COALESCE(started_at, 0)"
+        query = f"SELECT {', '.join(latest_columns)} FROM sessions"
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += f" ORDER BY {order} DESC LIMIT 1"
+        try:
+            session = connection.execute(query).fetchone()
+        except sqlite3.Error:
+            session = None
+        if session is not None:
+            latest = dict(session)
+            for key, column in (("hermes_session_input_tokens", "input_tokens"),
+                                ("hermes_session_output_tokens", "output_tokens")):
+                number = _int_nonneg(latest.get(column))
+                if number is not None:
+                    values[key] = f"{number:,}"
+            read_cache = _int_nonneg(latest.get("cache_read_tokens"))
+            write_cache = _int_nonneg(latest.get("cache_write_tokens"))
+            if read_cache is not None and write_cache is not None:
+                values["hermes_session_cached_tokens"] = f"{read_cache + write_cache:,}"
+            estimated, actual = _cost_fields(latest.get("cost_status"),
+                                             latest.get("estimated_cost_usd"),
+                                             latest.get("actual_cost_usd"))
+            values["hermes_session_cost_estimated"] = estimated
+            values["hermes_session_cost_actual"] = actual
+            session_id = latest.get("id")
+            if (isinstance(session_id, str) and session_id
+                    and {"session_id", "task", "api_call_count"} <= model_usage_columns):
+                try:
+                    row = connection.execute(
+                        "SELECT COUNT(*) AS n, COUNT(CASE WHEN task = 'compression' "
+                        "AND api_call_count IS NULL THEN 1 END) AS null_c, "
+                        "COALESCE(SUM(CASE WHEN task = 'compression' "
+                        "THEN COALESCE(api_call_count, 0) ELSE 0 END), 0) AS c "
+                        "FROM session_model_usage WHERE session_id = ?", (session_id,)).fetchone()
+                except sqlite3.Error:
+                    row = None
+                if (row is not None and int(row["n"] or 0) > 0
+                        and int(row["null_c"] or 0) == 0):
+                    values["hermes_compressions"] = str(int(row["c"] or 0))
+            context_used = context_limit = None
+            model_config = latest.get("model_config")
+            document = None
+            if isinstance(model_config, str) and model_config:
+                try:
+                    document = json.loads(model_config)
+                except (ValueError, RecursionError):
+                    document = None
+            if isinstance(document, dict):
+                anchor = document.get("_usage_anchor")
+                if isinstance(anchor, dict):
+                    prompt = _int_nonneg(anchor.get("prompt_tokens"))
+                    completion = _int_nonneg(anchor.get("completion_tokens"))
+                    if prompt is not None and prompt > 0 and completion is not None:
+                        context_used = prompt + completion
+                        values["hermes_context_used"] = f"{context_used:,} tokens"
+                route = document.get("_context_route")
+                if isinstance(route, dict):
+                    limit = _int_nonneg(route.get("context_length"))
+                    if limit is not None and limit > 0:
+                        context_limit = limit
+                        values["hermes_context_limit"] = f"{limit:,} tokens"
+            if context_used is not None and context_limit is not None:
+                percent = min(100, max(0, round(context_used / context_limit * 100)))
+                values["hermes_context_percent"] = f"{percent}%"
+
+        day_start = (datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+                     .timestamp())
+        try:
+            daily = connection.execute(
+                "SELECT COUNT(*) AS n, SUM(CASE WHEN input_tokens IS NOT NULL THEN input_tokens END) "
+                "AS input_sum, COUNT(input_tokens) AS input_n, "
+                "SUM(CASE WHEN output_tokens IS NOT NULL THEN output_tokens END) AS output_sum, "
+                "COUNT(output_tokens) AS output_n, "
+                "SUM(CASE WHEN cache_read_tokens IS NOT NULL AND cache_write_tokens IS NOT NULL "
+                "THEN cache_read_tokens + cache_write_tokens END) AS cached_sum, "
+                "COUNT(CASE WHEN cache_read_tokens IS NOT NULL AND cache_write_tokens IS NOT NULL "
+                "THEN 1 END) AS cached_n, "
+                "COUNT(CASE WHEN cost_status IN ('estimated', 'actual') "
+                "AND estimated_cost_usd IS NOT NULL THEN 1 END) AS est_n, "
+                "SUM(CASE WHEN cost_status IN ('estimated', 'actual') "
+                "AND estimated_cost_usd IS NOT NULL THEN estimated_cost_usd END) AS est_sum, "
+                "COUNT(CASE WHEN cost_status = 'actual' AND actual_cost_usd IS NOT NULL THEN 1 END) "
+                "AS act_n, SUM(CASE WHEN cost_status = 'actual' AND actual_cost_usd IS NOT NULL "
+                "THEN actual_cost_usd END) AS act_sum, "
+                "COUNT(CASE WHEN cost_status = 'included' THEN 1 END) AS included_n "
+                "FROM sessions WHERE started_at IS NOT NULL AND started_at >= ?",
+                (day_start,)).fetchone()
+        except sqlite3.Error:
+            daily = None
+        sessions_today = 0
+        if daily is not None:
+            sessions_today = int(daily["n"] or 0)
+            if sessions_today == 0:
+                values["hermes_daily_input_tokens"] = "0"
+                values["hermes_daily_output_tokens"] = "0"
+                values["hermes_daily_cached_tokens"] = "0"
+                values["hermes_daily_cost_estimated"] = _format_estimated_cost(0.0)
+                values["hermes_daily_cost_actual"] = "Unavailable"
+            else:
+                if int(daily["input_n"] or 0) == sessions_today and daily["input_sum"] is not None:
+                    values["hermes_daily_input_tokens"] = f"{int(daily['input_sum']):,}"
+                if int(daily["output_n"] or 0) == sessions_today and daily["output_sum"] is not None:
+                    values["hermes_daily_output_tokens"] = f"{int(daily['output_sum']):,}"
+                if int(daily["cached_n"] or 0) == sessions_today and daily["cached_sum"] is not None:
+                    values["hermes_daily_cached_tokens"] = f"{int(daily['cached_sum']):,}"
+                estimated_daily = _number_nonneg(daily["est_sum"])
+                actual_daily = _number_nonneg(daily["act_sum"])
+                included_today = int(daily["included_n"] or 0)
+                if int(daily["est_n"] or 0) > 0 and estimated_daily is not None:
+                    text = _format_estimated_cost(estimated_daily)
+                    if int(daily["est_n"] or 0) < sessions_today:
+                        text += " (partial)"
+                    values["hermes_daily_cost_estimated"] = text
+                elif included_today == sessions_today:
+                    values["hermes_daily_cost_estimated"] = "Included"
+                if int(daily["act_n"] or 0) > 0 and actual_daily is not None:
+                    text = _format_actual_cost(actual_daily)
+                    if int(daily["act_n"] or 0) + included_today < sessions_today:
+                        text += " (partial)"
+                    values["hermes_daily_cost_actual"] = text
+                elif included_today == sessions_today:
+                    values["hermes_daily_cost_actual"] = "Included"
+
+        usage_columns = {"session_id", "model", "billing_provider", "input_tokens",
+                         "output_tokens", "cache_read_tokens", "cache_write_tokens"}
+        if usage_columns <= model_usage_columns:
+            tokens_expression = ("u.input_tokens + u.output_tokens + "
+                                 "u.cache_read_tokens + u.cache_write_tokens")
+            base = ("SELECT u.{field} AS name, SUM(" + tokens_expression + ") AS tokens "
+                    "FROM session_model_usage u JOIN sessions s ON s.id = u.session_id "
+                    "WHERE s.started_at IS NOT NULL AND s.started_at >= ? "
+                    "AND u.{field} IS NOT NULL AND TRIM(u.{field}) != '' "
+                    "AND u.input_tokens IS NOT NULL AND u.output_tokens IS NOT NULL "
+                    "AND u.cache_read_tokens IS NOT NULL AND u.cache_write_tokens IS NOT NULL "
+                    "GROUP BY u.{field} ORDER BY tokens DESC LIMIT 6")
+            try:
+                incomplete = connection.execute(
+                    "SELECT COUNT(*) AS n FROM session_model_usage u "
+                    "JOIN sessions s ON s.id = u.session_id "
+                    "WHERE s.started_at IS NOT NULL AND s.started_at >= ? "
+                    "AND (u.input_tokens IS NULL OR u.output_tokens IS NULL "
+                    "OR u.cache_read_tokens IS NULL OR u.cache_write_tokens IS NULL)",
+                    (day_start,)).fetchone()
+                incomplete_rows = int(incomplete["n"] or 0) if incomplete is not None else 1
+            except sqlite3.Error:
+                incomplete_rows = 1
+            if incomplete_rows == 0:
+                try:
+                    model_rows = [(row["name"], int(row["tokens"] or 0)) for row in
+                                  connection.execute(base.format(field="model"), (day_start,))]
+                except sqlite3.Error:
+                    model_rows = []
+                if model_rows:
+                    text = _usage_breakdown(model_rows)
+                    if text:
+                        values["hermes_usage_by_model"] = text
+                elif sessions_today == 0:
+                    values["hermes_usage_by_model"] = "None today"
+                try:
+                    provider_rows = [(row["name"], int(row["tokens"] or 0)) for row in
+                                     connection.execute(base.format(field="billing_provider"),
+                                                        (day_start,))]
+                except sqlite3.Error:
+                    provider_rows = []
+                if provider_rows:
+                    text = _usage_breakdown(provider_rows)
+                    if text:
+                        values["hermes_usage_by_provider"] = text
+                elif sessions_today == 0:
+                    values["hermes_usage_by_provider"] = "None today"
+        return values
+    except sqlite3.Error:
+        return values
+    finally:
+        try:
+            connection.close()
+        except sqlite3.Error:
+            pass
+
+
 def _load_manifest():
     items = json.loads((Path(__file__).with_name("commands.json")).read_text(encoding="utf-8"))
     actions = []
@@ -251,7 +569,7 @@ def _load_manifest():
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
-        elif transport in {"control", "model_config", "activity"}:
+        elif transport in {"control", "model_config", "activity", "usage"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
@@ -273,13 +591,16 @@ def _load_manifest():
             or argv_by_id.get(CHOOSE_ACTION) is not None
             or argv_by_id.get(FAVORITE_ACTION) is not None
             or argv_by_id.get(ACTIVITY_ACTION) is not None
+            or argv_by_id.get(USAGE_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
             or transport_by_id.get(FAVORITE_ACTION) != "choice"
             or transport_by_id.get(ACTIVITY_ACTION) != "activity"
+            or transport_by_id.get(USAGE_ACTION) != "usage"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                                   CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION}):
+                                   CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION,
+                                   USAGE_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -315,6 +636,25 @@ STATE_FIELDS = (
         ("No active work", "muted"), ("In progress*", "info"),
         ("Waiting for approval*", "warning"), ("Error*", "danger"), ("Unavailable", "muted"),
     )),
+    StateField("hermes_session_input_tokens", "Session input tokens"),
+    StateField("hermes_session_output_tokens", "Session output tokens"),
+    StateField("hermes_session_cached_tokens", "Session cached tokens"),
+    StateField("hermes_daily_input_tokens", "Daily input tokens"),
+    StateField("hermes_daily_output_tokens", "Daily output tokens"),
+    StateField("hermes_daily_cached_tokens", "Daily cached tokens"),
+    StateField("hermes_context_used", "Context usage"),
+    StateField("hermes_context_limit", "Context limit"),
+    StateField("hermes_context_percent", "Context utilization", (
+        ("[0-7]*%", "info"), ("[89]*%", "warning"), ("100%", "danger"),
+        ("Unavailable", "muted"),
+    ), progress=True),
+    StateField("hermes_session_cost_estimated", "Session cost (estimated)"),
+    StateField("hermes_session_cost_actual", "Session cost (actual)"),
+    StateField("hermes_daily_cost_estimated", "Daily cost (estimated)"),
+    StateField("hermes_daily_cost_actual", "Daily cost (actual)"),
+    StateField("hermes_compressions", "Compressions (session)"),
+    StateField("hermes_usage_by_model", "Usage by model (today)"),
+    StateField("hermes_usage_by_provider", "Usage by provider (today)"),
 )
 _STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
 if any(not set(action.related_state_fields) <= _STATE_FIELD_IDS for action in ACTIONS):
@@ -490,7 +830,9 @@ class HermesAdapter:
                  auto_refresh_models: bool = True,
                  auto_refresh_activity: bool = True,
                  activity_ttl: float = ACTIVITY_CACHE_SECONDS,
-                 activity_timeout: float = ACTIVITY_SOCKET_TIMEOUT):
+                 activity_timeout: float = ACTIVITY_SOCKET_TIMEOUT,
+                 auto_refresh_usage: bool = True,
+                 usage_ttl: float = USAGE_CACHE_SECONDS):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.binary = str(binary) if binary is not None else None
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
@@ -504,6 +846,8 @@ class HermesAdapter:
         self.auto_refresh_activity = bool(auto_refresh_activity)
         self.activity_ttl = max(0.0, float(activity_ttl))
         self.activity_timeout = max(0.01, float(activity_timeout))
+        self.auto_refresh_usage = bool(auto_refresh_usage)
+        self.usage_ttl = max(0.0, float(usage_ttl))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
@@ -515,6 +859,13 @@ class HermesAdapter:
         self._activity_checked = float("-inf")
         self._activity_endpoint = None
         self._activity_values = {}
+        self._usage_lock = threading.Lock()
+        self._usage_thread = None
+        self._usage_loading = False
+        self._usage_loaded = False
+        self._usage_checked = float("-inf")
+        self._usage_values = {}
+        self._usage_notice_requested = False
         self._version = None
         self._version_binary = None
         self._version_checked = float("-inf")
@@ -749,6 +1100,70 @@ class HermesAdapter:
                 self._activity_checked = time.monotonic()
                 self._activity_loading = False
                 self._activity_endpoint = endpoint
+        self._checked = float("-inf")
+
+    # ── background usage/context polling (read-only local session store) ─
+
+    def _state_db_path(self) -> Path | None:
+        home = self._home()
+        if not private_path(home, stat.S_ISDIR):
+            return None
+        database = home / "state.db"
+        if not private_path(database, stat.S_ISREG):
+            return None
+        for suffix in ("-wal", "-shm"):
+            sidecar = home / f"state.db{suffix}"
+            if sidecar.exists() and not private_path(sidecar, stat.S_ISREG):
+                return None
+        return database
+
+    def _usage_display_values(self, available: bool) -> dict[str, str]:
+        if not available:
+            return {key: "Unavailable" for key in USAGE_STATE_IDS}
+        with self._usage_lock:
+            if self._usage_loaded:
+                return {key: self._usage_values.get(key, "Unavailable")
+                        for key in USAGE_STATE_IDS}
+            if self._usage_loading:
+                return {key: "Loading..." for key in USAGE_STATE_IDS}
+        return {key: "Not loaded" for key in USAGE_STATE_IDS}
+
+    def _start_usage_refresh(self, database: Path, *, force: bool = False,
+                             announce: bool = False) -> bool:
+        with self._usage_lock:
+            if self._usage_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._usage_loaded and now - self._usage_checked < self.usage_ttl:
+                return False
+            self._usage_loading = True
+            if announce:
+                self._usage_notice_requested = True
+            thread = threading.Thread(target=self._usage_worker, args=(database,),
+                                      name="menumenu-hermes-usage", daemon=True)
+            self._usage_thread = thread
+            thread.start()
+            return True
+
+    def _usage_worker(self, database: Path) -> None:
+        try:
+            values = _read_usage_database(database)
+        except Exception:
+            values = {key: "Unavailable" for key in USAGE_STATE_IDS}
+        announce = False
+        with self._usage_lock:
+            self._usage_values = values
+            self._usage_loaded = True
+            self._usage_checked = time.monotonic()
+            self._usage_loading = False
+            if self._usage_notice_requested:
+                self._usage_notice_requested = False
+                announce = True
+        if announce:
+            available = any(value not in {"Unavailable", "Loading...", "Not loaded"}
+                            for value in values.values())
+            self._notice = ("Usage and context refreshed." if available
+                            else "Usage and context unavailable.")
         self._checked = float("-inf")
 
     # ── allowlisted CLI probes ───────────────────────────────────────────
@@ -1222,6 +1637,11 @@ class HermesAdapter:
         self._gateway_info = gateway
         if self.auto_refresh_models and binary is not None:
             self._maybe_start_model_refresh(now, binary)
+        database = self._state_db_path()
+        if (gateway is not None or binary is not None) and self.auto_refresh_usage \
+                and database is not None:
+            self._start_usage_refresh(database)
+        usage_values = self._usage_display_values(database is not None)
         model_values = self._model_display_values(binary)
         if gateway is not None:
             if self.auto_refresh_activity and self._gateway_endpoint is not None:
@@ -1243,9 +1663,12 @@ class HermesAdapter:
                 "hermes_gateway": gateway["label"],
                 "hermes_active_agents": str(agents) if agents is not None else "Unavailable",
                 **activity_values,
+                **usage_values,
                 **model_values,
             }
             enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
+            if database is not None:
+                enabled.add(USAGE_ACTION)
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
             return Snapshot(True, frozenset(enabled), values,
@@ -1263,10 +1686,14 @@ class HermesAdapter:
                 "hermes_gateway": "Stopped",
                 "hermes_active_agents": "Unavailable",
                 **activity_values,
+                **usage_values,
                 **model_values,
             }
-            return Snapshot(True, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                                             CHOOSE_ACTION, FAVORITE_ACTION}), values,
+            enabled = {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
+                       CHOOSE_ACTION, FAVORITE_ACTION}
+            if database is not None:
+                enabled.add(USAGE_ACTION)
+            return Snapshot(True, frozenset(enabled), values,
                             "Hermes CLI available — gateway offline", notice=self._notice)
         return Snapshot(False, frozenset(), {}, None, notice=self._notice)
 
@@ -1322,6 +1749,19 @@ class HermesAdapter:
             self._checked = time.monotonic()
             state = self._cached.values.get("hermes_agent_state") or values["hermes_agent_state"]
             return Result(True, _message(f"Agent activity refreshed — {state}."))
+        if action_id == USAGE_ACTION:
+            database = self._state_db_path()
+            if database is None:
+                self._checked = float("-inf")
+                return Result(False, "Usage data is unavailable.")
+            started = self._start_usage_refresh(database, force=True, announce=True)
+            self._checked = float("-inf")
+            if started:
+                self._notice = "Refreshing usage and context..."
+                return Result(True, self._notice)
+            if self._usage_loading:
+                return Result(True, "Usage refresh is already running.")
+            return Result(False, "Usage data is unavailable.")
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")

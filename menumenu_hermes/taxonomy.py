@@ -7,6 +7,7 @@ _CATEGORIES = [
     ("hermes-status", "Status", None),
     ("hermes-activity", "Agent / Activity", None),
     ("hermes-models", "Models", None),
+    ("hermes-usage", "Usage & Context", None),
     ("hermes-gateway", "Gateway", None),
     ("hermes-diagnostics", "Diagnostics", None),
 ]
@@ -21,6 +22,7 @@ _PLACEMENTS = [
     ("p-refresh-models-status", "hermes-status", "hermes.refreshModels"),
     ("p-choose-default-models", "hermes-models", "hermes.chooseDefaultModel"),
     ("p-choose-favorite-models", "hermes-models", "hermes.chooseFavoriteModel"),
+    ("p-refresh-usage-usage", "hermes-usage", "hermes.refreshUsage"),
 ]
 
 HERMES_TAXONOMY = {

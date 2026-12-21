@@ -67,5 +67,22 @@
                              "hermes_completion_status", "hermes_gateway", "hermes_profile"],
     "transport": "activity",
     "argv": []
+  },
+  {
+    "id": "hermes.refreshUsage",
+    "label": "Refresh usage and context",
+    "category": ["Hermes Agent", "Usage & Context"],
+    "note": "Re-reads aggregate token, cost, context and compression metrics from the local Hermes session store in read-only mode. Never starts inference, approves work, changes configuration or displays session content, titles or credentials.",
+    "related_actions": ["hermes.refreshActivity"],
+    "related_state_fields": ["hermes_session_input_tokens", "hermes_session_output_tokens",
+                             "hermes_session_cached_tokens", "hermes_daily_input_tokens",
+                             "hermes_daily_output_tokens", "hermes_daily_cached_tokens",
+                             "hermes_context_used", "hermes_context_limit",
+                             "hermes_context_percent", "hermes_session_cost_estimated",
+                             "hermes_session_cost_actual", "hermes_daily_cost_estimated",
+                             "hermes_daily_cost_actual", "hermes_compressions",
+                             "hermes_usage_by_model", "hermes_usage_by_provider"],
+    "transport": "usage",
+    "argv": []
   }
 ]

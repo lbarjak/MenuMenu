@@ -33,6 +33,22 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_pending_approvals` | Pending approvals | Number of active units reporting `waiting_for_user` as `N waiting (approval/input)`, `None` when zero, or `Unavailable` without active-work data. Hermes' read-only `active-work` verb exposes one boolean for approval or clarification prompts, so the value names both; MenuMenu never approves anything. |
 | `hermes_last_activity` | Last activity | Most recent `idle_s` across active units, formatted as `<age> ago`; `Unavailable` when the runtime does not report it. It is informational only and never used to classify an agent as idle, stuck or waiting. |
 | `hermes_completion_status` | Completion status | Current verified work status: `No active work`, `In progress (N)`, `Waiting for approval/input`, `Error reported`, `Gateway error`, or `Unavailable`. The read-only interface does not expose a durable last-completed run outcome, so MenuMenu does not invent or retain one. |
+| `hermes_session_input_tokens` | Session input tokens | Cumulative input tokens of the active/most recent stored Hermes session, read from the numeric `sessions.input_tokens` column; formatted with thousands separators. `Unavailable` when no session or value exists. |
+| `hermes_session_output_tokens` | Session output tokens | Cumulative output tokens of that session (`sessions.output_tokens`). |
+| `hermes_session_cached_tokens` | Session cached tokens | Cumulative cached prompt tokens of that session, the sum of the stored `cache_read_tokens` and `cache_write_tokens` counters; `Unavailable` if either is missing. This is cumulative cache usage, not current context occupancy. |
+| `hermes_daily_input_tokens` | Daily input tokens | Sum of cumulative session input counters for sessions whose `started_at` falls on the current local calendar day. `0` only when the store is readable and no session started today; missing columns/values are `Unavailable`. |
+| `hermes_daily_output_tokens` | Daily output tokens | Daily sum of `sessions.output_tokens` for today's sessions. |
+| `hermes_daily_cached_tokens` | Daily cached tokens | Daily sum of `cache_read_tokens + cache_write_tokens` for today's sessions. |
+| `hermes_context_used` | Context usage | Current context occupancy from the latest stored Hermes usage anchor (`model_config._usage_anchor`: provider `prompt_tokens` + `completion_tokens`) of the active/most recent session. This is the last persisted provider reading, not cumulative token usage and not a local estimate; it may lag until the next provider call. `Unavailable` without a valid anchor. |
+| `hermes_context_limit` | Context limit | Context window size from the stored route (`model_config._context_route.context_length`) for that session; `Unavailable` when not recorded. |
+| `hermes_context_percent` | Context utilization | `round(context_used / context_limit * 100)` clamped to 0–100, rendered with a reusable compact progress meter. `Unavailable` when usage or limit is missing (meter shown empty, never as `0%`). |
+| `hermes_session_cost_estimated` | Session cost (estimated) | Stored estimated cost (`estimated_cost_usd`) when `cost_status` is `estimated` or `actual`; prefixed `~$` to distinguish an estimate from a reported charge. `Included` when Hermes marks the session included; otherwise `Unavailable`. |
+| `hermes_session_cost_actual` | Session cost (actual) | Stored provider-reported actual cost (`actual_cost_usd`) only when `cost_status` is `actual`; `Included` for included sessions; otherwise `Unavailable` (never `$0.00` when not reported). |
+| `hermes_daily_cost_estimated` | Daily cost (estimated) | Sum of stored estimated costs for today's sessions, prefixed `~$`; `(~$x.xx (partial))` when only some of today's sessions have an estimate; `Included` when all are included; `Unavailable` when no estimate exists today. |
+| `hermes_daily_cost_actual` | Daily cost (actual) | Sum of today's stored actual reported costs; suffixed `(partial)` when only some of today's sessions carry a reported actual cost; `Included` when all are included; `Unavailable` when none is reported. |
+| `hermes_compressions` | Compressions (session) | Sum of recorded `session_model_usage.api_call_count` rows for the session with `task = 'compression'`. `Unavailable` when the session has no usage-attribution rows or the schema lacks the field; `0` only when attribution rows exist and none recorded compression. |
+| `hermes_usage_by_model` | Usage by model (today) | Today's token total per model from `session_model_usage` (main-loop and auxiliary calls such as compression/background review/title generation), compact format `model tokens`, top two plus `+N more`; `None today` only when no session started today; `Unavailable` when the breakdown is missing for existing sessions. |
+| `hermes_usage_by_provider` | Usage by provider (today) | Today's token total per non-empty `billing_provider` from the same usage rows; compact top two plus `+N more`; `Unavailable` when provider attribution is missing. |
 
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
@@ -51,6 +67,7 @@ session model, keeping selected, effective and configuration state distinct.
 | `hermes.chooseDefaultModel` | Choose default model... | Generic choice action (`kind="choice"`) | Enabled only when the Hermes CLI exists. Opens a searchable provider/model selector populated from Hermes' local picker caches plus the current configured model, supports MenuMenu-managed favorites, confirms the selected model/provider and persistent-default scope, then applies and verifies `model.default`/`model.provider` in the background. Running sessions are not switched. |
 | `hermes.chooseFavoriteModel` | Use favorite model... | Generic choice action (`kind="choice"`, `favorites_only=true`) | Same as above, but offers only models starred in MenuMenu preferences. If no favorites are saved it reports that and makes no change. |
 | `hermes.refreshActivity` | Refresh agent activity | Read-only control socket `active-work` | Enabled only while the gateway is reachable. Queries `active-work` immediately, updates the cached activity fields and reports the verified agent state (for example `Agent activity refreshed — Waiting for approval.`). It never approves prompts, interrupts work or mutates gateway state. |
+| `hermes.refreshUsage` | Refresh usage and context | Read-only local session store (`$HERMES_HOME/state.db`) | Enabled while Hermes is connected and a private session store exists. Starts a background read of aggregate usage/context metrics, returns `Refreshing usage and context...`, and publishes `Usage and context refreshed.` or `Usage and context unavailable.` through `Snapshot.notice`. Never invokes inference or changes Hermes configuration. |
 
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
@@ -59,11 +76,13 @@ adapter is still considered connected, so CLI-only actions remain enabled while
 the gateway indicator shows `Stopped` and profile/active-agent/live-session values
 show `Unavailable` (or `No active turn` when the gateway answered).
 
-The default task-oriented taxonomy has five top-level categories: **Status**,
-**Agent / Activity**, **Models**, **Gateway** and **Diagnostics**. **Agent /
-Activity** contains **Refresh agent activity** together with the live agent,
-work-unit, model/activity, elapsed, pending-approval, last-activity, completion
-and gateway status fields. **Models** contains **Refresh model
+The default task-oriented taxonomy has six top-level categories: **Status**,
+**Agent / Activity**, **Models**, **Usage & Context**, **Gateway** and
+**Diagnostics**. **Agent / Activity** contains **Refresh agent activity** together
+with the live agent, work-unit, model/activity, elapsed, pending-approval,
+last-activity, completion and gateway status fields. **Usage & Context** contains
+**Refresh usage and context** together with the sixteen token, context, cost,
+compression and per-model/provider fields. **Models** contains **Refresh model
 configuration**, **Choose default model...** and **Use favorite model...** together
 with the five model state fields; **Status**, **Gateway** and **Diagnostics** keep
 their related actions and state fields.
@@ -91,11 +110,65 @@ kind, model, current-tool presence, `elapsed_s`, `idle_s`, `waiting_for_user` an
 `wedged`; session keys, routes, tool names, arguments, transcripts and PIDs are
 discarded.
 
+## Usage and context monitoring
+
+The **Usage & Context** category reads aggregate, numeric usage metrics from
+Hermes' local session store `$HERMES_HOME/state.db` in SQLite read-only mode
+(`file:...?mode=ro`). The store must be a private regular file owned by the
+current user (and any `-wal`/`-shm` sidecars must be private too); no session
+content, titles, prompts, messages, credentials or raw `model_config` values are
+read into display values. Only whitelisted numeric columns, aggregate sums and
+two small JSON sub-objects (`_usage_anchor` and `_context_route`) are inspected,
+and `model_config` is discarded after extracting `prompt_tokens`,
+`completion_tokens` and `context_length`. Missing tables/columns, incompatible
+schemas, inaccessible files and missing values become `Unavailable`, never `0`.
+
+- **Cumulative token usage vs context occupancy.** Session/daily input, output
+  and cached tokens are cumulative counters from the `sessions` table; cached is
+  `cache_read_tokens + cache_write_tokens`. Context usage is the last persisted
+  provider reading from `_usage_anchor` (`prompt_tokens + completion_tokens`),
+  and context limit comes from `_context_route.context_length`; utilization is
+  their clamped percentage. Context fields are not cumulative counters and are
+  not estimated from local bytes/messages; if an anchor or limit is absent the
+  field is `Unavailable`. A new message appended after the last provider call
+  can make the stored reading slightly stale until the next call updates it.
+- **Scopes.** Session fields describe the most recently active non-archived,
+  non-hidden stored session (or the only session); daily fields aggregate
+  sessions whose `started_at` falls on the current local calendar day. A verified
+  day with no sessions shows `0` tokens and `~$0.00` estimated cost; missing
+  schema/data shows `Unavailable`.
+- **Estimated vs actual cost.** Estimated values use the `~$` prefix from
+  `estimated_cost_usd`. Actual values show `actual_cost_usd` only when Hermes
+  recorded `cost_status = 'actual'`; otherwise they are `Unavailable` (never
+  `$0.00`). Hermes `included` sessions display `Included`. Daily sums are marked
+  `(partial)` when only some of today's sessions carry an estimated/actual cost.
+- **Compressions and breakdowns.** Compressions count recorded compression
+  auxiliary calls for the selected session in `session_model_usage`; usage by
+  model/provider aggregates today's `session_model_usage` rows (main and
+  auxiliary calls), showing the top two compact token totals plus `+N more`.
+  Provider attribution is shown only when non-empty `billing_provider` values
+  exist; model breakdown can be present when provider attribution is unavailable.
+- **Non-blocking polling and progress UI.** A bounded daemon worker reads the
+  database when the usage cache is stale (`usage_ttl = 2.0` s) or when **Refresh
+  usage and context** is invoked; snapshots return immediately with `Loading...`
+  or the previous verified values. There is no continuous process or watcher.
+  `hermes_context_percent` declares `progress=True`, a reusable adapter-neutral
+  `StateField` flag; the core renders a compact skin-colored progress meter in
+  compact catalog rows and personal-panel cards, updates it from percentage text
+  and colors both value and meter through the existing `tone_map` semantic tones.
+  The primary desktop layout reference is 1000×800; smaller windows remain usable
+  through normal scrolling.
+- **Read-only guarantee.** No INSERT/UPDATE/DDL is executed; tests verify the
+  database bytes are unchanged after a poll. No inference request, configuration
+  change, credential read or session content exposure occurs.
+
 Semantic status presentation is adapter-neutral: a `StateField` may declare
 `tone_map` patterns mapped to `success`, `info`, `warning`, `danger` or `muted`;
 the core colors compact catalog values and personal-panel bindings from the
 active skin palette, including wildcard patterns such as `Waiting*`. Unknown
-values keep the normal foreground color.
+values keep the normal foreground color. A field may also set `progress=True` to
+render the reusable compact progress meter beside its value (empty when the
+value is not a percentage such as `Unavailable`).
 
 ## Model selection and favorites
 
@@ -190,6 +263,29 @@ verified by reading the model block back: the notice reports either
   `session-ticket`, approval or interrupt verb, WebSocket RPC, gateway mutation,
   auto-start or reconnect loop is used.
 
+### Read-only local session store (usage and context)
+
+- Path: `$HERMES_HOME/state.db`; the home directory and database must be private
+  regular paths owned by the current user (`0700`/no group/other bits), and any
+  existing `state.db-wal`/`state.db-shm` sidecars must also be private.
+- Opened with SQLite URI `file:<quoted path>?mode=ro`, `uri=True`, a short busy
+  timeout and `PRAGMA busy_timeout = 500`; only `SELECT`/`PRAGMA table_info`/
+  `sqlite_master` reads are executed. The database is never created, migrated or
+  modified; tests assert the file bytes are unchanged after polling.
+- Only aggregate numeric columns and schema checks are used from `sessions`,
+  `session_model_usage` and `sqlite_master`: token counters, cost columns, status
+  labels, timestamps and IDs used for joins/session selection. `id` is used only
+  to select the latest session and join usage rows; it is never displayed.
+  Message rows, message content, session titles, prompts, tool calls and
+  credentials are never queried. `model_config` JSON is parsed only for the
+  numeric `_usage_anchor.prompt_tokens`, `_usage_anchor.completion_tokens` and
+  `_context_route.context_length` values; all other keys are discarded.
+- A missing/incompatible schema, invalid JSON, unreadable file or absent column
+  yields `Unavailable` for affected fields rather than zero or an exception.
+- Reading runs in a bounded daemon worker with `USAGE_CACHE_SECONDS = 2.0` s;
+  snapshots never block on SQLite I/O. The dedicated action `hermes.refreshUsage`
+  triggers one explicit background reread and publishes a completion notice.
+
 ### Fixed CLI allowlist
 
 CLI actions are declared in `commands.json`. `hermes.checkVersion` carries the
@@ -271,24 +367,30 @@ With Hermes installed and optionally its gateway running:
 python3 -m menumenu
 ```
 
-On Home, select **Hermes Agent**. The **Status overview** tree page shows all sixteen
-fields; the default task-oriented taxonomy places **Check Hermes version**,
-**Refresh gateway status**, **Refresh agent activity**, **Refresh model
-configuration**, **Choose default model...** and **Use favorite model...** under
-**Status**, **Gateway**, **Agent / Activity**, **Models** and **Diagnostics**. Each
-action declares its relevant state fields through the adapter-neutral
-`Action.related_state_fields` metadata, so category and action pages show the
-matching compact label/value rows together with their actions: **Agent /
-Activity** shows the live agent, work-unit, current model/activity, elapsed,
-pending-approval, last-activity, completion and gateway fields with **Refresh agent
-activity**; **Models** shows all five model values with the model actions; and
+On Home, select **Hermes Agent**. The **Status overview** tree page shows all thirty-two
+fields and remains compact and scrollable as the field count grows; the default
+task-oriented taxonomy places **Check Hermes version**, **Refresh gateway
+status**, **Refresh agent activity**, **Refresh model configuration**, **Choose
+default model...**, **Use favorite model...** and **Refresh usage and context**
+under **Status**, **Gateway**, **Agent / Activity**, **Models**, **Usage &
+Context** and **Diagnostics**. Each action declares its relevant state fields
+through the adapter-neutral `Action.related_state_fields` metadata, so category
+and action pages show the matching compact label/value rows together with their
+actions: **Agent / Activity** shows the live agent, work-unit, current
+model/activity, elapsed, pending-approval, last-activity, completion and gateway
+fields; **Usage & Context** shows the sixteen token, context, cost, compression
+and per-model/provider fields with a compact progress meter for context
+utilization; **Models** shows all five model values with the model actions; and
 **Gateway** shows the four gateway fields with **Refresh gateway status**. Multiple
 placements of the same action repeat its state fields on each page. Status values
 with `tone_map` metadata are colored semantically (success/info/warning/danger/
-muted) from the active skin. The catalog's **Edit command catalog...**, live
-**Search commands** field, personal panels and skins work as for any registered
-adapter. Personal panels retain their card styling and can bind controls to all
-sixteen indicator IDs and all six action IDs.
+muted) from the active skin, and fields with `progress=True` render a compact
+meter beside their value. The primary layout reference is 1000×800; smaller
+windows keep their scrollable catalog canvas. The catalog's **Edit command
+catalog...**, live **Search commands** field, personal panels and skins work as
+for any registered adapter. Personal panels retain their card styling and can
+bind controls to all thirty-two indicator IDs and all seven action IDs, including
+the reusable progress meter for progress fields.
 
 Without Hermes installed the catalog remains visible and every action is disabled.
 
@@ -307,6 +409,13 @@ Without Hermes installed the catalog remains visible and every action is disable
   interface; MenuMenu reports the current verified work state and names the
   pending value `approval/input` instead of guessing. A slow, failed or malformed
   `active-work` query yields `Unavailable`, never an inferred idle or error state.
+- Usage and context values come from Hermes' local SQLite session store in
+  read-only mode. The exact schema is Hermes-internal; MenuMenu verifies required
+  columns/tables and degrades affected values to `Unavailable` rather than
+  guessing. Context usage is the last persisted provider reading, not a live
+  in-flight estimate; compression count reflects recorded compression auxiliary
+  calls; model/provider breakdowns cover today's stored usage rows. No guaranteed
+  cross-version schema contract is claimed beyond the guarded queries.
 - No session content, `.env`, `config.yaml` raw text or credential values are read
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
@@ -343,10 +452,14 @@ merge/truncation, non-blocking background activity polling, verified agent state
 formatting, pending approval/input counts, gateway health error override, no
 state inference from elapsed time, private-field suppression, refresh-activity
 action behavior, semantic tone metadata across catalog and personal panels and
-skin changes, searchable choice inventory, same-provider and provider changes,
-stale-route detection and verified/uncertain rollback, refusal with endpoint-bound
-credentials, invalid choices, MenuMenu favorites, generic choice dialog/
-confirmation behavior, personal-panel choice invocation, and a graphical catalog/
-personal-panel smoke test. Model
+skin changes, read-only session-store usage/context parsing with scope/estimate/
+actual/partial distinctions, missing-value `Unavailable` guarantees, schema
+mismatch and permission guards, unchanged database bytes, non-blocking background
+usage polling and completion notice, compact reusable progress meters, 1000×800
+fit and smaller-window scrolling, searchable choice inventory, same-provider and
+provider changes, stale-route detection and verified/uncertain rollback, refusal
+with endpoint-bound credentials, invalid choices, MenuMenu favorites, generic
+choice dialog/confirmation behavior, personal-panel choice invocation, and a
+graphical catalog/personal-panel smoke test. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

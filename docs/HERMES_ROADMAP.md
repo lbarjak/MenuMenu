@@ -11,6 +11,7 @@ MenuMenu is a configurable companion control panel, not a replacement for the He
 - HERMES-003: read-only model configuration, live active-work model, compact status rows, related state fields displayed alongside actions, and background completion feedback.
 - HERMES-004: searchable provider/model selection, MenuMenu-managed favorites, confirmed and verified persistent default model changes; session-scoped switching remains a documented limitation.
 - HERMES-005: Agent / Activity live monitoring with verified agent state, work units, current model/activity, elapsed/last activity, pending approval/input counts, gateway health, non-blocking background polling and adapter-neutral semantic color tones.
+- HERMES-006: Usage & Context monitoring with cumulative session/daily token counters, last provider context occupancy/limit/utilization (with compact progress meter), estimated vs actual session/daily cost, compressions, today's usage by model/provider, missing values shown as Unavailable, read-only guarded local store access and non-blocking background polling.
 
 ## Approved development sequence
 

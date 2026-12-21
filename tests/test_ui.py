@@ -953,3 +953,90 @@ class UiTests(unittest.TestCase):
         root.update()
         self.assertLessEqual(note_label.winfo_height(), 30)
         self.assertEqual(toggle.cget("text"), "Show notes")
+
+    def test_generic_progress_state_field_renders_compact_meter_in_catalog_and_panel(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot, StateField
+        from menumenu.model import Control, Group, Panel
+        from menumenu.storage import save_panel
+        from tkinter import ttk
+
+        class ProgressAdapter:
+            def __init__(self):
+                self.value = "42%"
+
+            def catalog(self):
+                return Catalog("progress", (
+                    Action("refresh", "Refresh", category=("Usage",),
+                           related_state_fields=("pct",)),
+                ), (StateField("pct", "Utilization", (
+                    ("[0-7]*%", "info"), ("[89]*%", "warning"), ("100%", "danger"),
+                    ("Unavailable", "muted"),
+                ), progress=True),))
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"refresh"}), {"pct": self.value})
+
+            def invoke(self, action_id):
+                return Result(True, "Refreshed")
+
+        adapter = ProgressAdapter()
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        window = PanelWindow(root, Path(self.temp.name) / "progress-panel.json",
+                             Path(self.temp.name) / "progress-preferences.json",
+                             applications=(Application("Progress demo", adapter),))
+        root.geometry("780x540")
+        root.update()
+        window.open_catalog("progress")
+        window.open_catalog_node("action:refresh", "progress")
+        root.update()
+        key = window.workspace.active
+        panel, widgets = window.catalog_views[key]
+        self.assertEqual([control.binding for control in panel.groups[0].controls],
+                         ["refresh", "pct"])
+        widget = widgets["indicator:pct"]
+        self.assertIsInstance(widget, ttk.Label)
+        self.assertEqual(int(widget.grid_info()["column"]), 1)
+        self.assertEqual(widget.cget("text"), "42%")
+        self.assertEqual(str(widget.cget("foreground")), window.palette.info)
+        meter = getattr(widget, "_menumenu_meter", None)
+        self.assertIsInstance(meter, ttk.Progressbar)
+        self.assertEqual(float(meter.cget("value")), 42.0)
+        self.assertEqual(str(meter.cget("style")), "Info.Meter.Horizontal.TProgressbar")
+
+        adapter.value = "96%"
+        window.refresh()
+        self.assertEqual(widget.cget("text"), "96%")
+        self.assertEqual(str(widget.cget("foreground")), window.palette.warning)
+        self.assertEqual(float(meter.cget("value")), 96.0)
+        self.assertEqual(str(meter.cget("style")), "Warning.Meter.Horizontal.TProgressbar")
+
+        adapter.value = "Unavailable"
+        window.refresh()
+        self.assertEqual(widget.cget("text"), "Unavailable")
+        self.assertEqual(str(widget.cget("foreground")), window.palette.muted)
+        self.assertEqual(float(meter.cget("value")), 0.0)
+        self.assertEqual(str(meter.cget("style")), "Muted.Meter.Horizontal.TProgressbar")
+
+        adapter.value = "42%"
+        personal = Panel("Progress personal", "progress", 1, (
+            Group("usage", "Usage", (
+                Control("pct", "Utilization", "indicator", "pct"),
+            )),
+        )).validated()
+        target = Path(self.temp.name) / "progress-personal.json"
+        save_panel(target, personal)
+        personal_key = window.open_panel(target)
+        window.refresh()
+        view = window.personal_views[personal_key]
+        self.assertEqual(view.widgets["pct"].cget("text"), "42%")
+        personal_meter = getattr(view.widgets["pct"], "_menumenu_meter", None)
+        self.assertIsInstance(personal_meter, ttk.Progressbar)
+        self.assertEqual(float(personal_meter.cget("value")), 42.0)
+        self.assertEqual(str(personal_meter.cget("style")),
+                         "Info.Meter.Horizontal.TProgressbar")
+        window.skin_id.set("light")
+        window.change_skin()
+        self.assertEqual(str(view.widgets["pct"].cget("foreground")), window.palette.info)
+        self.assertEqual(str(personal_meter.cget("style")),
+                         "Info.Meter.Horizontal.TProgressbar")

@@ -42,6 +42,10 @@ class StateField:
     # Optional value -> semantic tone patterns (fnmatch style) used by the UI to
     # color status values generically: success, info, warning, danger, muted.
     tone_map: tuple[tuple[str, str], ...] = ()
+    # When true (for values like "42%" or "Unavailable"), the UI renders a
+    # compact reusable progress meter beside the value; non-percent text keeps
+    # the value visible and leaves the meter empty.
+    progress: bool = False
 
 
 @dataclass(frozen=True)

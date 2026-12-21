@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -22,7 +23,8 @@ from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TR
                                      ACTIVITY_VALUES_IDS, CHOICE_ACTIONS, CHOOSE_ACTION,
                                      CONTROL_ACTION, FAVORITE_ACTION, MODEL_STATE_IDS,
                                      MODELS_ACTION, SNAPSHOT_TTL, STATE_FIELDS,
-                                     VERSION_ACTION, HermesAdapter)
+                                     USAGE_ACTION, USAGE_STATE_IDS, VERSION_ACTION,
+                                     HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -210,6 +212,103 @@ def wait_for_activity(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str,
     raise AssertionError("Agent activity did not finish loading.")
 
 
+
+
+def wait_for_usage(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    """Wait for the background usage poll, then return its snapshot values."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._usage_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._usage_lock:
+            loaded = adapter._usage_loaded
+            loading = adapter._usage_loading
+        if loading:
+            time.sleep(0.02)
+            continue
+        if not loaded:
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        values = dict(snapshot.values)
+        if all(key in values and values[key] not in {"Loading...", "Not loaded"}
+               for key in USAGE_STATE_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Usage data did not finish loading.")
+
+
+def wait_for_usage_worker(adapter: HermesAdapter, timeout: float = 5.0) -> None:
+    thread = adapter._usage_thread
+    if thread is not None:
+        thread.join(timeout)
+        if thread.is_alive():
+            raise AssertionError("Usage worker did not finish.")
+
+
+def write_usage_database(home: Path, sessions: list[dict], model_usage: list[dict]) -> Path:
+    database = home / "state.db"
+    if database.exists():
+        database.unlink()
+    connection = sqlite3.connect(database)
+    connection.executescript("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, source TEXT, model TEXT, started_at REAL,
+            last_activity_at REAL, input_tokens INTEGER, output_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+            estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT,
+            model_config TEXT, archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0,
+            api_call_count INTEGER DEFAULT 0
+        );
+        CREATE TABLE session_model_usage (
+            session_id TEXT, model TEXT, billing_provider TEXT, task TEXT,
+            api_call_count INTEGER DEFAULT 0, input_tokens INTEGER, output_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER
+        );
+    """)
+    for row in sessions:
+        values = {
+            "id": row["id"], "source": "local", "model": row.get("model"),
+            "started_at": row.get("started_at"), "last_activity_at": row.get("last_activity_at"),
+            "input_tokens": row.get("input_tokens"), "output_tokens": row.get("output_tokens"),
+            "cache_read_tokens": row.get("cache_read_tokens"),
+            "cache_write_tokens": row.get("cache_write_tokens"),
+            "estimated_cost_usd": row.get("estimated_cost_usd"),
+            "actual_cost_usd": row.get("actual_cost_usd"),
+            "cost_status": row.get("cost_status"),
+            "model_config": row.get("model_config"), "archived": row.get("archived", 0),
+            "hidden": row.get("hidden", 0), "api_call_count": row.get("api_call_count", 0),
+        }
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        connection.execute(f"INSERT INTO sessions ({columns}) VALUES ({marks})",
+                           tuple(values.values()))
+    for row in model_usage:
+        values = {
+            "session_id": row["session_id"], "model": row.get("model"),
+            "billing_provider": row.get("billing_provider"), "task": row.get("task", ""),
+            "api_call_count": row.get("api_call_count", 0),
+            "input_tokens": row.get("input_tokens", 0),
+            "output_tokens": row.get("output_tokens", 0),
+            "cache_read_tokens": row.get("cache_read_tokens", 0),
+            "cache_write_tokens": row.get("cache_write_tokens", 0),
+        }
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        connection.execute(f"INSERT INTO session_model_usage ({columns}) VALUES ({marks})",
+                           tuple(values.values()))
+    connection.commit()
+    connection.close()
+    database.chmod(0o600)
+    return database
+
+
 def wait_for_apply(adapter: HermesAdapter, timeout: float = 5.0) -> None:
     thread = adapter._apply_thread
     if thread is not None:
@@ -326,10 +425,10 @@ class HermesCatalogTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 6)
+        self.assertEqual(len(ACTIONS), 7)
         self.assertEqual({action.id for action in catalog.actions},
                          {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                          CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION})
+                          CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION, USAGE_ACTION})
         self.assertEqual({action.id for action in catalog.actions if action.kind == "choice"},
                          {CHOOSE_ACTION, FAVORITE_ACTION})
         favorite_action = next(action for action in catalog.actions if action.id == FAVORITE_ACTION)
@@ -342,14 +441,17 @@ class HermesCatalogTests(unittest.TestCase):
                           "hermes_agent_state", "hermes_work_units",
                           "hermes_current_activity", "hermes_elapsed",
                           "hermes_pending_approvals", "hermes_last_activity",
-                          "hermes_completion_status"])
+                          "hermes_completion_status", *USAGE_STATE_IDS])
         activity_fields = {field.id: field for field in catalog.state_fields}
         self.assertIn(("Working", "info"), activity_fields["hermes_agent_state"].tone_map)
         self.assertIn(("Error", "danger"), activity_fields["hermes_agent_state"].tone_map)
         self.assertIn(("Running", "success"), activity_fields["hermes_gateway"].tone_map)
+        self.assertTrue(activity_fields["hermes_context_percent"].progress)
+        self.assertIn(("[89]*%", "warning"),
+                      activity_fields["hermes_context_percent"].tone_map)
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 5)
-        self.assertEqual(len(taxonomy.placements), 9)
+        self.assertEqual(len(taxonomy.categories), 6)
+        self.assertEqual(len(taxonomy.placements), 10)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
         for action_id in (CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION):
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
@@ -362,6 +464,11 @@ class HermesCatalogTests(unittest.TestCase):
                                if action.id == ACTIVITY_ACTION)
         self.assertTrue(set(ACTIVITY_STATE_IDS) <= set(activity_action.related_state_fields))
         self.assertEqual(taxonomy.path("hermes-activity"), ("Agent / Activity",))
+        self.assertEqual({p.category_id for p in taxonomy.placements_for(USAGE_ACTION)},
+                         {"hermes-usage"})
+        usage_action = next(action for action in catalog.actions if action.id == USAGE_ACTION)
+        self.assertEqual(set(USAGE_STATE_IDS), set(usage_action.related_state_fields))
+        self.assertEqual(taxonomy.path("hermes-usage"), ("Usage & Context",))
         self.assertEqual(taxonomy.path("hermes-gateway"), ("Gateway",))
         self.assertEqual(taxonomy.path("hermes-models"), ("Models",))
         self.assertEqual({p.category_id for p in taxonomy.placements_for(MODELS_ACTION)},
@@ -382,14 +489,16 @@ class HermesCatalogTests(unittest.TestCase):
     def test_manifest_is_a_fixed_argv_allowlist(self):
         self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",),
                                        MODELS_ACTION: None, CHOOSE_ACTION: None,
-                                       FAVORITE_ACTION: None, ACTIVITY_ACTION: None})
+                                       FAVORITE_ACTION: None, ACTIVITY_ACTION: None,
+                                       USAGE_ACTION: None})
         self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
                                             MODELS_ACTION: "model_config",
                                             CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice",
-                                            ACTIVITY_ACTION: "activity"})
+                                            ACTIVITY_ACTION: "activity",
+                                            USAGE_ACTION: "usage"})
         self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 16)
+        self.assertEqual(len(STATE_FIELDS), 32)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
@@ -441,6 +550,7 @@ class HermesCliTests(unittest.TestCase):
             "hermes_current_activity": "Unavailable", "hermes_elapsed": "Unavailable",
             "hermes_pending_approvals": "Unavailable", "hermes_last_activity": "Unavailable",
             "hermes_completion_status": "Unavailable",
+            **{key: "Unavailable" for key in USAGE_STATE_IDS},
             "hermes_default_model": "Not loaded", "hermes_provider": "Not loaded",
             "hermes_reasoning": "Not loaded", "hermes_fallbacks": "Not loaded",
         })
@@ -588,6 +698,7 @@ class HermesGatewayTests(unittest.TestCase):
                 "hermes_current_activity": "No active work", "hermes_elapsed": "None",
                 "hermes_pending_approvals": "None", "hermes_last_activity": "Unavailable",
                 "hermes_completion_status": "No active work",
+                **{key: "Unavailable" for key in USAGE_STATE_IDS},
                 "hermes_default_model": "Unavailable", "hermes_provider": "Unavailable",
                 "hermes_reasoning": "Unavailable", "hermes_fallbacks": "Unavailable",
             })
@@ -1338,6 +1449,214 @@ class HermesSelectionTests(unittest.TestCase):
 
 
 @unittest.skipIf(tk is None, "Tkinter is unavailable")
+class HermesUsageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.missing_binary = self.root / "missing" / "hermes"
+
+    def default_rows(self):
+        from datetime import datetime
+        now = time.time()
+        day_start = (datetime.now().astimezone().replace(hour=0, minute=0, second=0,
+                                                         microsecond=0).timestamp())
+        current_start = max(day_start + 1, now - 30)
+        earlier_start = max(day_start + 0.5, current_start - 10)
+        private_config = json.dumps({
+            "_usage_anchor": {"prompt_tokens": 3000, "completion_tokens": 200,
+                              "base_last_fp": "private-fingerprint"},
+            "_context_route": {"context_length": 10000, "base_url": "https://private.example"},
+            "api_key": "private-key",
+        })
+        earlier_config = json.dumps({
+            "_usage_anchor": {"prompt_tokens": 900, "completion_tokens": 50},
+            "_context_route": {"context_length": 4000},
+        })
+        sessions = [
+            {"id": "session-current", "model": "m/one", "started_at": current_start,
+             "last_activity_at": now, "input_tokens": 1000, "output_tokens": 200,
+             "cache_read_tokens": 5000, "cache_write_tokens": 50,
+             "estimated_cost_usd": 0.1234, "actual_cost_usd": None,
+             "cost_status": "estimated", "model_config": private_config, "api_call_count": 6},
+            {"id": "session-earlier", "model": "m/two", "started_at": earlier_start,
+             "last_activity_at": now - 20, "input_tokens": 200, "output_tokens": 50,
+             "cache_read_tokens": 100, "cache_write_tokens": 0,
+             "estimated_cost_usd": 0.02, "actual_cost_usd": 0.02,
+             "cost_status": "actual", "model_config": earlier_config, "api_call_count": 2},
+            {"id": "session-old", "model": "m/old", "started_at": day_start - 3600,
+             "last_activity_at": day_start - 3500, "input_tokens": 99999,
+             "output_tokens": 999, "cache_read_tokens": 0, "cache_write_tokens": 0,
+             "estimated_cost_usd": 9.99, "actual_cost_usd": None,
+             "cost_status": "estimated", "model_config": None, "api_call_count": 1},
+        ]
+        model_usage = [
+            {"session_id": "session-current", "model": "m/one", "billing_provider": "prov-a",
+             "task": "", "api_call_count": 4, "input_tokens": 1000, "output_tokens": 200,
+             "cache_read_tokens": 5000, "cache_write_tokens": 50},
+            {"session_id": "session-current", "model": "m/one", "billing_provider": "prov-a",
+             "task": "compression", "api_call_count": 2, "input_tokens": 100,
+             "output_tokens": 20, "cache_read_tokens": 10, "cache_write_tokens": 0},
+            {"session_id": "session-earlier", "model": "m/two", "billing_provider": "prov-b",
+             "task": "", "api_call_count": 2, "input_tokens": 200, "output_tokens": 50,
+             "cache_read_tokens": 100, "cache_write_tokens": 0},
+            {"session_id": "session-old", "model": "m/old", "billing_provider": "prov-old",
+             "task": "", "api_call_count": 1, "input_tokens": 99999, "output_tokens": 999,
+             "cache_read_tokens": 0, "cache_write_tokens": 0},
+        ]
+        return sessions, model_usage
+
+    def test_usage_and_context_values_distinguish_scopes_estimates_and_context(self):
+        sessions, model_usage = self.default_rows()
+        database = write_usage_database(self.home, sessions, model_usage)
+        before = database.read_bytes()
+        with FakeGateway(self.home) as gateway:
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_usage(adapter)
+            self.assertEqual(values["hermes_session_input_tokens"], "1,000")
+            self.assertEqual(values["hermes_session_output_tokens"], "200")
+            self.assertEqual(values["hermes_session_cached_tokens"], "5,050")
+            self.assertEqual(values["hermes_daily_input_tokens"], "1,200")
+            self.assertEqual(values["hermes_daily_output_tokens"], "250")
+            self.assertEqual(values["hermes_daily_cached_tokens"], "5,150")
+            self.assertEqual(values["hermes_context_used"], "3,200 tokens")
+            self.assertEqual(values["hermes_context_limit"], "10,000 tokens")
+            self.assertEqual(values["hermes_context_percent"], "32%")
+            self.assertEqual(values["hermes_session_cost_estimated"], "~$0.12")
+            self.assertEqual(values["hermes_session_cost_actual"], "Unavailable")
+            self.assertEqual(values["hermes_daily_cost_estimated"], "~$0.14")
+            self.assertEqual(values["hermes_daily_cost_actual"], "$0.02 (partial)")
+            self.assertEqual(values["hermes_compressions"], "2")
+            self.assertEqual(values["hermes_usage_by_model"], "m/one 6.4K; m/two 350")
+            self.assertEqual(values["hermes_usage_by_provider"], "prov-a 6.4K; prov-b 350")
+            self.assertNotIn("private-key", repr(values))
+            self.assertNotIn("private.example", repr(values))
+            self.assertNotIn("private-fingerprint", repr(values))
+            self.assertNotIn("session-current", repr(values))
+            self.assertNotIn("session-earlier", repr(values))
+            self.assertIn(USAGE_ACTION, adapter.snapshot().enabled)
+            self.assertNotIn("session-ticket", gateway.verbs)
+        self.assertEqual(database.read_bytes(), before)
+
+    def test_missing_values_are_unavailable_never_zero(self):
+        from datetime import datetime
+        now = time.time()
+        day_start = (datetime.now().astimezone().replace(hour=0, minute=0, second=0,
+                                                         microsecond=0).timestamp())
+        write_usage_database(self.home, [{
+            "id": "session-empty", "model": None, "started_at": max(day_start + 1, now - 5),
+            "last_activity_at": now, "input_tokens": None, "output_tokens": None,
+            "cache_read_tokens": None, "cache_write_tokens": None,
+            "estimated_cost_usd": None, "actual_cost_usd": None,
+            "cost_status": "unknown", "model_config": "{}", "api_call_count": 0,
+        }], [])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_usage(adapter)
+            for key in USAGE_STATE_IDS:
+                self.assertEqual(values[key], "Unavailable", key)
+                self.assertNotEqual(values[key], "0", key)
+
+    def test_session_actual_cost_and_full_context_percent(self):
+        from datetime import datetime
+        now = time.time()
+        day_start = (datetime.now().astimezone().replace(hour=0, minute=0, second=0,
+                                                         microsecond=0).timestamp())
+        config = json.dumps({"_usage_anchor": {"prompt_tokens": 950, "completion_tokens": 50},
+                             "_context_route": {"context_length": 1000}})
+        write_usage_database(self.home, [{
+            "id": "session-actual", "model": "m/actual", "started_at": max(day_start + 1, now - 5),
+            "last_activity_at": now, "input_tokens": 10, "output_tokens": 5,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "estimated_cost_usd": 0.02, "actual_cost_usd": 0.02,
+            "cost_status": "actual", "model_config": config, "api_call_count": 1,
+        }], [{"session_id": "session-actual", "model": "m/actual",
+              "billing_provider": "prov-a", "task": "", "api_call_count": 1,
+              "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+              "cache_write_tokens": 0}])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_usage(adapter)
+            self.assertEqual(values["hermes_session_cost_estimated"], "~$0.02")
+            self.assertEqual(values["hermes_session_cost_actual"], "$0.02")
+            self.assertEqual(values["hermes_daily_cost_actual"], "$0.02")
+            self.assertEqual(values["hermes_context_used"], "1,000 tokens")
+            self.assertEqual(values["hermes_context_limit"], "1,000 tokens")
+            self.assertEqual(values["hermes_context_percent"], "100%")
+
+    def test_missing_database_and_untrusted_permissions_are_unavailable(self):
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            snapshot = adapter.snapshot()
+            self.assertNotIn(USAGE_ACTION, snapshot.enabled)
+            for key in USAGE_STATE_IDS:
+                self.assertEqual(snapshot.values[key], "Unavailable", key)
+            result = adapter.invoke(USAGE_ACTION)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.message, "Usage data is unavailable.")
+            sessions, model_usage = self.default_rows()
+            database = write_usage_database(self.home, sessions, model_usage)
+            database.chmod(0o644)
+            snapshot = adapter.snapshot()
+            self.assertNotIn(USAGE_ACTION, snapshot.enabled)
+            self.assertEqual(snapshot.values["hermes_session_input_tokens"], "Unavailable")
+            database.chmod(0o600)
+            snapshot = adapter.snapshot()
+            self.assertIn(USAGE_ACTION, snapshot.enabled)
+
+    def test_incompatible_schema_is_unavailable_without_crashing(self):
+        database = self.home / "state.db"
+        connection = sqlite3.connect(database)
+        connection.execute("CREATE TABLE sessions (id TEXT)")
+        connection.commit()
+        connection.close()
+        database.chmod(0o600)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_usage(adapter)
+            for key in USAGE_STATE_IDS:
+                self.assertEqual(values[key], "Unavailable", key)
+
+    def test_refresh_usage_action_is_background_and_publishes_notice(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        sessions, model_usage = self.default_rows()
+        write_usage_database(self.home, sessions, model_usage)
+        original = adapter_module._read_usage_database
+
+        def slow_read(path):
+            time.sleep(0.4)
+            return original(path)
+
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_usage=False)
+            snapshot = adapter.snapshot()
+            self.assertIn(USAGE_ACTION, snapshot.enabled)
+            self.assertEqual(snapshot.values["hermes_session_input_tokens"], "Not loaded")
+            with patch("menumenu_hermes.adapter._read_usage_database", side_effect=slow_read):
+                started = time.monotonic()
+                result = adapter.invoke(USAGE_ACTION)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 0.25)
+                self.assertTrue(result.ok)
+                self.assertEqual(result.message, "Refreshing usage and context...")
+                self.assertEqual(adapter.snapshot().values["hermes_session_input_tokens"],
+                                 "Loading...")
+                wait_for_usage_worker(adapter)
+            self.assertEqual(adapter.snapshot().notice, "Usage and context refreshed.")
+            values = adapter.snapshot().values
+            self.assertEqual(values["hermes_session_input_tokens"], "1,000")
+            self.assertEqual(values["hermes_context_percent"], "32%")
+
+
 class HermesGuiTests(unittest.TestCase):
     def setUp(self):
         assert tk is not None, "Tkinter is unavailable"
@@ -1385,10 +1704,12 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn("category:hermes-status", nodes)
             self.assertIn("category:hermes-activity", nodes)
             self.assertIn("category:hermes-models", nodes)
+            self.assertIn("category:hermes-usage", nodes)
             self.assertIn("category:hermes-gateway", nodes)
             self.assertIn("placement:p-check-version-status", nodes)
             self.assertIn("placement:p-refresh-activity-activity", nodes)
             self.assertIn("placement:p-refresh-models-models", nodes)
+            self.assertIn("placement:p-refresh-usage-usage", nodes)
             self.assertEqual(window.catalog_nodes["hermes"]["indicators"][0], "Status overview")
             self.assertEqual([control.binding for control in nodes["indicators"][1]],
                              ["hermes_version", "hermes_profile", "hermes_gateway",
@@ -1398,7 +1719,7 @@ class HermesGuiTests(unittest.TestCase):
                               "hermes_agent_state", "hermes_work_units",
                               "hermes_current_activity", "hermes_elapsed",
                               "hermes_pending_approvals", "hermes_last_activity",
-                              "hermes_completion_status"])
+                              "hermes_completion_status", *USAGE_STATE_IDS])
             self.root.geometry("780x540")
             self.root.update()
             window.open_catalog_node("indicators", "hermes")
@@ -1407,7 +1728,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn(indicators_key, window.workspace.tabs)
             self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
-            self.assertEqual(len(indicators_panel.groups[0].controls), 16)
+            self.assertEqual(len(indicators_panel.groups[0].controls), 32)
             for index, field in enumerate(indicators_panel.groups[0].controls):
                 widget = indicator_widgets[field.id]
                 self.assertEqual(int(widget.grid_info()["column"]), 1)
@@ -1473,6 +1794,21 @@ class HermesGuiTests(unittest.TestCase):
                              window.palette.success)
             getattr(activity_widgets["p-refresh-activity-activity"], "invoke")()
             self.assertEqual(window.status.get(), "Agent activity refreshed — Idle.")
+            window.open_catalog_node("category:hermes-usage", "hermes")
+            usage_key = window.workspace.active
+            usage_panel, usage_widgets = window.catalog_views[usage_key]
+            self.assertEqual([control.binding for control in usage_panel.groups[0].controls],
+                             [USAGE_ACTION, *USAGE_STATE_IDS])
+            self.assertTrue(usage_widgets["p-refresh-usage-usage"].instate(["disabled"]))
+            self.assertEqual(
+                usage_widgets["indicator:hermes_context_used"].cget("text"), "Unavailable")
+            percent_widget = usage_widgets["indicator:hermes_context_percent"]
+            self.assertEqual(percent_widget.cget("text"), "Unavailable")
+            self.assertEqual(str(percent_widget.cget("foreground")), window.palette.muted)
+            meter = getattr(percent_widget, "_menumenu_meter", None)
+            self.assertIsNotNone(meter)
+            if meter is not None:
+                self.assertEqual(float(meter.cget("value")), 0.0)
             window.open_catalog_node("category:hermes-models", "hermes")
             models_key = window.workspace.active
             models_panel, models_widgets = window.catalog_views[models_key]
@@ -1536,6 +1872,97 @@ class HermesGuiTests(unittest.TestCase):
             self.assertEqual(view.connection.cget("text"), "Connected — gateway running")
             window.invoke("refresh", personal_key)
             self.assertEqual(window.status.get(), "Gateway running — profile test.")
+
+    def test_usage_context_page_fits_primary_window_scrolls_smaller_and_binds_panels(self):
+        from menumenu.storage import save_panel
+
+        now = time.time()
+        from datetime import datetime
+        day_start = (datetime.now().astimezone().replace(hour=0, minute=0, second=0,
+                                                         microsecond=0).timestamp())
+        config = json.dumps({"_usage_anchor": {"prompt_tokens": 3000, "completion_tokens": 200},
+                             "_context_route": {"context_length": 10000}})
+        write_usage_database(self.home, [{
+            "id": "session-gui", "model": "m/gui", "started_at": max(day_start + 1, now - 5),
+            "last_activity_at": now, "input_tokens": 1000, "output_tokens": 200,
+            "cache_read_tokens": 5000, "cache_write_tokens": 50,
+            "estimated_cost_usd": 0.1234, "actual_cost_usd": None,
+            "cost_status": "estimated", "model_config": config, "api_call_count": 5,
+        }], [{"session_id": "session-gui", "model": "m/gui", "billing_provider": "prov-a",
+              "task": "", "api_call_count": 4, "input_tokens": 1000, "output_tokens": 200,
+              "cache_read_tokens": 5000, "cache_write_tokens": 50},
+             {"session_id": "session-gui", "model": "m/gui", "billing_provider": "prov-a",
+              "task": "compression", "api_call_count": 1, "input_tokens": 10,
+              "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0}])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.dir / "missing" / "hermes",
+                                    snapshot_ttl=0, auto_refresh_models=False)
+            wait_for_usage(adapter)
+            window = PanelWindow(self.root, self.dir / "usage-panel.json",
+                                 self.dir / "usage-preferences.json",
+                                 applications=(Application("Hermes Agent", adapter),))
+            self.root.geometry("1000x800")
+            self.root.update()
+            window.open_catalog("hermes")
+            window.open_catalog_node("category:hermes-usage", "hermes")
+            self.root.update()
+            key = window.workspace.active
+            panel, widgets = window.catalog_views[key]
+            self.assertEqual([control.binding for control in panel.groups[0].controls],
+                             [USAGE_ACTION, *USAGE_STATE_IDS])
+            self.assertFalse(widgets["p-refresh-usage-usage"].instate(["disabled"]))
+            self.assertEqual(widgets["indicator:hermes_session_input_tokens"].cget("text"), "1,000")
+            self.assertEqual(widgets["indicator:hermes_daily_cost_estimated"].cget("text"),
+                             "~$0.12")
+            self.assertEqual(widgets["indicator:hermes_compressions"].cget("text"), "1")
+            percent_widget = widgets["indicator:hermes_context_percent"]
+            self.assertEqual(percent_widget.cget("text"), "32%")
+            self.assertEqual(str(percent_widget.cget("foreground")), window.palette.info)
+            meter = getattr(percent_widget, "_menumenu_meter", None)
+            self.assertIsNotNone(meter)
+            self.assertEqual(float(meter.cget("value")), 32.0)
+            self.assertEqual(str(meter.cget("style")), "Info.Meter.Horizontal.TProgressbar")
+            canvas = window.catalog_canvases[key]
+            bbox = canvas.bbox("all")
+            self.assertIsNotNone(bbox)
+            self.assertLessEqual(bbox[3] - bbox[1], canvas.winfo_height() - 16)
+            self.assertEqual(canvas.yview(), (0.0, 1.0))
+
+            self.root.geometry("780x300")
+            self.root.update()
+            smaller_bbox = canvas.bbox("all")
+            self.assertIsNotNone(smaller_bbox)
+            self.assertGreater(smaller_bbox[3] - smaller_bbox[1], canvas.winfo_height())
+            self.assertLess(canvas.yview()[1], 1.0)
+            canvas.yview_scroll(3, "units")
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0.0)
+
+            personal = Panel("Usage personal", "hermes", 1, (
+                Group("usage", "Usage", (
+                    Control("percent", "Context utilization", "indicator",
+                            "hermes_context_percent"),
+                    Control("input", "Session input tokens", "indicator",
+                            "hermes_session_input_tokens"),
+                    Control("cost", "Daily cost (estimated)", "indicator",
+                            "hermes_daily_cost_estimated"),
+                )),
+            )).validated()
+            target = self.dir / "usage-personal.json"
+            save_panel(target, personal)
+            personal_key = window.open_panel(target)
+            window.refresh()
+            view = window.personal_views[personal_key]
+            self.assertEqual(view.widgets["percent"].cget("text"), "32%")
+            self.assertEqual(str(view.widgets["percent"].cget("foreground")),
+                             window.palette.info)
+            personal_meter = getattr(view.widgets["percent"], "_menumenu_meter", None)
+            self.assertIsNotNone(personal_meter)
+            self.assertEqual(float(personal_meter.cget("value")), 32.0)
+            self.assertEqual(str(personal_meter.cget("style")),
+                             "Info.Meter.Horizontal.TProgressbar")
+            self.assertEqual(view.widgets["input"].cget("text"), "1,000")
+            self.assertEqual(view.widgets["cost"].cget("text"), "~$0.12")
 
 
 if __name__ == "__main__":

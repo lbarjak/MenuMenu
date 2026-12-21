@@ -116,6 +116,15 @@ def configure(root, skin_id: str | None) -> Palette:
     style.configure("TPanedwindow", background=skin.bg)
     style.configure("TSeparator", background=skin.border)
     style.configure("TMenu", background=skin.surface, foreground=skin.fg)
+    style.configure("Meter.Horizontal.TProgressbar", background=skin.accent,
+                    troughcolor=skin.surface_alt, bordercolor=skin.border,
+                    lightcolor=skin.accent, darkcolor=skin.accent, thickness=6)
+    for name, color in (("Success", skin.success), ("Info", skin.info),
+                        ("Warning", skin.warning), ("Danger", skin.danger),
+                        ("Muted", skin.muted)):
+        style.configure(f"{name}.Meter.Horizontal.TProgressbar", background=color,
+                        troughcolor=skin.surface_alt, bordercolor=skin.border,
+                        lightcolor=color, darkcolor=color, thickness=6)
     return skin
 
 
