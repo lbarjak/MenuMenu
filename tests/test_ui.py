@@ -651,6 +651,42 @@ class UiTests(unittest.TestCase):
         window.refresh()
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
+    def test_fast_background_completion_notice_is_not_lost_before_first_refresh(self):
+        from menumenu.adapter import Action, Application, Catalog, Result, Snapshot
+
+        class FastNoticeAdapter:
+            def __init__(self):
+                self.notice = None
+
+            def catalog(self):
+                return Catalog("fast", (Action("refresh", "Refresh", category=("Status",)),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"refresh"}), {}, notice=self.notice)
+
+            def invoke(self, action_id):
+                # Worker completes before invoke returns: pending notice never observed alone.
+                self.notice = "Refreshed fast."
+                return Result(True, "Refreshing...")
+
+        root = tk.Toplevel(self.root)
+        self.addCleanup(lambda: root.destroy() if root.winfo_exists() else None)
+        adapter = FastNoticeAdapter()
+        window = PanelWindow(root, Path(self.temp.name) / "fast-panel.json",
+                             Path(self.temp.name) / "fast-preferences.json",
+                             applications=(Application("Fast demo", adapter),))
+        window.open_catalog("fast")
+        window.open_catalog_node("action:refresh", "fast")
+        key = "catalog:fast:action:refresh"
+        widget = window.catalog_views[key][1]["action:refresh"]
+        window.refresh()
+        widget.invoke()
+        self.assertEqual(window.status.get(), "Refreshed fast.")
+        window.status.set("Unrelated feedback")
+        adapter.notice = "Later notice"
+        window.refresh()
+        self.assertEqual(window.status.get(), "Unrelated feedback")
+
     def test_favorite_choice_preferences_are_bounded_and_preserve_other_settings(self):
         from menumenu.storage import (load_favorite_choices, load_skin_id, load_tab_mode,
                                       save_favorite_choices, save_skin_id, save_tab_mode)

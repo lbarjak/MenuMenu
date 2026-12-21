@@ -518,7 +518,10 @@ are 15 s for pause/resume and 120 s for run-now, with the shared output cap.
   `Applying default model ... and verifying...` notice, rejects concurrent
   model changes, prevents an older background refresh from overwriting its result,
   and publishes a final verified success or failure notice. Notices are surfaced
-  generically by the UI only while the previous notice is still shown.
+  generically by the UI only while the previous notice is still shown; if a
+  background worker finishes before the first refresh observes the pending
+  progress text, the UI shows the completed notice directly instead of leaving
+  the stale progress message.
 - Measured on the installed Hermes v1.0.4 (2026-12-21): each `config get --json`
   probe starts a fresh CLI process (roughly 2–2.5 s cold, about 2.6 s when four
   probes run in parallel); the full background load from an initial snapshot took
@@ -664,7 +667,7 @@ action behavior, semantic tone metadata across catalog and personal panels and
 skin changes, read-only session-store usage/context parsing with scope/estimate/
 actual/partial distinctions, missing-value `Unavailable` guarantees, schema
 mismatch and permission guards, unchanged database bytes, non-blocking background
-usage polling and completion notice, compact reusable progress meters immediately beside percentage values, explicit sessions-started-today labels, safe session identification and no-raw-ID checks, 1000×800 fit and smaller-window scrolling, searchable choice inventory, same-provider and
+usage polling and completion notice, fast-completion notice race handling, compact reusable progress meters immediately beside percentage values, explicit sessions-started-today labels, safe session identification and no-raw-ID checks, 1000×800 fit and smaller-window scrolling, searchable choice inventory, same-provider and
 provider changes, stale-route detection and verified/uncertain rollback, refusal
 with endpoint-bound credentials, invalid choices, MenuMenu favorites, generic
 choice dialog/confirmation behavior, personal-panel choice invocation, a

@@ -946,7 +946,8 @@ class PanelWindow:
             panel = pages[index]
 
             def invoke(control_id):
-                self.status.set(self.perform_invoke(panel, control_id).message)
+                self._show_invoke_result(panel.adapter_id,
+                                         self.perform_invoke(panel, control_id))
                 self.refresh()
 
             widgets = render_controls(area, panel, invoke, compact=True,
@@ -1170,11 +1171,31 @@ class PanelWindow:
                     self.status.set(notice)
                 self.adapter_notices[adapter_id] = notice
 
+    def _show_invoke_result(self, adapter_id: str, result: Result):
+        """Show an action result and keep background notices race-free.
+
+        A fast background worker can publish its completion notice before the
+        first refresh observes the pending one; in that case show the new notice
+        directly instead of leaving the stale progress message on screen.
+        """
+        self.status.set(result.message)
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return
+        notice = app.adapter.snapshot().notice
+        previous = self.adapter_notices.get(adapter_id)
+        if notice is not None and notice != previous:
+            if notice != result.message:
+                self.status.set(notice)
+            self.adapter_notices[adapter_id] = notice
+        elif notice == result.message:
+            self.adapter_notices[adapter_id] = notice
+
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key
         panel = self.personal_documents[key].panel
         result = self.perform_invoke(panel, control_id)
-        self.status.set(result.message)
+        self._show_invoke_result(panel.adapter_id, result)
         self.refresh()
 
     def _action_for_control(self, panel: Panel, control_id: str):
