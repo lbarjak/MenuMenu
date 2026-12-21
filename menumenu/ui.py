@@ -280,6 +280,10 @@ class PanelWindow:
         self.catalog_search_refresh = {}
         self.catalog_search_traces = {}
         self._poll = None
+        self.about_logo_image = None
+        self.theme_dot_image = None
+        self.about_logo_label = None
+        self.theme_button = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.personal_documents: dict[str, PersonalDocument] = {
             "panel": PersonalDocument(panel_path.resolve(), demo_panel())}
@@ -427,13 +431,15 @@ class PanelWindow:
             skins.style_menu(self.status_menu, self.palette)
         if hasattr(self, "workspace"):
             self.workspace.apply_skin(self.palette)
-        if hasattr(self, "about_logo_label") and self.about_logo_label.winfo_exists():
-            self.about_logo_label.configure(background=self.palette.bg)
-        if hasattr(self, "theme_button") and self.theme_button.winfo_exists():
-            self.theme_button.configure(background=self.palette.bg,
-                                        activebackground=self.palette.bg,
-                                        highlightbackground=self.palette.bg,
-                                        highlightcolor=self.palette.accent)
+        logo_label = getattr(self, "about_logo_label", None)
+        if logo_label is not None and logo_label.winfo_exists():
+            logo_label.configure(background=self.palette.bg)
+        theme_button = getattr(self, "theme_button", None)
+        if theme_button is not None and theme_button.winfo_exists():
+            theme_button.configure(background=self.palette.bg,
+                                   activebackground=self.palette.bg,
+                                   highlightbackground=self.palette.bg,
+                                   highlightcolor=self.palette.accent)
 
     def change_skin(self):
         self._apply_skin_visuals()
@@ -474,11 +480,13 @@ class PanelWindow:
             self.workspace.select("about")
             return
         page = self.workspace.add("about", "About")
-        self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo-about.png"))
+        if self.about_logo_image is None:
+            self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo-about.png"))
         self.about_logo_label = tk.Label(page, image=self.about_logo_image,
                                          background=self.palette.bg, borderwidth=0)
         self.about_logo_label.pack(anchor="w", padx=20, pady=(18, 10))
-        self.theme_dot_image = tk.PhotoImage(file=str(BRANDING_DIR / "theme-dot.png"))
+        if self.theme_dot_image is None:
+            self.theme_dot_image = tk.PhotoImage(file=str(BRANDING_DIR / "theme-dot.png"))
         self.theme_button = tk.Button(page, image=self.theme_dot_image,
                                       relief="flat", borderwidth=0,
                                       highlightthickness=2,
@@ -536,6 +544,8 @@ class PanelWindow:
             self.catalog_search_entries.pop(adapter_id, None)
         if key == "about":
             self.theme.stop()
+            self.about_logo_label = None
+            self.theme_button = None
         self.personal_views.pop(key, None)
 
     def _tab_selected(self, key):

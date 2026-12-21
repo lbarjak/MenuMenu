@@ -332,6 +332,32 @@ class UiTests(unittest.TestCase):
         workspace.close("about")
         self.assertNotIn("about", workspace.tabs)
 
+    def test_about_reuses_images_and_releases_closed_widget_references(self):
+        self.window.open_about()
+        logo_image = self.window.about_logo_image
+        dot_image = self.window.theme_dot_image
+        self.window.workspace.close("about")
+        self.assertNotIn("about", self.window.workspace.tabs)
+        self.assertIsNone(self.window.about_logo_label)
+        self.assertIsNone(self.window.theme_button)
+        self.assertIs(self.window.about_logo_image, logo_image)
+        self.assertIs(self.window.theme_dot_image, dot_image)
+        self.window.skin_id.set("light")
+        self.window.change_skin()
+        self.root.update_idletasks()
+        self.window.open_about()
+        self.assertIs(self.window.about_logo_image, logo_image)
+        self.assertIs(self.window.theme_dot_image, dot_image)
+        logo = self.window.about_logo_image
+        dot = self.window.theme_dot_image
+        label = self.window.about_logo_label
+        button = self.window.theme_button
+        assert logo is not None and dot is not None and label is not None and button is not None
+        self.assertEqual((logo.width(), logo.height()), (280, 104))
+        self.assertEqual((dot.width(), dot.height()), (24, 24))
+        self.assertTrue(label.cget("image"))
+        self.assertTrue(button.cget("image"))
+
     def test_branding_assets_and_readme_references(self):
         repo = Path(__file__).resolve().parent.parent
         branding = repo / "menumenu" / "assets" / "branding"
