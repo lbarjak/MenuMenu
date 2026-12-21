@@ -37,3 +37,17 @@ jobs:
       - name: Run tests with a virtual display
         if: ${{ hashFiles('menumenu/**', 'tests/**') != '' }}
         run: MENUMENU_REQUIRE_DISPLAY=1 MENUMENU_REQUIRE_IPC=1 xvfb-run -a python3 -m unittest discover -s tests -v
+      - name: Set up Node.js for VSIX packaging
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and verify MenuMenu Bridge VSIX
+        run: bash scripts/package_vscode_bridge.sh
+      - name: Upload installable VSIX and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: menumenu-bridge-vsix
+          path: |
+            dist/menumenu-bridge-*.vsix
+            dist/menumenu-bridge-*.vsix.sha256
+          if-no-files-found: error

@@ -2,7 +2,52 @@
 
 This is an independent sibling module of `menumenu/`. It uses the same application registration, adapter contract and catalog renderer as other integrations. No VS Code installation is required for the core or its simulator.
 
-## Local Linux trial
+## Install the bridge on Linux
+
+MenuMenu Bridge 0.2.0 is a local VS Code extension (`menumenu.menumenu-bridge`, VS Code 1.74 or newer). The desktop application and the bridge are separate; keep their versions matched. No Marketplace account or development host is needed.
+
+1. Get `menumenu-bridge-0.2.0.vsix` and its SHA-256 checksum. Download the `menumenu-bridge-vsix` artifact from a successful [Tests workflow run on main](https://github.com/lbarjak/MenuMenu/actions/workflows/tests.yml?query=branch%3Amain) and extract the ZIP, or build it using the instructions below. Actions artifacts expire; building from source is always an option.
+2. In the directory containing the extracted files, optionally verify the checksum and install:
+
+   ```bash
+   sha256sum -c menumenu-bridge-0.2.0.vsix.sha256
+   code --install-extension ./menumenu-bridge-0.2.0.vsix
+   code --list-extensions --show-versions | grep -Fx 'menumenu.menumenu-bridge@0.2.0'
+   ```
+
+   Alternatively, in VS Code open Extensions (Ctrl+Shift+X), choose **... → Install from VSIX...**, and select the file. If prompted to trust the publisher, review the extension identity and the source of the package before confirming.
+3. Close any old Extension Development Host and other VS Code windows that have the bridge active. Open one ordinary **local** VS Code window, or reload the retained window using **Developer: Reload Window**. The bridge currently supports a single unambiguous window.
+4. Start MenuMenu from the checkout:
+
+   ```bash
+   cd ~/MenuMenu
+   python3 -m menumenu
+   ```
+
+5. Choose **Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** in MenuMenu, or invoke **MenuMenu: Start Bridge** from the VS Code Command Palette (Ctrl+Shift+P). Confirm that MenuMenu reports a connected bridge. Try **Terminal → Integrated Terminal → Toggle Integrated Terminal**. The private lifecycle socket starts when VS Code loads the extension; command execution becomes available only after Start Bridge.
+
+### Upgrade or remove
+
+Install the matching new VSIX using the same command or Extensions menu; reload the VS Code window and start the bridge again. VSIX-installed extensions are not automatically updated by the Marketplace. To disable execution without uninstalling, run **MenuMenu: Stop Bridge** in VS Code. To uninstall:
+
+```bash
+code --uninstall-extension menumenu.menumenu-bridge
+```
+
+Reload or close VS Code after uninstalling. Neither installation nor removal deletes MenuMenu's desktop panel files or user preferences.
+
+### Build the VSIX from source
+
+From the repository root on Linux, with Python 3, Node.js 22+ and npm installed (npm registry access is required for the pinned packaging tool):
+
+```bash
+bash scripts/package_vscode_bridge.sh
+code --install-extension dist/menumenu-bridge-0.2.0.vsix
+```
+
+The build stages only extension files and documentation, uses Microsoft's `@vscode/vsce`, verifies the archive against the source, and writes the VSIX and its SHA-256 checksum into `dist/`. It does not install the extension or change your VS Code settings. The existing `v0.2.0` source tag is unchanged; the packaging instructions and tooling are available on main.
+
+## Local development-host trial (optional)
 
 From the repository root, with the VS Code `code` launcher available:
 
@@ -28,12 +73,12 @@ No Node.js packages need to be installed separately for the extension host; it a
 
 - A curated trial of 17 built-in commands, a bridge-start action and 13 SSH-related commands. All use the no-argument command interface. This is not the complete VS Code command catalog; no automatic add-on enumeration is performed.
 - The Python module and the VS Code extension share a catalog manifest, `extension/commands.json`. The adapter exposes stable native command IDs, with a separate editable task-oriented taxonomy.
-- One VS Code development host with the bridge extension at a time. Multiple live lifecycle endpoints are considered ambiguous and disable actions; close the other development host(s). A change in the detected target during invocation is rejected.
+- One VS Code window with the bridge extension loaded at a time (whether installed or running in an Extension Development Host). Multiple live lifecycle endpoints are considered ambiguous and disable actions; close other windows or development hosts with the extension loaded. A change in the detected target during invocation is rejected.
 - Local desktop only; the same Linux user and session must run both applications, with a private `XDG_RUNTIME_DIR`.
 - The lifecycle listener starts when the extension activates; until explicitly started, only the Start Bridge action is enabled. The bridge uses private, per-instance Unix sockets and a bounded version-1 JSON-line request/response protocol. Requests contain no executable script or command arguments. The extension independently enforces its allowlist; no network listener is created.
 - Except for Reload Window (request acceptance before the connection closes), an acknowledgement indicates that VS Code's command API returned successfully, not that focus or editor state has been independently verified. Some commands open dialogs or pickers; an acknowledgement timeout has an uncertain outcome and is never automatically retried.
 - The native VS Code window can remain on another monitor; no input simulation or window focus manipulation is included.
-- Personal panels can be edited and saved for the VS Code adapter. Cross-application personal panels, extension discovery, packaging, and the production adapter protocol remain future work.
+- Personal panels can be edited and saved for the VS Code adapter. Cross-application personal panels, extension discovery, Marketplace publication, and the production adapter protocol remain future work.
 
 ## Remote SSH
 
@@ -48,8 +93,8 @@ installed Remote - SSH 0.128.0 and Remote Explorer 0.5.0 extension manifests:
 These are native interactive VS Code commands, not shell scripts. Connection requests occur only in response to explicit command invocation; VS Code controls
 any subsequent prompts and interactions.
 Availability depends on the active bridge and the registered commands; an acknowledgement
-does not guarantee an SSH connection or successful remote operation. Reload an existing
-development host and explicitly start its bridge after upgrading the extension's manifest.
+does not guarantee an SSH connection or successful remote operation. Reload an existing VS Code window
+and explicitly start its bridge after upgrading the extension.
 Missing commands remain disabled; the absence of an extension does not hide the catalog.
 
 When **Start Bridge** is explicitly invoked in either MenuMenu or VS Code, the bridge asks
