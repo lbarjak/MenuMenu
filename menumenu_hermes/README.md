@@ -2,10 +2,12 @@
 
 This sibling module integrates the installed
 [Hermes Agent](https://hermes-agent.nousresearch.com/docs) CLI/gateway with
-MenuMenu. Status and configuration inspection are read-only; the two model
-selection actions perform an explicit, confirmed, verified change to the
-**persistent default** in Hermes configuration. Running sessions are never
-switched or restarted. It uses the existing MenuMenu adapter contract,
+MenuMenu. Status, activity, usage/context and scheduled-job inspection are
+read-only; the two model selection actions perform an explicit, confirmed,
+verified change to the **persistent default** in Hermes configuration, and three
+explicitly confirmed scheduled-job actions enable, disable or trigger run-now for
+an existing selected job through fixed Hermes CLI subcommands. Running sessions
+are never switched or restarted. It uses the existing MenuMenu adapter contract,
 task-oriented command catalog, live search, personal panels and visual skins.
 No Hermes installation is required for the core or the simulator.
 
@@ -50,6 +52,13 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_compressions` | Compressions (session) | Sum of recorded `session_model_usage.api_call_count` rows for the session with `task = 'compression'`. `Unavailable` when the session has no usage-attribution rows or the schema lacks the field; `0` only when attribution rows exist and none recorded compression. |
 | `hermes_usage_by_model` | Started today: by model | Token total per model for **sessions started today** from `session_model_usage` (main-loop and auxiliary calls such as compression/background review/title generation), compact format `model tokens`, top two plus `+N more`; `No sessions started today` only when none started; `Unavailable` when the breakdown is missing for existing sessions. |
 | `hermes_usage_by_provider` | Started today: by provider | Token total per non-empty `billing_provider` for sessions started today from the same usage rows; compact top two plus `+N more`; `Unavailable` when provider attribution is missing. |
+| `hermes_jobs_scheduler` | Scheduler status | Verified from `$HERMES_HOME/cron/ticker_heartbeat` (`<epoch> <pid>`) and `ticker_last_success`: `Running` when the heartbeat is at most 200 s old, its PID is alive and the last successful tick is fresh; `Stale` when the writer is alive but ticks are stale; `Stopped` when stale/dead; `Unavailable` when heartbeat markers are missing, malformed or untrusted. |
+| `hermes_jobs_overview` | Scheduled jobs overview | `N job(s) · X enabled · Y disabled` plus `Z completed`/`Z error` when present; `No scheduled jobs` for a readable empty store. `Unavailable` when jobs.json is unreadable, invalid, untrusted or schema-incompatible. |
+| `hermes_jobs_list` | Scheduled jobs | Compact top-3 list from jobs.json: `<name> [Enabled/Disabled/Completed/Error] · <schedule> · next <local time or Not scheduled>` joined with `; `, followed by `+N more` when needed; capped at 120 characters. Only safe job metadata is used. |
+| `hermes_jobs_next` | Next execution | Earliest stored `next_run_at` among enabled jobs as `<name> · <local YYYY-MM-DD HH:MM>`; `None scheduled` when no job is enabled; `Unavailable` when an enabled job lacks a valid next time. |
+| `hermes_jobs_last` | Last execution | Most recent job `last_run_at` across jobs as `<name> · <local time> · <result>`. Results map `ok`, `finished; delivery pending`, `delivery failed: <safe detail>`, `error: <safe detail>`, `cancelled`; `No executions recorded` when none. |
+| `hermes_jobs_errors` | Errors | Current job last-error/delivery-error messages plus open durable failure incidents (`cron_incidents` state `detected`/`alerted`) and recent failed/unknown execution errors, e.g. `1 job error · 1 open incident: <job>: <safe error>`. Secret-shaped fragments are redacted; `No errors` when clean; `Unavailable` when the jobs store or execution ledger is unreadable. |
+| `hermes_jobs_history` | Execution history | Newest durable attempts from `$HERMES_HOME/cron/executions.db` (`executions` table) as compact `name status[/delivery] @HH:MM` entries (top entries plus `+N more`, capped 120 characters). Statuses include `completed`, `failed`, `running`/`claimed`, `cancelled`, `missed`, `unknown`; `No executions recorded` when the ledger is absent/empty; `Unavailable` on untrusted or incompatible schema. |
 
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
@@ -69,6 +78,10 @@ session model, keeping selected, effective and configuration state distinct.
 | `hermes.chooseFavoriteModel` | Use favorite model... | Generic choice action (`kind="choice"`, `favorites_only=true`) | Same as above, but offers only models starred in MenuMenu preferences. If no favorites are saved it reports that and makes no change. |
 | `hermes.refreshActivity` | Refresh agent activity | Read-only control socket `active-work` | Enabled only while the gateway is reachable. Queries `active-work` immediately, updates the cached activity fields and reports the verified agent state (for example `Agent activity refreshed — Waiting for approval.`). It never approves prompts, interrupts work or mutates gateway state. |
 | `hermes.refreshUsage` | Refresh usage and context | Read-only local session store (`$HERMES_HOME/state.db`) | Enabled while Hermes is connected and a private session store exists. Starts a background read of aggregate usage/context metrics, returns `Refreshing usage and context...`, and publishes `Usage and context refreshed.` or `Usage and context unavailable.` through `Snapshot.notice`. Never invokes inference or changes Hermes configuration. |
+| `hermes.refreshJobs` | Refresh scheduled jobs | Read-only local cron store (`jobs.json`, `executions.db`, ticker heartbeat files) | Enabled while Hermes is connected and `HERMES_HOME` is private. Starts a background read of job overview, scheduler status, history and errors, returns `Refreshing scheduled jobs...`, and publishes `Scheduled jobs refreshed.` or `Scheduled jobs unavailable.` through `Snapshot.notice`. Never writes the store, starts jobs or invokes inference. |
+| `hermes.enableScheduledJob` | Enable scheduled job... | Generic choice action fed from loaded jobs; fixed `hermes cron resume <job_id>` | Enabled only when the CLI exists and a disabled job is available. Selecting a job shows its safe ID/status/schedule/next/last details, asks for confirmation, runs the allowlisted CLI command on a bounded background worker, verifies the stored job becomes enabled, then publishes a verified or uncertain-result notice. Never edits schedule, prompt, script or delivery targets. |
+| `hermes.disableScheduledJob` | Disable scheduled job... | Generic choice action; fixed `hermes cron pause <job_id>` | Enabled only when the CLI exists and an enabled job is available. Confirms, runs `hermes cron pause <job_id>` in the background, verifies the stored job becomes disabled and publishes a verified or uncertain-result notice. The job is paused, not removed or edited. |
+| `hermes.runScheduledJobNow` | Run scheduled job now... | Generic choice action; fixed `hermes cron run <job_id>` | Enabled only when the CLI exists and an enabled job is available (disabled jobs must be enabled first, because Hermes `cron run` would not actually run a paused job). Each choice warns that run-now may start the job immediately, including scripts or paid model inference; after confirmation it runs `hermes cron run <job_id>` in a bounded background worker (120 s default) and verifies a recent manual-run stamp, last-run update or execution row. If the CLI exits non-zero but the store proves a run/trigger, the notice says so and points to last execution/errors; if verification fails or times out, the notice explicitly says the result could not be verified. |
 
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
@@ -77,17 +90,20 @@ adapter is still considered connected, so CLI-only actions remain enabled while
 the gateway indicator shows `Stopped` and profile/active-agent/live-session values
 show `Unavailable` (or `No active turn` when the gateway answered).
 
-The default task-oriented taxonomy has six top-level categories: **Status**,
-**Agent / Activity**, **Models**, **Usage & Context**, **Gateway** and
-**Diagnostics**. **Agent / Activity** contains **Refresh agent activity** together
-with the live agent, work-unit, model/activity, elapsed, pending-approval,
-last-activity, completion and gateway status fields. **Usage & Context** contains
-**Refresh usage and context** together with the seventeen fields: safe session
-identity, session tokens, sessions-started-today tokens/cost/breakdowns,
-context metrics, and compressions. **Models** contains **Refresh model
-configuration**, **Choose default model...** and **Use favorite model...** together
-with the five model state fields; **Status**, **Gateway** and **Diagnostics** keep
-their related actions and state fields.
+The default task-oriented taxonomy has seven top-level categories: **Status**,
+**Agent / Activity**, **Models**, **Usage & Context**, **Scheduled Jobs**,
+**Gateway** and **Diagnostics**. **Agent / Activity** contains **Refresh agent
+activity** together with the live agent, work-unit, model/activity, elapsed,
+pending-approval, last-activity, completion and gateway status fields. **Usage &
+Context** contains **Refresh usage and context** together with the seventeen
+fields: safe session identity, session tokens, sessions-started-today
+tokens/cost/breakdowns, context metrics, and compressions. **Scheduled Jobs**
+places **Refresh scheduled jobs**, **Enable scheduled job...**, **Disable
+scheduled job...** and **Run scheduled job now...** on the same page as the seven
+schedule/overview/next/last/error/history fields. **Models** contains **Refresh
+model configuration**, **Choose default model...** and **Use favorite model...**
+together with the five model state fields; **Status**, **Gateway** and
+**Diagnostics** keep their related actions and state fields.
 
 ## Live agent monitoring
 
@@ -188,6 +204,109 @@ active skin palette, including wildcard patterns such as `Waiting*`. Unknown
 values keep the normal foreground color. A field may also set `progress=True` to
 render the reusable compact progress meter beside its value (empty when the
 value is not a percentage such as `Unavailable`).
+
+## Scheduled jobs monitoring
+
+The **Scheduled Jobs** category shows the overview and its related controls on
+the same compact page: **Refresh scheduled jobs**, **Enable scheduled job...**,
+**Disable scheduled job...**, **Run scheduled job now...** and all seven jobs
+state fields (scheduler status, overview, job list, next execution, last
+execution, errors and execution history).
+
+### Verified Hermes scheduling interfaces (v1.0.4)
+
+- Hermes stores per-profile jobs in `$HERMES_HOME/cron/jobs.json` (`{"jobs":
+  [...], "updated_at": ...}`) and durable execution attempts/failure incidents in
+  `$HERMES_HOME/cron/executions.db` (SQLite tables `executions` and
+  `cron_incidents`). The scheduler writes ticker liveness markers
+  `cron/ticker_heartbeat` (`<epoch> <pid>`) and `cron/ticker_last_success`.
+- Hermes' CLI exposes `hermes cron list --all`, `status`, `runs`/`history`,
+  `incidents`, `doctor`, `create`/`add`, `edit`, `pause`, `resume`, `run`,
+  `cancel`, `remove` and `tick` (verified with `--help` on Hermes Agent v1.0.4).
+  Its list/status/runs outputs are human-formatted text without `--json`, so
+  MenuMenu reads the guarded local store directly for structured indicators
+  instead of scraping terminal output. The write actions MenuMenu exposes use the
+  supported CLI subcommands, not direct writes to `jobs.json` or
+  `executions.db`.
+- `run` triggers the next scheduler tick semantics through `hermes cron run
+  <job_id>`; depending on the job and environment the CLI may execute the job
+  synchronously (including model inference or scripts), so MenuMenu warns in the
+  chooser, requires explicit confirmation, runs it off the Tk thread with a hard
+  timeout, and reports an unverified/uncertain result honestly if it cannot prove
+  the trigger/result in the store.
+- **Job creation and editing are not implemented.** Hermes supports `hermes cron
+  create <schedule> [prompt] ...` and `hermes cron edit <job_id> ...` with many
+  free-form options (schedule, prompt, script, monitor URL, workdir, model,
+  provider, delivery targets, environment choices). MenuMenu's adapter contract
+  has no generic free-text/form-input action and the allowlist forbids arbitrary
+  argv, so safely accepting arbitrary prompts/scripts/paths/delivery targets is
+  not possible with the existing interface; these actions are documented as
+  excluded rather than exposing an unsafe partial form. Removal, cancel and
+  incident acknowledgement are likewise not exposed.
+
+### Store safety and privacy
+
+- The `cron` directory must be a private directory owned by the current user
+  (`0700`, no group/other bits). Regular files used are `jobs.json`,
+  `executions.db` (and optional `-wal`/`-shm` sidecars) and the ticker markers,
+  all owned by the current user and not group/world-writable; any ownership,
+  symlink, permission or directory mismatch degrades the affected values to
+  `Unavailable`. The real Hermes `executions.db` is created mode `0644` inside a
+  private `0700` directory, so read access is allowed only when the parent
+  directory is private and the file is not group/world-writable.
+- Only whitelisted safe metadata is extracted from jobs: job ID (validated as
+  `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`), sanitized job name, enabled/state,
+  schedule display/expression, next/last timestamps, last status and sanitized
+  error text. The stored `prompt`, `skills`, `script`, monitor settings,
+  `workdir`, `interpreter`, `model`/`provider`/`base_url`, `origin`/chat IDs and
+  paused reasons are never read into display values or choice labels. Job names
+  are the stored user-facing job labels; when a job was created without `--name`,
+  Hermes itself may derive that label from the prompt prefix, but MenuMenu never
+  reads or displays the stored prompt.
+- Execution history reads only `job_id`, `status`, timestamps, `error` and
+  `delivery_outcome` (never process IDs or internal source metadata).
+  `executions.db` is opened with SQLite URI `mode=ro` and `PRAGMA busy_timeout =
+  500`; no table is created or modified. Missing database means an empty history;
+  a present but untrusted/incompatible database makes history and errors
+  `Unavailable`.
+- Error text is control-stripped, whitespace-collapsed, length-bounded and passed
+  through secret redaction (`Bearer ...`, `sk-...`, `api_key`/`token`/`secret`/
+  `password` assignments) before display; tests assert prompt text, chat IDs,
+  base URLs, script paths, paused reasons and secret-shaped values never appear.
+
+### Background loading and verified job actions
+
+- A bounded daemon worker reads the store when stale (`JOBS_CACHE_SECONDS = 2.0`
+  s); the first snapshot shows `Loading...` (or `Not loaded` when automatic
+  loading is disabled) and `hermes.refreshJobs` forces a background reread and
+  publishes `Scheduled jobs refreshed.` or `Scheduled jobs unavailable.`. If
+  `$HERMES_HOME/cron` does not exist at all, the adapter reports the empty state
+  synchronously without a background thread because there are no jobs/runs to
+  inspect.
+- Enable/disable/run-now choices are built from the loaded safe job view:
+  enable lists only `Disabled` jobs, disable lists only `Enabled` jobs, and
+  run-now lists only `Enabled` jobs (disabled, terminal `Completed` and `Error`
+  jobs are excluded; a paused job must be enabled before run-now). The selected ID must match the validated job-ID grammar
+  and an existing policy-eligible job; no free text or panel binding ever becomes
+  argv.
+- Every job action uses the generic MenuMenu choice dialog + explicit
+  confirmation (the confirm dialog shows the selected job's safe ID/status/
+  schedule/next/last details and states it will be verified). The command runs on
+  a dedicated daemon worker with `JOB_ACTION_TIMEOUT = 15.0` s for pause/resume
+  and `JOB_RUN_TIMEOUT = 120.0` s for run-now, no shell, bounded output and
+  forwarded `HERMES_HOME` when an explicit home is configured. Concurrent job
+  actions are rejected while one is running; job action buttons are disabled
+  until the safe job view is loaded and while an action is in progress.
+- After the CLI returns, the adapter re-reads `jobs.json` (and, for run-now, the
+  execution ledger) to verify the result: enable requires the job to become
+  effectively enabled, disable requires it to become disabled, and run-now
+  requires a fresh `manual_run_at`/`last_run_at`, a next-run stamp set at trigger
+  time or a recent ledger row. Success publishes `Scheduled job <enabled|
+  disabled|run triggered> and verified: <name>.`; a zero exit without the
+  expected stored state publishes `... could not be verified; check Hermes
+  scheduled jobs manually.`; a non-zero exit, timeout or command failure
+  publishes a generic failure/timeout notice without exposing raw CLI output.
+  The job cache is refreshed from the store before the notice is published.
 
 ## Model selection and favorites
 
@@ -305,6 +424,28 @@ verified by reading the model block back: the notice reports either
   snapshots never block on SQLite I/O. The dedicated action `hermes.refreshUsage`
   triggers one explicit background reread and publishes a completion notice.
 
+### Read-only local cron store (scheduled jobs)
+
+- Paths: `$HERMES_HOME/cron/jobs.json`, `$HERMES_HOME/cron/executions.db`,
+  `cron/ticker_heartbeat`, `cron/ticker_last_success`. The `HERMES_HOME` and
+  `cron` directories must be private; regular files must be owned by the current
+  user and not group/world-writable, and symlinks are rejected. Missing `cron`
+  directory is an empty store; missing `jobs.json`/`executions.db` are empty
+  job/history data; untrusted paths or malformed JSON/SQLite schema yield
+  `Unavailable` for affected fields.
+- `jobs.json` is read as bounded UTF-8 JSON (max 2 MiB) and only safe metadata
+  listed above is extracted. `executions.db` is opened with SQLite URI `mode=ro`
+  and schema-checked (`executions`, optional `cron_incidents`) before querying at
+  most 20 newest ledger rows; no row is inserted, updated or migrated.
+- Scheduler status is derived from the same liveness markers Hermes uses:
+  heartbeat epoch is at most 200 s old (`TICKER_INTERVAL_SECONDS * 3 + 20`) and
+  its PID is alive; last success must also be within 200 s for `Running`, else
+  `Stale`; dead/stale heartbeat is `Stopped`; missing/malformed markers are
+  `Unavailable`.
+- A bounded daemon worker (`JOBS_CACHE_SECONDS = 2.0` s) reads the store so
+  snapshots never block on JSON/SQLite I/O; the explicit refresh action forces a
+  reread and publishes a notice.
+
 ### Fixed CLI allowlist
 
 CLI actions are declared in `commands.json`. `hermes.checkVersion` carries the
@@ -338,6 +479,20 @@ guard provider changes and rollback. A non-zero exit is treated as
 `Config key not set` only when that exact message is on stderr; other failures
 become `Unavailable`. Nothing from probe output is exposed as raw text.
 
+The three scheduled-job choice actions run only these fixed-shape subcommands:
+
+```
+hermes cron resume <job_id>   # enable a disabled job
+hermes cron pause <job_id>    # disable an enabled job
+hermes cron run <job_id>      # trigger run-now
+```
+
+`<job_id>` comes only from the adapter's own loaded, validated job store and must
+match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` and an eligible existing job; it is
+passed as a single argv element, never from UI text or panel bindings. Output is
+captured and discarded for display (only generic notices are returned); timeouts
+are 15 s for pause/resume and 120 s for run-now, with the shared output cap.
+
 ### Caching and background loading
 
 - `snapshot()` caches discovered state for `SNAPSHOT_TTL = 1.0` s. The MenuMenu UI
@@ -353,6 +508,12 @@ become `Unavailable`. Nothing from probe output is exposed as raw text.
   model configuration** forces a fresh background load while keeping the previous
   values visible until the new result arrives. `auto_refresh_models=False` disables
   automatic loading; the explicit action still works.
+- Scheduled jobs are cached for `JOBS_CACHE_SECONDS = 2.0` s and loaded on a
+  daemon worker; first load shows `Loading...`, explicit refresh forces a reread,
+  and job enable/disable/run-now run on a separate bounded daemon worker that
+  re-reads the store and publishes a verified or uncertain completion notice.
+  `auto_refresh_jobs=False` disables automatic loading while the explicit action
+  still works.
 - A pending model default change runs on its own daemon worker, publishes an
   `Applying default model ... and verifying...` notice, rejects concurrent
   model changes, prevents an older background refresh from overwriting its result,
@@ -378,6 +539,15 @@ Model configuration probes were also excluded from the synchronous path because
 each CLI startup is roughly 2–2.5 s; they run in the background loader described
 above instead.
 
+Scheduled-job creation/editing (`hermes cron create`/`edit`), removal, cancel
+and incident acknowledgement were also excluded: the CLI exists and supports
+them, but they require arbitrary free-form prompts/schedules/scripts/paths or
+destructive lifecycle changes that cannot be represented safely by the current
+no-argument/fixed-argv MenuMenu action contract. Only existing-job enable,
+disable and run-now are exposed, each behind a choice dialog, explicit
+confirmation, a fixed subcommand allowlist, a bounded background worker and
+read-back verification.
+
 ## Try it
 
 With Hermes installed and optionally its gateway running:
@@ -386,42 +556,53 @@ With Hermes installed and optionally its gateway running:
 python3 -m menumenu
 ```
 
-On Home, select **Hermes Agent**. The **Status overview** tree page shows all thirty-three
+On Home, select **Hermes Agent**. The **Status overview** tree page shows all forty
 fields and remains compact and scrollable as the field count grows; the default
 task-oriented taxonomy places **Check Hermes version**, **Refresh gateway
 status**, **Refresh agent activity**, **Refresh model configuration**, **Choose
-default model...**, **Use favorite model...** and **Refresh usage and context**
-under **Status**, **Gateway**, **Agent / Activity**, **Models**, **Usage &
-Context** and **Diagnostics**. Each action declares its relevant state fields
-through the adapter-neutral `Action.related_state_fields` metadata, so category
-and action pages show the matching compact label/value rows together with their
-actions: **Agent / Activity** shows the live agent, work-unit, current
-model/activity, elapsed, pending-approval, last-activity, completion and gateway
-fields; **Usage & Context** shows the safe session identity and the sixteen
+default model...**, **Use favorite model...**, **Refresh usage and context**,
+**Refresh scheduled jobs**, **Enable scheduled job...**, **Disable scheduled
+job...** and **Run scheduled job now...** under **Status**, **Gateway**, **Agent /
+Activity**, **Models**, **Usage & Context**, **Scheduled Jobs** and
+**Diagnostics**. Each action declares its relevant state fields through the
+adapter-neutral `Action.related_state_fields` metadata, so category and action
+pages show the matching compact label/value rows together with their actions:
+**Agent / Activity** shows the live agent, work-unit, current model/activity,
+elapsed, pending-approval, last-activity, completion and gateway fields; **Usage &
+Context** shows the safe session identity and the sixteen
 session/token/context/cost/compression/started-today fields with a compact
-progress meter immediately beside the context utilization percentage; **Models** shows all five model values with the model actions; and
-**Gateway** shows the four gateway fields with **Refresh gateway status**. Multiple
-placements of the same action repeat its state fields on each page. Status values
-with `tone_map` metadata are colored semantically (success/info/warning/danger/
-muted) from the active skin, and fields with `progress=True` render a compact
-meter beside their value. The primary layout reference is 1000×800; smaller
-windows keep their scrollable catalog canvas. The catalog's **Edit command
-catalog...**, live **Search commands** field, personal panels and skins work as
-for any registered adapter. Personal panels retain their card styling and can
-bind controls to all thirty-three indicator IDs and all seven action IDs,
-including the reusable progress meter immediately beside progress values.
+progress meter immediately beside the context utilization percentage;
+**Scheduled Jobs** shows the scheduler, overview, job list, next execution, last
+execution, errors and execution history together with refresh, enable, disable
+and run-now controls; **Models** shows all five model values with the model
+actions; and **Gateway** shows the four gateway fields with **Refresh gateway
+status**. Multiple placements of the same action repeat its state fields on each
+page. Status values with `tone_map` metadata are colored semantically
+(success/info/warning/danger/muted) from the active skin, and fields with
+`progress=True` render a compact meter beside their value. The primary layout
+reference is 1000×800; smaller windows keep their scrollable catalog canvas. The
+catalog's **Edit command catalog...**, live **Search commands** field, personal
+panels and skins work as for any registered adapter. Personal panels retain their
+card styling and can bind controls to all forty indicator IDs and all eleven
+action IDs, including the reusable progress meter immediately beside progress
+values.
 
 Without Hermes installed the catalog remains visible and every action is disabled.
 
 ## Scope and limitations
 
-- Read-only status/config inspection; the only writes are the explicitly
-  confirmed persistent-default model changes (`model.default`, and `model.provider`
-  when safe), followed by verification. No prompt submission, session transcript
-  access, session tickets, WebSocket RPC, gateway start/stop/restart, running-session
-  model switching, automatic approvals, session interruption, fallback mutation,
-  reasoning writes or arbitrary command execution. No paid model requests are
-  started.
+- Read-only status/config/usage/job-store inspection; the only writes are the
+  explicitly confirmed persistent-default model changes (`model.default`, and
+  `model.provider` when safe) and the explicitly confirmed existing-job
+  enable/disable/run-now Hermes CLI subcommands, each followed by verification.
+  No job creation, editing, removal, cancellation or incident acknowledgement is
+  exposed. No prompt submission by MenuMenu, session transcript access, session
+  tickets, WebSocket RPC, gateway start/stop/restart, running-session model
+  switching, automatic approvals, session interruption, fallback mutation,
+  reasoning writes or arbitrary command execution. MenuMenu itself starts no
+  paid model request, but an explicitly confirmed **Run scheduled job now...**
+  can cause Hermes to execute the selected job (including inference or scripts);
+  the confirmation and action note warn explicitly before anything runs.
 - Live agent state, pending prompts, elapsed time, last activity and completion
   status come only from the read-only `active-work` verb. Hermes does not expose a
   durable last-completed outcome or separate approval/clarify kinds through this
@@ -435,6 +616,15 @@ Without Hermes installed the catalog remains visible and every action is disable
   in-flight estimate; compression count reflects recorded compression auxiliary
   calls; model/provider breakdowns cover today's stored usage rows. No guaranteed
   cross-version schema contract is claimed beyond the guarded queries.
+- Scheduled jobs are read from the guarded local cron store in read-only mode;
+  only safe job metadata, execution ledger status/error/delivery fields and
+  scheduler liveness are displayed. Stored prompts, scripts, origins/chat IDs,
+  workdirs, base URLs, credentials, model/provider pins and paused reasons are
+  never displayed; error text is redacted and bounded. Hermes' cron store schema
+  is internal and guarded with `Unavailable` fallback. Job creation/editing is
+  excluded because the existing interface has no safe free-text form contract.
+  Run-now may execute the job (including paid inference/scripts) and can time out
+  in the bounded worker; an unverified outcome is reported explicitly.
 - No session content, `.env`, `config.yaml` raw text or credential values are read
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
@@ -477,7 +667,12 @@ mismatch and permission guards, unchanged database bytes, non-blocking backgroun
 usage polling and completion notice, compact reusable progress meters immediately beside percentage values, explicit sessions-started-today labels, safe session identification and no-raw-ID checks, 1000×800 fit and smaller-window scrolling, searchable choice inventory, same-provider and
 provider changes, stale-route detection and verified/uncertain rollback, refusal
 with endpoint-bound credentials, invalid choices, MenuMenu favorites, generic
-choice dialog/confirmation behavior, personal-panel choice invocation, and a
-graphical catalog/personal-panel smoke test. Model
+choice dialog/confirmation behavior, personal-panel choice invocation, a
+graphical catalog/personal-panel smoke test, guarded cron-store parsing with
+fixture job/execution/incident/heartbeat stores, scheduler states, privacy-safe
+job/error/choice values, permission/schema guards, non-blocking jobs refresh,
+enable/disable/run-now fixed-argv actions with store-updated verification,
+invalid targets, non-zero/timeout/uncertain-result reporting, concurrency
+rejection, and the 1000×800 Scheduled Jobs page fit/scroll/personal-panel check. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.

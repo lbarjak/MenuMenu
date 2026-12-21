@@ -21,10 +21,11 @@ from menumenu.taxonomy import default_taxonomy
 from menumenu_hermes.adapter import (ACTIONS, ACTION_ARGV, ACTION_IDS, ACTION_TRANSPORT,
                                      ACTIVITY_ACTION, ACTIVITY_STATE_IDS,
                                      ACTIVITY_VALUES_IDS, CHOICE_ACTIONS, CHOOSE_ACTION,
-                                     CONTROL_ACTION, FAVORITE_ACTION, MODEL_STATE_IDS,
-                                     MODELS_ACTION, SNAPSHOT_TTL, STATE_FIELDS,
-                                     USAGE_ACTION, USAGE_STATE_IDS, VERSION_ACTION,
-                                     HermesAdapter)
+                                     CONTROL_ACTION, DISABLE_JOB_ACTION, ENABLE_JOB_ACTION,
+                                     FAVORITE_ACTION, JOBS_ACTION, JOBS_STATE_IDS,
+                                     MODEL_STATE_IDS, MODELS_ACTION, RUN_JOB_ACTION,
+                                     SNAPSHOT_TTL, STATE_FIELDS, USAGE_ACTION,
+                                     USAGE_STATE_IDS, VERSION_ACTION, HermesAdapter)
 from menumenu_vscode.adapter import VSCodeAdapter
 
 try:
@@ -160,6 +161,17 @@ def make_fake_hermes(directory: Path, body: str, name: str = "hermes") -> Path:
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+EMPTY_JOBS_VALUES = {
+    "hermes_jobs_scheduler": "Unavailable",
+    "hermes_jobs_overview": "No scheduled jobs",
+    "hermes_jobs_list": "No scheduled jobs",
+    "hermes_jobs_next": "None scheduled",
+    "hermes_jobs_last": "No executions recorded",
+    "hermes_jobs_errors": "No errors",
+    "hermes_jobs_history": "No executions recorded",
+}
 
 
 def wait_for_models(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
@@ -425,12 +437,15 @@ class HermesCatalogTests(unittest.TestCase):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
         catalog = adapter.catalog()
         self.assertEqual(catalog.adapter_id, "hermes")
-        self.assertEqual(len(ACTIONS), 7)
+        self.assertEqual(len(ACTIONS), 11)
         self.assertEqual({action.id for action in catalog.actions},
                          {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                          CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION, USAGE_ACTION})
+                          CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION, USAGE_ACTION,
+                          JOBS_ACTION, ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
+                          RUN_JOB_ACTION})
         self.assertEqual({action.id for action in catalog.actions if action.kind == "choice"},
-                         {CHOOSE_ACTION, FAVORITE_ACTION})
+                         {CHOOSE_ACTION, FAVORITE_ACTION, ENABLE_JOB_ACTION,
+                          DISABLE_JOB_ACTION, RUN_JOB_ACTION})
         favorite_action = next(action for action in catalog.actions if action.id == FAVORITE_ACTION)
         self.assertTrue(favorite_action.favorites_only)
         self.assertTrue(all(action.category for action in catalog.actions))
@@ -441,7 +456,7 @@ class HermesCatalogTests(unittest.TestCase):
                           "hermes_agent_state", "hermes_work_units",
                           "hermes_current_activity", "hermes_elapsed",
                           "hermes_pending_approvals", "hermes_last_activity",
-                          "hermes_completion_status", *USAGE_STATE_IDS])
+                          "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS])
         activity_fields = {field.id: field for field in catalog.state_fields}
         self.assertIn(("Working", "info"), activity_fields["hermes_agent_state"].tone_map)
         self.assertIn(("Error", "danger"), activity_fields["hermes_agent_state"].tone_map)
@@ -458,8 +473,8 @@ class HermesCatalogTests(unittest.TestCase):
             self.assertTrue(activity_fields[field_id].label.startswith("Started today:"),
                             activity_fields[field_id].label)
         taxonomy = default_taxonomy(catalog)
-        self.assertEqual(len(taxonomy.categories), 6)
-        self.assertEqual(len(taxonomy.placements), 10)
+        self.assertEqual(len(taxonomy.categories), 7)
+        self.assertEqual(len(taxonomy.placements), 14)
         self.assertEqual({p.action_id for p in taxonomy.placements}, set(ACTION_IDS))
         for action_id in (CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION):
             self.assertEqual(len(taxonomy.placements_for(action_id)), 2)
@@ -477,6 +492,16 @@ class HermesCatalogTests(unittest.TestCase):
         usage_action = next(action for action in catalog.actions if action.id == USAGE_ACTION)
         self.assertEqual(set(USAGE_STATE_IDS), set(usage_action.related_state_fields))
         self.assertEqual(taxonomy.path("hermes-usage"), ("Usage & Context",))
+        self.assertEqual(taxonomy.path("hermes-jobs"), ("Scheduled Jobs",))
+        for job_action_id in (JOBS_ACTION, ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
+                              RUN_JOB_ACTION):
+            self.assertEqual({p.category_id for p in taxonomy.placements_for(job_action_id)},
+                             {"hermes-jobs"})
+            job_action = next(action for action in catalog.actions
+                              if action.id == job_action_id)
+            self.assertEqual(set(JOBS_STATE_IDS), set(job_action.related_state_fields))
+        self.assertIn(("Running", "success"), activity_fields["hermes_jobs_scheduler"].tone_map)
+        self.assertIn(("No errors", "success"), activity_fields["hermes_jobs_errors"].tone_map)
         self.assertEqual(taxonomy.path("hermes-gateway"), ("Gateway",))
         self.assertEqual(taxonomy.path("hermes-models"), ("Models",))
         self.assertEqual({p.category_id for p in taxonomy.placements_for(MODELS_ACTION)},
@@ -498,15 +523,22 @@ class HermesCatalogTests(unittest.TestCase):
         self.assertEqual(ACTION_ARGV, {CONTROL_ACTION: None, VERSION_ACTION: ("--version",),
                                        MODELS_ACTION: None, CHOOSE_ACTION: None,
                                        FAVORITE_ACTION: None, ACTIVITY_ACTION: None,
-                                       USAGE_ACTION: None})
+                                       USAGE_ACTION: None, JOBS_ACTION: None,
+                                       ENABLE_JOB_ACTION: None, DISABLE_JOB_ACTION: None,
+                                       RUN_JOB_ACTION: None})
         self.assertEqual(ACTION_TRANSPORT, {CONTROL_ACTION: "control", VERSION_ACTION: "cli",
                                             MODELS_ACTION: "model_config",
                                             CHOOSE_ACTION: "choice", FAVORITE_ACTION: "choice",
                                             ACTIVITY_ACTION: "activity",
-                                            USAGE_ACTION: "usage"})
-        self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION}))
+                                            USAGE_ACTION: "usage", JOBS_ACTION: "jobs",
+                                            ENABLE_JOB_ACTION: "job_action",
+                                            DISABLE_JOB_ACTION: "job_action",
+                                            RUN_JOB_ACTION: "job_action"})
+        self.assertEqual(CHOICE_ACTIONS, frozenset({CHOOSE_ACTION, FAVORITE_ACTION,
+                                                    ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
+                                                    RUN_JOB_ACTION}))
         self.assertEqual(SNAPSHOT_TTL, 1.0)
-        self.assertEqual(len(STATE_FIELDS), 33)
+        self.assertEqual(len(STATE_FIELDS), 40)
 
     def test_runtime_binding_disables_unknown_and_disconnected_actions(self):
         adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
@@ -548,7 +580,7 @@ class HermesCliTests(unittest.TestCase):
         self.assertTrue(snapshot.connected)
         self.assertEqual(snapshot.enabled, frozenset({VERSION_ACTION, CONTROL_ACTION,
                                                       MODELS_ACTION, CHOOSE_ACTION,
-                                                      FAVORITE_ACTION}))
+                                                      FAVORITE_ACTION, JOBS_ACTION}))
         self.assertEqual(snapshot.connection_label, "Hermes CLI available — gateway offline")
         self.assertEqual(snapshot.values, {
             "hermes_version": "9.9.9", "hermes_profile": "Unavailable",
@@ -559,6 +591,7 @@ class HermesCliTests(unittest.TestCase):
             "hermes_pending_approvals": "Unavailable", "hermes_last_activity": "Unavailable",
             "hermes_completion_status": "Unavailable",
             **{key: "Unavailable" for key in USAGE_STATE_IDS},
+            **EMPTY_JOBS_VALUES,
             "hermes_default_model": "Not loaded", "hermes_provider": "Not loaded",
             "hermes_reasoning": "Not loaded", "hermes_fallbacks": "Not loaded",
         })
@@ -695,7 +728,8 @@ class HermesGatewayTests(unittest.TestCase):
             adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0, auto_refresh_models=False)
             snapshot = adapter.snapshot()
             self.assertTrue(snapshot.connected)
-            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION}))
+            self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION,
+                                                           JOBS_ACTION}))
             self.assertEqual(snapshot.connection_label, "Connected — gateway running")
             values = wait_for_activity(adapter)
             self.assertEqual(values, {
@@ -707,6 +741,7 @@ class HermesGatewayTests(unittest.TestCase):
                 "hermes_pending_approvals": "None", "hermes_last_activity": "Unavailable",
                 "hermes_completion_status": "No active work",
                 **{key: "Unavailable" for key in USAGE_STATE_IDS},
+                **EMPTY_JOBS_VALUES,
                 "hermes_default_model": "Unavailable", "hermes_provider": "Unavailable",
                 "hermes_reasoning": "Unavailable", "hermes_fallbacks": "Unavailable",
             })
@@ -744,7 +779,7 @@ class HermesGatewayTests(unittest.TestCase):
             self.assertEqual(snapshot.enabled, frozenset({CONTROL_ACTION, ACTIVITY_ACTION,
                                                             VERSION_ACTION,
                                                             MODELS_ACTION, CHOOSE_ACTION,
-                                                            FAVORITE_ACTION}))
+                                                            FAVORITE_ACTION, JOBS_ACTION}))
             self.assertEqual(snapshot.values["hermes_version"], "1.2.3")
             self.assertTrue(adapter.invoke(VERSION_ACTION).ok)
             self.assertEqual(adapter.invoke(VERSION_ACTION).message, "Hermes 9.9.9")
@@ -1103,7 +1138,7 @@ class HermesModelTests(unittest.TestCase):
         first = adapter.snapshot()
         self.assertTrue(first.connected)
         self.assertEqual(first.enabled, frozenset({CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
-                                                   CHOOSE_ACTION, FAVORITE_ACTION}))
+                                                   CHOOSE_ACTION, FAVORITE_ACTION, JOBS_ACTION}))
         self.assertEqual(first.connection_label, "Hermes CLI available — gateway offline")
         values = wait_for_models(adapter)
         self.assertEqual(values["hermes_default_model"], "default/model")
@@ -1676,6 +1711,542 @@ class HermesUsageTests(unittest.TestCase):
             self.assertEqual(values["hermes_context_percent"], "32%")
 
 
+def wait_for_jobs(adapter: HermesAdapter, timeout: float = 5.0) -> dict[str, str]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._jobs_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._jobs_lock:
+            loaded = adapter._jobs_loaded
+            loading = adapter._jobs_loading
+        if loading:
+            time.sleep(0.02)
+            continue
+        if not loaded:
+            adapter.snapshot()
+            time.sleep(0.02)
+            continue
+        snapshot = adapter.snapshot()
+        if not snapshot.connected:
+            time.sleep(0.02)
+            continue
+        values = dict(snapshot.values)
+        if all(key in values and values[key] not in {"Loading...", "Not loaded"}
+               for key in JOBS_STATE_IDS):
+            return values
+        time.sleep(0.02)
+    raise AssertionError("Scheduled job data did not finish loading.")
+
+
+def wait_for_job_action(adapter: HermesAdapter, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        thread = adapter._job_action_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.01, min(0.1, deadline - time.monotonic())))
+            continue
+        with adapter._job_action_lock:
+            running = adapter._job_action_running
+        if not running:
+            return
+        time.sleep(0.02)
+    raise AssertionError("Scheduled job action did not finish.")
+
+
+def iso_at(epoch: float) -> str:
+    from datetime import datetime
+    return datetime.fromtimestamp(epoch).astimezone().isoformat()
+
+
+def write_jobs_store(home: Path, jobs: list[dict]) -> Path:
+    cron_dir = home / "cron"
+    cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cron_dir.chmod(0o700)
+    path = cron_dir / "jobs.json"
+    path.write_text(json.dumps({"jobs": jobs, "updated_at": iso_at(time.time())}),
+                    encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def write_executions_store(home: Path, rows: list[dict],
+                           incidents: list[dict] | None = None) -> Path:
+    cron_dir = home / "cron"
+    cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cron_dir.chmod(0o700)
+    database = cron_dir / "executions.db"
+    if database.exists():
+        database.unlink()
+    connection = sqlite3.connect(database)
+    connection.executescript("""
+        CREATE TABLE executions (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source TEXT NOT NULL,
+            process_id TEXT NOT NULL, pid INTEGER NOT NULL, process_started_at INTEGER,
+            status TEXT NOT NULL, claimed_at TEXT NOT NULL, started_at TEXT,
+            finished_at TEXT, error TEXT, delivery_outcome TEXT
+        );
+        CREATE TABLE cron_incidents (
+            id TEXT PRIMARY KEY, job_id TEXT NOT NULL, error_sig TEXT NOT NULL,
+            state TEXT NOT NULL, failure_type TEXT NOT NULL DEFAULT 'unknown',
+            first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+            error TEXT NOT NULL, output_file TEXT
+        );
+    """)
+    for index, row in enumerate(rows):
+        values = {
+            "id": row.get("id", f"exec-{index}"), "job_id": row["job_id"],
+            "source": "cli", "process_id": "proc", "pid": 123,
+            "process_started_at": None, "status": row.get("status", "completed"),
+            "claimed_at": row.get("claimed_at", iso_at(time.time())),
+            "started_at": row.get("started_at"), "finished_at": row.get("finished_at"),
+            "error": row.get("error"), "delivery_outcome": row.get("delivery_outcome"),
+        }
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        connection.execute(f"INSERT INTO executions ({columns}) VALUES ({marks})",
+                           tuple(values.values()))
+    for index, incident in enumerate(incidents or []):
+        values = {
+            "id": incident.get("id", f"inc-{index}"), "job_id": incident["job_id"],
+            "error_sig": "sig", "state": incident.get("state", "detected"),
+            "failure_type": incident.get("failure_type", "timeout"),
+            "first_seen_at": iso_at(time.time() - 100),
+            "last_seen_at": iso_at(time.time() - 10),
+            "error": incident.get("error", "failure"), "output_file": None,
+        }
+        columns = ", ".join(values)
+        marks = ", ".join("?" for _ in values)
+        connection.execute(f"INSERT INTO cron_incidents ({columns}) VALUES ({marks})",
+                           tuple(values.values()))
+    connection.commit()
+    connection.close()
+    database.chmod(0o600)
+    return database
+
+
+def write_scheduler_heartbeat(home: Path, age: float = 1.0, pid: int | None = None,
+                              success_age: float | None = None) -> None:
+    cron_dir = home / "cron"
+    cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cron_dir.chmod(0o700)
+    now = time.time()
+    heartbeat = cron_dir / "ticker_heartbeat"
+    heartbeat.write_text(f"{now - age} {os.getpid() if pid is None else pid}", encoding="utf-8")
+    heartbeat.chmod(0o600)
+    success = cron_dir / "ticker_last_success"
+    success.write_text(str(now - (age if success_age is None else success_age)),
+                       encoding="utf-8")
+    success.chmod(0o600)
+
+
+def make_fake_job_cli(root: Path, mode: str = "success") -> Path:
+    log = root / "job-cli.log"
+    script = root / "fake-hermes-jobs"
+    body = f"""
+import json, os, sys, time
+from datetime import datetime
+from pathlib import Path
+log = Path({str(log)!r})
+with log.open("a", encoding="utf-8") as handle:
+    handle.write(" ".join(sys.argv[1:]) + "\\n")
+if {mode!r} == "fail":
+    print("boom: private detail")
+    raise SystemExit(1)
+if {mode!r} == "sleep":
+    time.sleep(1.0)
+    raise SystemExit(0)
+if {mode!r} == "noop":
+    raise SystemExit(0)
+if len(sys.argv) >= 4 and sys.argv[1] == "cron":
+    home = Path(os.environ.get("HERMES_HOME", ""))
+    jobs_file = home / "cron" / "jobs.json"
+    data = json.loads(jobs_file.read_text(encoding="utf-8"))
+    verb, job_id = sys.argv[2], sys.argv[3]
+    now = time.time()
+    stamp = datetime.fromtimestamp(now).astimezone().isoformat()
+    for job in data.get("jobs", []):
+        if job.get("id") != job_id:
+            continue
+        if verb == "pause":
+            job["enabled"] = False
+            job["state"] = "paused"
+            job["paused_at"] = stamp
+        elif verb == "resume":
+            job["enabled"] = True
+            job["state"] = "scheduled"
+            job["paused_at"] = None
+            job["next_run_at"] = datetime.fromtimestamp(now + 120).astimezone().isoformat()
+        elif verb == "run":
+            job["enabled"] = True
+            job["state"] = "scheduled"
+            job["paused_at"] = None
+            job["manual_run_at"] = stamp
+            job["last_run_at"] = stamp
+            job["last_status"] = "ok"
+    jobs_file.write_text(json.dumps(data), encoding="utf-8")
+if {mode!r} == "fail_after_change":
+    raise SystemExit(1)
+raise SystemExit(0)
+"""
+    script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def default_job_records() -> list[dict]:
+    now = time.time()
+    return [
+        {"id": "aaa111bbb222", "name": "Morning digest", "prompt": "SECRET PROMPT CONTENT",
+         "origin": {"chat_id": "private-chat", "platform": "local"},
+         "base_url": "https://private.example", "script": "/home/user/private.py",
+         "workdir": "/home/user/private-work", "enabled": True, "state": "scheduled",
+         "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+         "schedule_display": "0 9 * * *", "next_run_at": iso_at(now + 3600),
+         "last_run_at": iso_at(now - 7200), "last_status": "ok", "last_error": None},
+        {"id": "ccc333ddd444", "name": "Backup cleanup", "prompt": "SECRET PROMPT CONTENT",
+         "enabled": False, "state": "paused", "paused_at": iso_at(now - 500),
+         "paused_reason": "Private operator reason", "next_run_at": None,
+         "schedule": {"kind": "interval", "minutes": 360}, "schedule_display": "every 6h",
+         "last_run_at": iso_at(now - 86400), "last_status": "error",
+         "last_error": "Timeout contacting provider api_key=sk-secret1234567890 "
+                       "chat_id=local-deadbeef12345678"},
+        {"id": "eee555fff666", "name": "One shot report", "prompt": "SECRET PROMPT CONTENT",
+         "enabled": False, "state": "completed", "next_run_at": None,
+         "schedule": {"kind": "once", "run_at": iso_at(now - 4000)},
+         "schedule_display": "once 2026-12-20 10:00",
+         "last_run_at": iso_at(now - 3000), "last_status": "ok", "last_error": None},
+        {"id": "ggg777hhh888", "name": "No runs yet", "prompt": "SECRET PROMPT CONTENT",
+         "enabled": False, "state": "paused", "paused_at": iso_at(now - 200),
+         "next_run_at": None, "schedule": {"kind": "interval", "minutes": 60},
+         "schedule_display": "every 60m", "last_run_at": None, "last_status": None},
+    ]
+
+
+class HermesJobsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.home = self.root / "hermes-home"
+        self.home.mkdir(mode=0o700)
+        self.missing_binary = self.root / "missing" / "hermes"
+
+    def test_jobs_overview_choices_history_and_privacy(self):
+        now = time.time()
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid(), success_age=1.0)
+        write_jobs_store(self.home, default_job_records())
+        database = write_executions_store(self.home, [
+            {"job_id": "ccc333ddd444", "status": "failed", "claimed_at": iso_at(now - 60),
+             "started_at": iso_at(now - 59), "finished_at": iso_at(now - 30),
+             "error": "Model timeout token=sk-secret1234567890"},
+            {"job_id": "aaa111bbb222", "status": "completed", "claimed_at": iso_at(now - 120),
+             "started_at": iso_at(now - 119), "finished_at": iso_at(now - 100),
+             "delivery_outcome": "delivered"},
+            {"job_id": "eee555fff666", "status": "completed", "claimed_at": iso_at(now - 3000),
+             "started_at": iso_at(now - 2999), "finished_at": iso_at(now - 2900),
+             "delivery_outcome": "suppressed"},
+            {"job_id": "ggg777hhh888", "status": "missed", "claimed_at": iso_at(now - 4000),
+             "error": "Not attempted"},
+        ], incidents=[{"job_id": "ccc333ddd444", "state": "detected",
+                       "error": "Repeated model timeout"}])
+        before = database.read_bytes()
+        binary = make_fake_job_cli(self.root)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_scheduler"], "Running")
+            self.assertEqual(values["hermes_jobs_overview"],
+                             "4 jobs · 1 enabled · 2 disabled · 1 completed")
+            self.assertIn("Morning digest [Enabled]", values["hermes_jobs_list"])
+            self.assertIn("0 9 * * *", values["hermes_jobs_list"])
+            self.assertLessEqual(len(values["hermes_jobs_list"]), 120)
+            self.assertTrue(values["hermes_jobs_next"].startswith("Morning digest · "))
+            self.assertTrue(values["hermes_jobs_last"].startswith("One shot report · "))
+            self.assertTrue(values["hermes_jobs_last"].endswith("ok"))
+            self.assertIn("Backup cleanup", values["hermes_jobs_history"])
+            self.assertIn("failed", values["hermes_jobs_history"])
+            self.assertIn("[redacted]", values["hermes_jobs_history"])
+            self.assertIn("Morning digest completed/delivered",
+                          values["hermes_jobs_history"])
+            self.assertIn("Backup cleanup:", values["hermes_jobs_errors"])
+            self.assertIn("[redacted]", values["hermes_jobs_errors"])
+            self.assertIn("open incident", values["hermes_jobs_errors"])
+            self.assertLessEqual(len(values["hermes_jobs_errors"]), 120)
+            snapshot = adapter.snapshot()
+            self.assertIn(JOBS_ACTION, snapshot.enabled)
+            self.assertTrue({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
+                             RUN_JOB_ACTION} <= snapshot.enabled)
+            enable_choices = adapter.choices(ENABLE_JOB_ACTION)
+            self.assertEqual({choice.id for choice in enable_choices},
+                             {"ccc333ddd444", "ggg777hhh888"})
+            disable_choices = adapter.choices(DISABLE_JOB_ACTION)
+            self.assertEqual({choice.id for choice in disable_choices}, {"aaa111bbb222"})
+            run_choices = adapter.choices(RUN_JOB_ACTION)
+            self.assertEqual({choice.id for choice in run_choices}, {"aaa111bbb222"})
+            self.assertTrue(all(choice.detail.startswith("Run now may start immediately")
+                                for choice in run_choices))
+            combined = (repr(values) + repr(enable_choices) + repr(disable_choices)
+                        + repr(run_choices))
+            for private in ("SECRET PROMPT", "private-chat", "private.example",
+                            "private.py", "private-work", "paused_reason",
+                            "Private operator reason", "sk-secret1234567890",
+                            "local-deadbeef12345678"):
+                self.assertNotIn(private, combined)
+        self.assertEqual(database.read_bytes(), before)
+
+    def test_no_jobs_and_missing_store_are_not_unavailable(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, [])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_scheduler"], "Running")
+            self.assertEqual(values["hermes_jobs_overview"], "No scheduled jobs")
+            self.assertEqual(values["hermes_jobs_list"], "No scheduled jobs")
+            self.assertEqual(values["hermes_jobs_next"], "None scheduled")
+            self.assertEqual(values["hermes_jobs_last"], "No executions recorded")
+            self.assertEqual(values["hermes_jobs_errors"], "No errors")
+            self.assertEqual(values["hermes_jobs_history"], "No executions recorded")
+            snapshot = adapter.snapshot()
+            self.assertIn(JOBS_ACTION, snapshot.enabled)
+            self.assertNotIn(ENABLE_JOB_ACTION, snapshot.enabled)
+            self.assertNotIn(DISABLE_JOB_ACTION, snapshot.enabled)
+            self.assertNotIn(RUN_JOB_ACTION, snapshot.enabled)
+            self.assertEqual(adapter.choices(ENABLE_JOB_ACTION), ())
+
+    def test_missing_cron_dir_reports_empty_without_background_race(self):
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            snapshot = adapter.snapshot()
+            self.assertTrue(snapshot.connected)
+            self.assertIsNone(adapter._jobs_thread)
+            for key in JOBS_STATE_IDS:
+                self.assertEqual(snapshot.values[key], EMPTY_JOBS_VALUES[key], key)
+
+    def test_untrusted_permissions_and_invalid_schema_are_unavailable(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        (self.home / "cron").chmod(0o755)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            for key in JOBS_STATE_IDS:
+                self.assertEqual(values[key], "Unavailable", key)
+            self.assertNotIn(ENABLE_JOB_ACTION, adapter.snapshot().enabled)
+        (self.home / "cron").chmod(0o700)
+        jobs_path = self.home / "cron" / "jobs.json"
+        jobs_path.chmod(0o666)
+        write_executions_store(self.home, [])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            for key in ("hermes_jobs_overview", "hermes_jobs_list", "hermes_jobs_next",
+                        "hermes_jobs_last", "hermes_jobs_errors", "hermes_jobs_history"):
+                self.assertEqual(values[key], "Unavailable", key)
+        jobs_path.chmod(0o600)
+        database = self.home / "cron" / "executions.db"
+        con = sqlite3.connect(database)
+        con.execute("DROP TABLE executions")
+        con.commit()
+        con.close()
+        database.chmod(0o600)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_overview"],
+                             "4 jobs · 1 enabled · 2 disabled · 1 completed")
+            self.assertEqual(values["hermes_jobs_history"], "Unavailable")
+            self.assertEqual(values["hermes_jobs_errors"], "Unavailable")
+
+    def test_refresh_jobs_action_is_background_and_publishes_notice(self):
+        from unittest.mock import patch
+        import menumenu_hermes.adapter as adapter_module
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        original = adapter_module._read_jobs_store
+
+        def slow_read(home, now):
+            time.sleep(0.4)
+            return original(home, now)
+
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False, auto_refresh_jobs=False)
+            snapshot = adapter.snapshot()
+            self.assertIn(JOBS_ACTION, snapshot.enabled)
+            self.assertEqual(snapshot.values["hermes_jobs_overview"], "Not loaded")
+            with patch("menumenu_hermes.adapter._read_jobs_store", side_effect=slow_read):
+                started = time.monotonic()
+                result = adapter.invoke(JOBS_ACTION)
+                self.assertLess(time.monotonic() - started, 0.25)
+                self.assertTrue(result.ok)
+                self.assertEqual(result.message, "Refreshing scheduled jobs...")
+                self.assertEqual(adapter.snapshot().values["hermes_jobs_overview"],
+                                 "Loading...")
+                wait_for_jobs(adapter)
+                if adapter._jobs_thread is not None:
+                    adapter._jobs_thread.join(2)
+            self.assertEqual(adapter.snapshot().notice, "Scheduled jobs refreshed.")
+            self.assertEqual(adapter.snapshot().values["hermes_jobs_overview"],
+                             "4 jobs · 1 enabled · 2 disabled · 1 completed")
+
+    def test_enable_disable_and_run_now_actions_verify_results(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        binary = make_fake_job_cli(self.root)
+        log = self.root / "job-cli.log"
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            result = adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertTrue(result.ok)
+            self.assertIn("Disabling scheduled job Morning digest", result.message)
+            wait_for_job_action(adapter)
+            snapshot = adapter.snapshot()
+            self.assertEqual(snapshot.notice,
+                             "Scheduled job disabled and verified: Morning digest.")
+            self.assertIn("0 enabled", snapshot.values["hermes_jobs_overview"])
+            self.assertIn("cron pause aaa111bbb222", log.read_text(encoding="utf-8"))
+
+            result = adapter.invoke_choice(ENABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertTrue(result.ok)
+            wait_for_job_action(adapter)
+            snapshot = adapter.snapshot()
+            self.assertEqual(snapshot.notice,
+                             "Scheduled job enabled and verified: Morning digest.")
+            self.assertIn("1 enabled", snapshot.values["hermes_jobs_overview"])
+            self.assertIn("cron resume aaa111bbb222", log.read_text(encoding="utf-8"))
+
+            result = adapter.invoke_choice(RUN_JOB_ACTION, "aaa111bbb222")
+            self.assertTrue(result.ok)
+            self.assertIn("Triggering run for scheduled job Morning digest", result.message)
+            wait_for_job_action(adapter)
+            snapshot = adapter.snapshot()
+            self.assertEqual(snapshot.notice,
+                             "Scheduled job run triggered and verified: Morning digest.")
+            self.assertIn("cron run aaa111bbb222", log.read_text(encoding="utf-8"))
+
+    def test_job_actions_fail_closed_on_invalid_targets_and_verification_failures(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        binary = make_fake_job_cli(self.root, mode="noop")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertFalse(adapter.invoke_choice(ENABLE_JOB_ACTION, "bad id!").ok)
+            self.assertFalse(adapter.invoke_choice(ENABLE_JOB_ACTION, "missing00000").ok)
+            self.assertFalse(adapter.invoke_choice(ENABLE_JOB_ACTION, "aaa111bbb222").ok)
+            self.assertEqual(adapter.invoke_choice(ENABLE_JOB_ACTION, "aaa111bbb222").message,
+                             "Only disabled jobs can be enabled.")
+            self.assertEqual(adapter.invoke_choice(RUN_JOB_ACTION, "ccc333ddd444").message,
+                             "Only enabled jobs can be run now; enable the job first.")
+            result = adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertTrue(result.ok)
+            wait_for_job_action(adapter)
+            snapshot = adapter.snapshot()
+            self.assertIn("could not be verified", snapshot.notice)
+            self.assertIn("check Hermes scheduled jobs manually", snapshot.notice)
+            self.assertIn("1 enabled", snapshot.values["hermes_jobs_overview"])
+        # CLI nonzero
+        write_jobs_store(self.home, default_job_records())
+        fail_binary = make_fake_job_cli(self.root, mode="fail")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=fail_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222").ok)
+            wait_for_job_action(adapter)
+            self.assertEqual(adapter.snapshot().notice,
+                             "Scheduled job action failed: Hermes CLI returned an error.")
+        # Non-zero CLI exit after the store was actually updated -> verified with warning
+        write_jobs_store(self.home, default_job_records())
+        warn_binary = make_fake_job_cli(self.root, mode="fail_after_change")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=warn_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(ENABLE_JOB_ACTION, "ccc333ddd444").ok)
+            wait_for_job_action(adapter)
+            notice = adapter.snapshot().notice
+            self.assertIn("Scheduled job enabled and verified", notice)
+            self.assertIn("Hermes CLI reported an error", notice)
+            self.assertIn("2 enabled", adapter.snapshot().values["hermes_jobs_overview"])
+        # Timeout
+        write_jobs_store(self.home, default_job_records())
+        sleep_binary = make_fake_job_cli(self.root, mode="sleep")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=sleep_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False, job_command_timeout=0.1)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222").ok)
+            wait_for_job_action(adapter, timeout=3.0)
+            self.assertIn("timed out", adapter.snapshot().notice)
+            self.assertIn("could not be verified", adapter.snapshot().notice)
+
+    def test_job_action_concurrency_and_missing_binary(self):
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        binary = make_fake_job_cli(self.root, mode="sleep")
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            self.assertTrue(adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222").ok)
+            second = adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertFalse(second.ok)
+            self.assertIn("already in progress", second.message)
+            wait_for_job_action(adapter, timeout=3.0)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            result = adapter.invoke_choice(DISABLE_JOB_ACTION, "aaa111bbb222")
+            self.assertFalse(result.ok)
+            self.assertEqual(result.message, "Hermes CLI is unavailable.")
+
+    def test_job_result_variants_and_scheduler_states(self):
+        now = time.time()
+        write_scheduler_heartbeat(self.home, age=500.0, pid=os.getpid())
+        write_jobs_store(self.home, [{
+            "id": "jjj111kkk222", "name": "Delivery test", "enabled": True,
+            "state": "scheduled", "schedule_display": "every 5m",
+            "next_run_at": iso_at(now + 300), "last_run_at": iso_at(now - 50),
+            "last_status": "delivery_failed",
+            "last_delivery_error": "chat not found password=hunter2",
+        }])
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_scheduler"], "Stopped")
+            self.assertIn("delivery failed: chat not found", values["hermes_jobs_last"])
+            self.assertIn("[redacted]", values["hermes_jobs_last"])
+            self.assertNotIn("hunter2", values["hermes_jobs_last"])
+        write_scheduler_heartbeat(self.home, age=1.0, pid=999999999)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_scheduler"], "Stopped")
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid(), success_age=500.0)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=self.missing_binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            values = wait_for_jobs(adapter)
+            self.assertEqual(values["hermes_jobs_scheduler"], "Stale")
+
+
+
 class HermesGuiTests(unittest.TestCase):
     def setUp(self):
         assert tk is not None, "Tkinter is unavailable"
@@ -1724,11 +2295,16 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn("category:hermes-activity", nodes)
             self.assertIn("category:hermes-models", nodes)
             self.assertIn("category:hermes-usage", nodes)
+            self.assertIn("category:hermes-jobs", nodes)
             self.assertIn("category:hermes-gateway", nodes)
             self.assertIn("placement:p-check-version-status", nodes)
             self.assertIn("placement:p-refresh-activity-activity", nodes)
             self.assertIn("placement:p-refresh-models-models", nodes)
             self.assertIn("placement:p-refresh-usage-usage", nodes)
+            self.assertIn("placement:p-refresh-jobs-jobs", nodes)
+            self.assertIn("placement:p-enable-job-jobs", nodes)
+            self.assertIn("placement:p-disable-job-jobs", nodes)
+            self.assertIn("placement:p-run-job-jobs", nodes)
             self.assertEqual(window.catalog_nodes["hermes"]["indicators"][0], "Status overview")
             self.assertEqual([control.binding for control in nodes["indicators"][1]],
                              ["hermes_version", "hermes_profile", "hermes_gateway",
@@ -1738,7 +2314,7 @@ class HermesGuiTests(unittest.TestCase):
                               "hermes_agent_state", "hermes_work_units",
                               "hermes_current_activity", "hermes_elapsed",
                               "hermes_pending_approvals", "hermes_last_activity",
-                              "hermes_completion_status", *USAGE_STATE_IDS])
+                              "hermes_completion_status", *USAGE_STATE_IDS, *JOBS_STATE_IDS])
             self.root.geometry("780x540")
             self.root.update()
             window.open_catalog_node("indicators", "hermes")
@@ -1747,7 +2323,7 @@ class HermesGuiTests(unittest.TestCase):
             self.assertIn(indicators_key, window.workspace.tabs)
             self.assertEqual(window.workspace.tabs[indicators_key].label, "Status overview")
             indicators_panel, indicator_widgets = window.catalog_views[indicators_key]
-            self.assertEqual(len(indicators_panel.groups[0].controls), 33)
+            self.assertEqual(len(indicators_panel.groups[0].controls), 40)
             for index, field in enumerate(indicators_panel.groups[0].controls):
                 widget = indicator_widgets[field.id]
                 target = widget.master if field.binding == "hermes_context_percent" else widget
@@ -2005,6 +2581,76 @@ class HermesGuiTests(unittest.TestCase):
                                      (pct_widget.winfo_x() + pct_widget.winfo_width()), 8)
             self.assertEqual(view.widgets["input"].cget("text"), "1,000")
             self.assertEqual(view.widgets["cost"].cget("text"), "~$0.12")
+
+
+    def test_scheduled_jobs_page_shows_info_and_controls_together_on_primary_layout(self):
+        from menumenu.storage import save_panel
+        write_scheduler_heartbeat(self.home, age=1.0, pid=os.getpid())
+        write_jobs_store(self.home, default_job_records())
+        binary = make_fake_job_cli(self.dir)
+        with FakeGateway(self.home):
+            adapter = HermesAdapter(self.home, binary=binary, snapshot_ttl=0,
+                                    auto_refresh_models=False)
+            wait_for_jobs(adapter)
+            window = PanelWindow(self.root, self.dir / "jobs-panel.json",
+                                 self.dir / "jobs-preferences.json",
+                                 applications=(Application("Hermes Agent", adapter),))
+            self.root.geometry("1000x800")
+            self.root.update()
+            window.open_catalog("hermes")
+            window.open_catalog_node("category:hermes-jobs", "hermes")
+            self.root.update()
+            key = window.workspace.active
+            panel, widgets = window.catalog_views[key]
+            self.assertEqual([control.binding for control in panel.groups[0].controls],
+                             [JOBS_ACTION, ENABLE_JOB_ACTION, DISABLE_JOB_ACTION,
+                              RUN_JOB_ACTION, *JOBS_STATE_IDS])
+            for placement in ("p-refresh-jobs-jobs", "p-enable-job-jobs",
+                              "p-disable-job-jobs", "p-run-job-jobs"):
+                self.assertFalse(widgets[placement].instate(["disabled"]), placement)
+            self.assertEqual(widgets["indicator:hermes_jobs_scheduler"].cget("text"), "Running")
+            self.assertEqual(str(widgets["indicator:hermes_jobs_scheduler"]
+                                 .cget("foreground")), window.palette.success)
+            self.assertEqual(widgets["indicator:hermes_jobs_overview"].cget("text"),
+                             "4 jobs · 1 enabled · 2 disabled · 1 completed")
+            self.assertIn("Morning digest [Enabled]",
+                          widgets["indicator:hermes_jobs_list"].cget("text"))
+            self.assertIn("Backup cleanup",
+                          widgets["indicator:hermes_jobs_errors"].cget("text"))
+            canvas = window.catalog_canvases[key]
+            bbox = canvas.bbox("all")
+            self.assertIsNotNone(bbox)
+            self.assertLessEqual(bbox[3] - bbox[1], canvas.winfo_height() - 16)
+            self.assertEqual(canvas.yview(), (0.0, 1.0))
+            self.root.geometry("780x300")
+            self.root.update()
+            smaller = canvas.bbox("all")
+            self.assertIsNotNone(smaller)
+            self.assertGreater(smaller[3] - smaller[1], canvas.winfo_height())
+            self.assertLess(canvas.yview()[1], 1.0)
+            canvas.yview_scroll(3, "units")
+            self.root.update()
+            self.assertGreater(canvas.yview()[0], 0.0)
+
+            personal = Panel("Jobs personal", "hermes", 1, (
+                Group("jobs", "Scheduled", (
+                    Control("overview", "Jobs overview", "indicator",
+                            "hermes_jobs_overview"),
+                    Control("scheduler", "Scheduler", "indicator",
+                            "hermes_jobs_scheduler"),
+                )),
+            )).validated()
+            target = self.dir / "jobs-personal.json"
+            save_panel(target, personal)
+            personal_key = window.open_panel(target)
+            window.refresh()
+            self.root.update()
+            view = window.personal_views[personal_key]
+            self.assertEqual(view.widgets["overview"].cget("text"),
+                             "4 jobs · 1 enabled · 2 disabled · 1 completed")
+            self.assertEqual(view.widgets["scheduler"].cget("text"), "Running")
+            self.assertEqual(str(view.widgets["scheduler"].cget("foreground")),
+                             window.palette.success)
 
 
 if __name__ == "__main__":

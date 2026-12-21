@@ -32,8 +32,8 @@ def main():
                     "Open MenuMenu / MenuMenu: Start Bridge to start the VS Code connection. "
                     "To reload, open Workspace & Appearance / Window."),
         Application("Hermes Agent", HermesAdapter(),
-                    "Local Hermes integration. Status, activity and usage/context metrics are read-only; "
-                    "the explicit model-selection actions confirm and verify persistent default changes "
+                    "Local Hermes integration with read-only status, activity and usage/context metrics. "
+                    "The explicit model-selection actions confirm and verify persistent default changes "
                     "for new sessions. Running sessions and the gateway are never restarted or switched."),
     )
     launch(args.panel, applications)

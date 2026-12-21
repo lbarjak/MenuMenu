@@ -1,14 +1,19 @@
-"""Hermes Agent adapter: activity/usage monitoring and explicit model selection.
+"""Hermes Agent adapter: status, activity, usage/context and scheduled jobs.
 
 The adapter never starts the gateway and never uses WebSocket RPC. Gateway state
 comes only from the read-only ``identify``, ``status`` and ``active-work``
 control-socket verbs; ``active-work`` is polled in a bounded daemon worker so
 snapshots stay non-blocking. Aggregate usage and context metrics come from the
 local Hermes session store opened read-only with schema guards and no content or
-credential reads, also in a bounded daemon worker. Model configuration reads use
-fixed allowlisted CLI probes; confirmed model-selection choices update only the
-persistent default in Hermes configuration on a background worker and verify the
-result. Running sessions are never switched, approved or interrupted.
+credential reads, also in a bounded daemon worker. Scheduled job overview,
+history, scheduler liveness and safe job metadata come from the local cron store
+read read-only; ignored free-form prompts/scripts/credentials never enter display
+values. Model configuration reads use fixed allowlisted CLI probes; confirmed
+model-selection choices update only the persistent default in Hermes
+configuration on a background worker and verify the result. Confirmed scheduled
+job choices run only fixed ``hermes cron resume|pause|run <job_id>`` subcommands
+on a bounded worker and verify the stored state. Running sessions are never
+switched, approved or interrupted.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ SNAPSHOT_TTL = 1.0
 ACTIVITY_CACHE_SECONDS = 1.0
 ACTIVITY_SOCKET_TIMEOUT = 1.0
 USAGE_CACHE_SECONDS = 2.0
+JOBS_CACHE_SECONDS = 2.0
 VERSION_CACHE_SECONDS = 300.0
 MODEL_CACHE_SECONDS = 300.0
 MAX_MESSAGE = 160
@@ -59,7 +65,13 @@ CHOOSE_ACTION = "hermes.chooseDefaultModel"
 FAVORITE_ACTION = "hermes.chooseFavoriteModel"
 ACTIVITY_ACTION = "hermes.refreshActivity"
 USAGE_ACTION = "hermes.refreshUsage"
-CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
+JOBS_ACTION = "hermes.refreshJobs"
+ENABLE_JOB_ACTION = "hermes.enableScheduledJob"
+DISABLE_JOB_ACTION = "hermes.disableScheduledJob"
+RUN_JOB_ACTION = "hermes.runScheduledJobNow"
+MODEL_CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
+JOB_CHOICE_ACTIONS = frozenset({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION, RUN_JOB_ACTION})
+CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS})
 
 MAX_INVENTORY_CHOICES = 2000
 MAX_INVENTORY_FILE_BYTES = 2 * 1024 * 1024
@@ -101,6 +113,26 @@ USAGE_STATE_IDS = (
     "hermes_usage_by_provider",
 )
 MAX_USAGE_TEXT = 120
+JOBS_ACTION_TIMEOUT = 15.0
+JOBS_RUN_TIMEOUT = 120.0
+MAX_JOBS_FILE_BYTES = 2 * 1024 * 1024
+MAX_JOB_CHOICES = 200
+MAX_JOB_NAME = 60
+MAX_JOBS_TEXT = 120
+MAX_JOBS_LIST = 3
+MAX_HISTORY_ITEMS = 3
+MAX_EXECUTION_ROWS = 20
+MAX_JOB_ID = 64
+JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+JOBS_STATE_IDS = (
+    "hermes_jobs_scheduler",
+    "hermes_jobs_overview",
+    "hermes_jobs_list",
+    "hermes_jobs_next",
+    "hermes_jobs_last",
+    "hermes_jobs_errors",
+    "hermes_jobs_history",
+)
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
 MODEL_PROBES = (
@@ -560,6 +592,555 @@ def _read_usage_database(path: Path) -> dict[str, str]:
             pass
 
 
+
+
+_JOB_SECRET_PATTERNS = (
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"(?i)\b(api[_-]?key|token|secret|password)\s*[=:]\s*\S+"),
+    re.compile(r"\blocal-[0-9a-fA-F]{8,}\b"),
+    re.compile(r"\b[0-9a-fA-F]{24,}\b"),
+    re.compile(r"(?i)\b(chat(?:[ _-]?id)?|session(?:[ _-]?key)?|user[_-]?id)"
+               r"\s*[:=#]?\s*[A-Za-z0-9:_.\-/]{4,}"),
+)
+
+
+def _safe_cli_text(value, limit: int = 80) -> str | None:
+    text = _clean_text(value, 500)
+    if not text:
+        return None
+    for pattern in _JOB_SECRET_PATTERNS:
+        text = pattern.sub(lambda match: (match.group(1) + "[redacted]")
+                           if match.groups() else "[redacted]", text)
+    return _clean_text(text, limit)
+
+
+def _parse_iso_epoch(value) -> float | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _format_epoch_local(epoch: float | None) -> str | None:
+    if epoch is None or not math.isfinite(epoch):
+        return None
+    try:
+        return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _format_epoch_short(epoch: float | None) -> str:
+    if epoch is None or not math.isfinite(epoch):
+        return "?"
+    try:
+        moment = datetime.fromtimestamp(epoch)
+        now = datetime.now()
+        if moment.date() == now.date():
+            return moment.strftime("%H:%M")
+        return moment.strftime("%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "?"
+
+
+def _cron_file_ok(path: Path) -> bool:
+    """Regular file owned by this user, not group/world-writable, in a private dir."""
+    try:
+        parent = path.parent.lstat()
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        return False
+    return not info.st_mode & 0o022
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _read_scheduler_status(cron_dir: Path, now: float) -> str:
+    heartbeat = cron_dir / "ticker_heartbeat"
+    if not _cron_file_ok(heartbeat):
+        return "Unavailable"
+    try:
+        raw = heartbeat.read_bytes()
+    except OSError:
+        return "Unavailable"
+    if len(raw) > 128:
+        return "Unavailable"
+    fields = raw.decode("utf-8", "replace").split()
+    try:
+        stamp = float(fields[0])
+        pid = int(fields[1]) if len(fields) >= 2 else 0
+    except (IndexError, ValueError):
+        return "Unavailable"
+    if not math.isfinite(stamp) or stamp <= 0:
+        return "Unavailable"
+    age = max(0.0, now - stamp)
+    if age > 200.0 or not _pid_alive(pid):
+        return "Stopped"
+    success = cron_dir / "ticker_last_success"
+    if not _cron_file_ok(success):
+        return "Stale"
+    try:
+        success_raw = success.read_bytes()
+        if len(success_raw) > 64:
+            return "Stale"
+        success_stamp = float(success_raw.decode("utf-8", "replace").split()[0])
+    except (IndexError, OSError, UnicodeError, ValueError):
+        return "Stale"
+    if not math.isfinite(success_stamp) or max(0.0, now - success_stamp) > 200.0:
+        return "Stale"
+    return "Running"
+
+
+def _job_status(job: dict) -> tuple[str, bool]:
+    stored = _clean_text(job.get("state"), 20) or ""
+    if stored == "completed":
+        return "Completed", True
+    if stored == "error":
+        return "Error", True
+    if job.get("enabled", True) is not True:
+        return "Disabled", False
+    return "Enabled", False
+
+
+def _format_job_schedule(job: dict) -> str:
+    schedule = job.get("schedule")
+    display = _safe_cli_text(job.get("schedule_display"), 60)
+    if display:
+        return display
+    if isinstance(schedule, dict):
+        kind = _clean_text(schedule.get("kind"), 16)
+        if kind == "interval":
+            minutes = _int_nonneg(schedule.get("minutes"))
+            if minutes is not None:
+                return f"every {minutes}m"
+        if kind == "cron":
+            expr = _safe_cli_text(schedule.get("expr"), 60)
+            return f"cron {expr}" if expr else "cron"
+        if kind == "once":
+            run_at = schedule.get("run_at")
+            epoch = _parse_iso_epoch(run_at)
+            when = _format_epoch_local(epoch) or _safe_cli_text(run_at, 40)
+            return f"once {when}" if when else "once"
+        for key in ("display", "value", "expr", "run_at"):
+            text = _safe_cli_text(schedule.get(key), 60)
+            if text:
+                return text
+    return "Unavailable"
+
+
+def _format_job_result(job: dict) -> str:
+    status = _safe_cli_text(job.get("last_status"), 32)
+    if status is None:
+        return "No runs recorded"
+    if status == "ok":
+        return "ok"
+    if status == "delivery_queued":
+        return "finished; delivery pending"
+    if status == "delivery_failed":
+        detail = _safe_cli_text(job.get("last_delivery_error"), 60)
+        return "delivery failed" + (f": {detail}" if detail else "")
+    if status == "cancelled":
+        return "cancelled"
+    detail = _safe_cli_text(job.get("last_error") or job.get("last_delivery_error"), 60)
+    if detail and detail.lower() in status.lower():
+        return status
+    return status + (f": {detail}" if detail else "")
+
+
+def _safe_job_record(job: dict) -> dict | None:
+    if not isinstance(job, dict):
+        return None
+    job_id = job.get("id")
+    if not isinstance(job_id, str) or len(job_id) > MAX_JOB_ID \
+            or not JOB_ID_PATTERN.fullmatch(job_id):
+        return None
+    name = _safe_cli_text(job.get("name"), MAX_JOB_NAME) or "(unnamed job)"
+    status, terminal = _job_status(job)
+    schedule = _format_job_schedule(job)
+    next_epoch = _parse_iso_epoch(job.get("next_run_at"))
+    last_epoch = _parse_iso_epoch(job.get("last_run_at"))
+    if status == "Disabled":
+        next_text = "Not scheduled"
+    elif status == "Completed":
+        next_text = "None"
+    else:
+        next_text = _format_epoch_local(next_epoch) or "Unavailable"
+    last_time = _format_epoch_local(last_epoch)
+    last_result = _format_job_result(job)
+    error_text = None
+    raw_status = _safe_cli_text(job.get("last_status"), 24)
+    if raw_status in {"error", "failed", "delivery_failed"} or status == "Error":
+        if raw_status == "delivery_failed":
+            error_text = _safe_cli_text(job.get("last_delivery_error"), 70) or "delivery failed"
+        else:
+            error_text = _safe_cli_text(job.get("last_error")
+                                        or job.get("last_delivery_error"), 70) or "last run failed"
+    last_part = ("last none" if last_result == "No runs recorded"
+                 else f"last {last_time or 'unknown'} · {last_result}")
+    detail = _safe_cli_text(
+        f"ID: {job_id} · {status} · {schedule} · next {next_text} · {last_part}", 195) or ""
+    return {
+        "id": job_id, "name": name, "status": status, "terminal": terminal,
+        "schedule": schedule, "next_epoch": next_epoch, "next_text": next_text,
+        "last_epoch": last_epoch, "last_time": last_time or "No runs recorded",
+        "last_result": last_result, "error": error_text, "detail": detail,
+    }
+
+
+def _read_jobs_raw(home: Path) -> tuple[bool, list[dict]]:
+    cron_dir = home / "cron"
+    try:
+        cron_dir.lstat()
+    except FileNotFoundError:
+        return True, []
+    except OSError:
+        return False, []
+    if not private_path(cron_dir, stat.S_ISDIR):
+        return False, []
+    jobs_path = cron_dir / "jobs.json"
+    try:
+        jobs_path.lstat()
+    except FileNotFoundError:
+        return True, []
+    except OSError:
+        return False, []
+    if not _cron_file_ok(jobs_path):
+        return False, []
+    try:
+        if jobs_path.lstat().st_size > MAX_JOBS_FILE_BYTES:
+            return False, []
+        raw = jobs_path.read_bytes()
+    except OSError:
+        return False, []
+    if len(raw) > MAX_JOBS_FILE_BYTES:
+        return False, []
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeError, ValueError, RecursionError):
+        return False, []
+    if isinstance(data, dict):
+        records = data.get("jobs")
+    else:
+        records = data
+    if not isinstance(records, list):
+        return False, []
+    return True, [item for item in records[:1000] if isinstance(item, dict)]
+
+
+def _read_execution_ledger(home: Path, now: float) -> dict:
+    cron_dir = home / "cron"
+    try:
+        cron_dir.lstat()
+    except FileNotFoundError:
+        return {"state": "empty", "rows": [], "incidents": []}
+    except OSError:
+        return {"state": "unavailable", "rows": [], "incidents": []}
+    if not private_path(cron_dir, stat.S_ISDIR):
+        return {"state": "unavailable", "rows": [], "incidents": []}
+    database = cron_dir / "executions.db"
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        return {"state": "empty", "rows": [], "incidents": []}
+    except OSError:
+        return {"state": "unavailable", "rows": [], "incidents": []}
+    if not _cron_file_ok(database):
+        return {"state": "unavailable", "rows": [], "incidents": []}
+    for suffix in ("-wal", "-shm"):
+        sidecar = cron_dir / f"executions.db{suffix}"
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return {"state": "unavailable", "rows": [], "incidents": []}
+        if not _cron_file_ok(sidecar):
+            return {"state": "unavailable", "rows": [], "incidents": []}
+    connection = None
+    try:
+        connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro",
+                                     uri=True, timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 500")
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "executions" not in tables:
+            return {"state": "unavailable", "rows": [], "incidents": []}
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(executions)")}
+        required = {"id", "job_id", "status", "claimed_at", "started_at",
+                    "finished_at", "error", "delivery_outcome"}
+        if not required <= columns:
+            return {"state": "unavailable", "rows": [], "incidents": []}
+        raw_rows = connection.execute(
+            "SELECT job_id, status, claimed_at, started_at, finished_at, error, "
+            "delivery_outcome FROM executions "
+            "ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT ?",
+            (MAX_EXECUTION_ROWS,)).fetchall()
+        rows = []
+        for row in raw_rows:
+            claim_epoch = _parse_iso_epoch(row["claimed_at"])
+            started_epoch = _parse_iso_epoch(row["started_at"])
+            finished_epoch = _parse_iso_epoch(row["finished_at"])
+            rows.append({
+                "job_id": _clean_text(row["job_id"], MAX_JOB_ID) or "",
+                "status": _safe_cli_text(row["status"], 24) or "unknown",
+                "claim_epoch": claim_epoch, "started_epoch": started_epoch,
+                "finished_epoch": finished_epoch,
+                "time": _format_epoch_local(finished_epoch or started_epoch or claim_epoch),
+                "short_time": _format_epoch_short(finished_epoch or started_epoch
+                                                    or claim_epoch),
+                "error": _safe_cli_text(row["error"], 90),
+                "delivery": _safe_cli_text(row["delivery_outcome"], 30),
+            })
+        incidents = []
+        if "cron_incidents" in tables:
+            incident_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(cron_incidents)")}
+            if {"id", "job_id", "state", "error", "failure_type"} <= incident_columns:
+                for row in connection.execute(
+                        "SELECT job_id, state, error, failure_type FROM cron_incidents "
+                        "WHERE state IN ('detected', 'alerted') ORDER BY id"):
+                    incidents.append({
+                        "job_id": _clean_text(row["job_id"], MAX_JOB_ID) or "",
+                        "state": _safe_cli_text(row["state"], 16) or "detected",
+                        "error": _safe_cli_text(row["error"], 80) or "failure recorded",
+                        "failure_type": _safe_cli_text(row["failure_type"], 24) or "unknown",
+                    })
+        return {"state": "ok", "rows": rows, "incidents": incidents}
+    except sqlite3.Error:
+        return {"state": "unavailable", "rows": [], "incidents": []}
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+
+def _limited_join(entries: list[str], limit: int) -> str:
+    for keep in range(len(entries), 0, -1):
+        extra = len(entries) - keep
+        text = "; ".join(entries[:keep])
+        if extra:
+            text += f"; +{extra} more"
+        if len(text) <= limit:
+            return _clean_text(text, limit) or ""
+    return _clean_text(entries[0], limit) or "" if entries else ""
+
+
+def _delivery_label(value: str | None) -> str:
+    return {
+        "delivered": "delivered",
+        "failed": "not delivered",
+        "queued": "delivery pending",
+        "not_configured": "no target",
+        "suppressed": "nothing sent",
+        "suppressed_acked": "notice withheld",
+    }.get(value or "", value or "unknown")
+
+
+def _empty_jobs_values() -> dict[str, str]:
+    return {
+        "hermes_jobs_scheduler": "Unavailable",
+        "hermes_jobs_overview": "No scheduled jobs",
+        "hermes_jobs_list": "No scheduled jobs",
+        "hermes_jobs_next": "None scheduled",
+        "hermes_jobs_last": "No executions recorded",
+        "hermes_jobs_errors": "No errors",
+        "hermes_jobs_history": "No executions recorded",
+    }
+
+
+def _read_jobs_store(home: Path, now: float) -> dict:
+    values = {key: "Unavailable" for key in JOBS_STATE_IDS}
+    result = {"values": values, "jobs": (), "available": False}
+    try:
+        home.lstat()
+    except OSError:
+        return result
+    if not private_path(home, stat.S_ISDIR):
+        return result
+    cron_dir = home / "cron"
+    try:
+        cron_dir.lstat()
+        cron_exists = True
+    except FileNotFoundError:
+        cron_exists = False
+    except OSError:
+        return result
+    if cron_exists and not private_path(cron_dir, stat.S_ISDIR):
+        return result
+    if cron_exists:
+        values["hermes_jobs_scheduler"] = _read_scheduler_status(cron_dir, now)
+    jobs_ok, raw_jobs = _read_jobs_raw(home)
+    if not jobs_ok:
+        return result
+    safe_jobs = []
+    for raw_job in raw_jobs:
+        safe = _safe_job_record(raw_job)
+        if safe is not None:
+            safe_jobs.append(safe)
+    ledger = _read_execution_ledger(home, now)
+    result["jobs"] = tuple(safe_jobs)
+    result["available"] = True
+    total = len(safe_jobs)
+    if total == 0:
+        values["hermes_jobs_overview"] = "No scheduled jobs"
+        values["hermes_jobs_list"] = "No scheduled jobs"
+        values["hermes_jobs_next"] = "None scheduled"
+        values["hermes_jobs_last"] = "No executions recorded"
+    else:
+        counts = {"Enabled": 0, "Disabled": 0, "Completed": 0, "Error": 0}
+        for job in safe_jobs:
+            counts[job["status"]] = counts.get(job["status"], 0) + 1
+        parts = [f"{total} job" + ("" if total == 1 else "s"),
+                 f"{counts['Enabled']} enabled", f"{counts['Disabled']} disabled"]
+        if counts["Completed"]:
+            parts.append(f"{counts['Completed']} completed")
+        if counts["Error"]:
+            parts.append(f"{counts['Error']} error")
+        values["hermes_jobs_overview"] = _clean_text(" · ".join(parts), MAX_JOBS_TEXT) or "Unavailable"
+        briefs = [
+            _clean_text(f"{job['name']} [{job['status']}] · {job['schedule']} · "
+                        f"next {job['next_text']}", 120) or job["name"]
+            for job in safe_jobs
+        ]
+        values["hermes_jobs_list"] = _limited_join(briefs[:MAX_JOBS_LIST]
+                                                   + ([f"+{len(briefs) - MAX_JOBS_LIST} more"]
+                                                      if len(briefs) > MAX_JOBS_LIST else []),
+                                                   MAX_JOBS_TEXT) or "Unavailable"
+        next_jobs = [job for job in safe_jobs
+                     if job["status"] == "Enabled" and job["next_epoch"] is not None]
+        if next_jobs:
+            earliest = min(next_jobs, key=lambda job: job["next_epoch"])
+            values["hermes_jobs_next"] = _clean_text(
+                f"{earliest['name']} · {earliest['next_text']}", MAX_JOBS_TEXT) or "Unavailable"
+        elif any(job["status"] == "Enabled" for job in safe_jobs):
+            values["hermes_jobs_next"] = "Unavailable"
+        else:
+            values["hermes_jobs_next"] = "None scheduled"
+        last_jobs = [job for job in safe_jobs if job["last_epoch"] is not None]
+        if last_jobs:
+            latest = max(last_jobs, key=lambda job: job["last_epoch"])
+            values["hermes_jobs_last"] = _clean_text(
+                f"{latest['name']} · {latest['last_time']} · {latest['last_result']}",
+                MAX_JOBS_TEXT) or "Unavailable"
+        else:
+            values["hermes_jobs_last"] = "No executions recorded"
+    names = {job["id"]: job["name"] for job in safe_jobs}
+    if ledger["state"] == "unavailable":
+        values["hermes_jobs_history"] = "Unavailable"
+        values["hermes_jobs_errors"] = "Unavailable"
+    else:
+        rows = ledger["rows"]
+        if not rows:
+            values["hermes_jobs_history"] = "No executions recorded"
+        else:
+            delivery_short = {
+                "delivered": "delivered", "failed": "undelivered", "queued": "pending",
+                "not_configured": "no target", "suppressed": "silent",
+                "suppressed_acked": "silent",
+            }
+            entries = []
+            for row in rows[:MAX_HISTORY_ITEMS + 2]:
+                name = _clean_text(names.get(row["job_id"]) or (
+                    f"job {row['job_id'][:6]}" if row["job_id"] else "unknown job"), 28) \
+                    or "unknown job"
+                status_text = row["status"]
+                if status_text == "completed" and row["delivery"]:
+                    status_text += "/" + delivery_short.get(row["delivery"], row["delivery"])
+                elif row["error"] and status_text in {"failed", "unknown"}:
+                    status_text += f": {_clean_text(row['error'], 30) or ''}"
+                    status_text = status_text.rstrip(": ")
+                entries.append(_clean_text(
+                    f"{name} {status_text} @{row['short_time']}", 70) or name)
+            if len(rows) > len(entries):
+                entries.append(f"+{len(rows) - len(entries)} more")
+            values["hermes_jobs_history"] = _limited_join(entries, MAX_JOBS_TEXT) or "Unavailable"
+        job_errors = []
+        for job in safe_jobs:
+            if job["error"]:
+                job_errors.append(_clean_text(f"{job['name']}: {job['error']}", 90)
+                                  or job["name"])
+        incident_entries = []
+        incidents = ledger["incidents"]
+        for incident in incidents:
+            name = names.get(incident["job_id"]) or "unknown job"
+            detail = _clean_text(f"{name}: {incident['error']}", 90) or name
+            if detail not in job_errors and detail not in incident_entries:
+                incident_entries.append(detail)
+        recent_errors = []
+        for row in ledger["rows"]:
+            if row["status"] in {"failed", "unknown"}:
+                name = names.get(row["job_id"]) or (
+                    f"job {row['job_id'][:6]}" if row["job_id"] else "unknown job")
+                detail = _clean_text(
+                    f"{name}: {row['error'] or row['status']}", 90) or name
+                if detail not in job_errors and detail not in incident_entries \
+                        and detail not in recent_errors:
+                    recent_errors.append(detail)
+        prefix_parts = []
+        entries = []
+        if job_errors:
+            prefix_parts.append(f"{len(job_errors)} job error"
+                                + ("" if len(job_errors) == 1 else "s"))
+            entries.extend(job_errors)
+        if incidents:
+            prefix_parts.append(f"{len(incidents)} open incident"
+                                + ("" if len(incidents) == 1 else "s"))
+            entries.extend(incident_entries)
+        if not entries and recent_errors:
+            prefix_parts.append(f"{len(recent_errors)} recent failure"
+                                + ("" if len(recent_errors) == 1 else "s"))
+            entries.extend(recent_errors)
+        if not entries:
+            values["hermes_jobs_errors"] = "No errors"
+        else:
+            prefix = " · ".join(prefix_parts)
+            room = MAX_JOBS_TEXT - len(prefix) - 3
+            body = _limited_join(entries, max(20, room))
+            values["hermes_jobs_errors"] = _clean_text(
+                f"{prefix}: {body}" if body else prefix, MAX_JOBS_TEXT) or "Unavailable"
+    return result
+
+
+def _has_recent_job_execution(home: Path, job_id: str, started_epoch: float,
+                              now: float) -> bool:
+    ledger = _read_execution_ledger(home, now)
+    if ledger["state"] != "ok":
+        return False
+    for row in ledger["rows"]:
+        if row["job_id"] == job_id and row["claim_epoch"] is not None \
+                and row["claim_epoch"] >= started_epoch - 2.0:
+            return True
+    return False
+
+
 def _load_manifest():
     items = json.loads((Path(__file__).with_name("commands.json")).read_text(encoding="utf-8"))
     actions = []
@@ -588,13 +1169,13 @@ def _load_manifest():
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
-        elif transport in {"control", "model_config", "activity", "usage"}:
+        elif transport in {"control", "model_config", "activity", "usage", "jobs"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
-        elif transport == "choice":
+        elif transport in {"choice", "job_action"}:
             if kind != "choice" or argv:
-                raise ValueError(f"choice action {action_id} cannot carry argv.")
+                raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
         else:
             raise ValueError(f"Unknown transport for Hermes action {action_id}.")
@@ -611,15 +1192,24 @@ def _load_manifest():
             or argv_by_id.get(FAVORITE_ACTION) is not None
             or argv_by_id.get(ACTIVITY_ACTION) is not None
             or argv_by_id.get(USAGE_ACTION) is not None
+            or argv_by_id.get(JOBS_ACTION) is not None
+            or argv_by_id.get(ENABLE_JOB_ACTION) is not None
+            or argv_by_id.get(DISABLE_JOB_ACTION) is not None
+            or argv_by_id.get(RUN_JOB_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
             or transport_by_id.get(FAVORITE_ACTION) != "choice"
             or transport_by_id.get(ACTIVITY_ACTION) != "activity"
             or transport_by_id.get(USAGE_ACTION) != "usage"
+            or transport_by_id.get(JOBS_ACTION) != "jobs"
+            or transport_by_id.get(ENABLE_JOB_ACTION) != "job_action"
+            or transport_by_id.get(DISABLE_JOB_ACTION) != "job_action"
+            or transport_by_id.get(RUN_JOB_ACTION) != "job_action"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                                    CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION,
-                                   USAGE_ACTION}):
+                                   USAGE_ACTION, JOBS_ACTION, ENABLE_JOB_ACTION,
+                                   DISABLE_JOB_ACTION, RUN_JOB_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -675,6 +1265,28 @@ STATE_FIELDS = (
     StateField("hermes_compressions", "Compressions (session)"),
     StateField("hermes_usage_by_model", "Started today: by model"),
     StateField("hermes_usage_by_provider", "Started today: by provider"),
+    StateField("hermes_jobs_scheduler", "Scheduler status", (
+        ("Running", "success"), ("Stale", "warning"), ("Stopped", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_overview", "Scheduled jobs overview", (
+        ("No scheduled jobs", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_list", "Scheduled jobs", (
+        ("No scheduled jobs", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_next", "Next execution", (
+        ("None scheduled", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_last", "Last execution", (
+        ("No executions recorded", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_errors", "Errors", (
+        ("No errors", "success"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_jobs_history", "Execution history", (
+        ("No executions recorded", "muted"), ("Unavailable", "muted"),
+    )),
 )
 _STATE_FIELD_IDS = frozenset(field.id for field in STATE_FIELDS)
 if any(not set(action.related_state_fields) <= _STATE_FIELD_IDS for action in ACTIONS):
@@ -852,7 +1464,11 @@ class HermesAdapter:
                  activity_ttl: float = ACTIVITY_CACHE_SECONDS,
                  activity_timeout: float = ACTIVITY_SOCKET_TIMEOUT,
                  auto_refresh_usage: bool = True,
-                 usage_ttl: float = USAGE_CACHE_SECONDS):
+                 usage_ttl: float = USAGE_CACHE_SECONDS,
+                 auto_refresh_jobs: bool = True,
+                 jobs_ttl: float = JOBS_CACHE_SECONDS,
+                 job_command_timeout: float = JOBS_ACTION_TIMEOUT,
+                 job_run_timeout: float = JOBS_RUN_TIMEOUT):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.binary = str(binary) if binary is not None else None
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
@@ -868,6 +1484,10 @@ class HermesAdapter:
         self.activity_timeout = max(0.01, float(activity_timeout))
         self.auto_refresh_usage = bool(auto_refresh_usage)
         self.usage_ttl = max(0.0, float(usage_ttl))
+        self.auto_refresh_jobs = bool(auto_refresh_jobs)
+        self.jobs_ttl = max(0.0, float(jobs_ttl))
+        self.job_command_timeout = max(0.01, float(job_command_timeout))
+        self.job_run_timeout = max(0.01, float(job_run_timeout))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
@@ -886,6 +1506,18 @@ class HermesAdapter:
         self._usage_checked = float("-inf")
         self._usage_values = {}
         self._usage_notice_requested = False
+        self._jobs_lock = threading.Lock()
+        self._jobs_thread = None
+        self._jobs_loading = False
+        self._jobs_loaded = False
+        self._jobs_checked = float("-inf")
+        self._jobs_values = {}
+        self._jobs_catalog = ()
+        self._jobs_available = False
+        self._jobs_notice_requested = False
+        self._job_action_lock = threading.Lock()
+        self._job_action_thread = None
+        self._job_action_running = False
         self._version = None
         self._version_binary = None
         self._version_checked = float("-inf")
@@ -1186,6 +1818,72 @@ class HermesAdapter:
                             else "Usage and context unavailable.")
         self._checked = float("-inf")
 
+    # ── background scheduled-jobs polling (read-only local cron store) ──
+
+    def _jobs_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return {key: "Unavailable" for key in JOBS_STATE_IDS}
+        with self._jobs_lock:
+            if self._jobs_loaded:
+                return {key: self._jobs_values.get(key, "Unavailable")
+                        for key in JOBS_STATE_IDS}
+            if self._jobs_loading:
+                return {key: "Loading..." for key in JOBS_STATE_IDS}
+        return {key: "Not loaded" for key in JOBS_STATE_IDS}
+
+    def _start_jobs_refresh(self, *, force: bool = False, announce: bool = False) -> bool:
+        with self._jobs_lock:
+            if self._jobs_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._jobs_loaded and now - self._jobs_checked < self.jobs_ttl:
+                return False
+            self._jobs_loading = True
+            if announce:
+                self._jobs_notice_requested = True
+            thread = threading.Thread(target=self._jobs_worker,
+                                      name="menumenu-hermes-jobs", daemon=True)
+            self._jobs_thread = thread
+            thread.start()
+            return True
+
+    def _jobs_worker(self) -> None:
+        try:
+            state = _read_jobs_store(self._home(), time.time())
+        except Exception:
+            state = {"values": {key: "Unavailable" for key in JOBS_STATE_IDS},
+                     "jobs": (), "available": False}
+        announce = False
+        with self._jobs_lock:
+            self._jobs_values = {key: state["values"].get(key, "Unavailable")
+                                 for key in JOBS_STATE_IDS}
+            self._jobs_catalog = state["jobs"]
+            self._jobs_available = bool(state["available"])
+            self._jobs_loaded = True
+            self._jobs_loading = False
+            self._jobs_checked = time.monotonic()
+            if self._jobs_notice_requested:
+                self._jobs_notice_requested = False
+                announce = True
+        if announce:
+            self._notice = ("Scheduled jobs refreshed." if self._jobs_available
+                            else "Scheduled jobs unavailable.")
+        self._checked = float("-inf")
+
+    def _available_job_actions(self) -> set[str]:
+        with self._jobs_lock:
+            if self._job_action_running or not self._jobs_loaded or not self._jobs_available:
+                return set()
+            jobs = self._jobs_catalog
+        available = set()
+        if any(job["status"] == "Disabled" for job in jobs):
+            available.add(ENABLE_JOB_ACTION)
+        if any(job["status"] == "Enabled" for job in jobs):
+            available.add(DISABLE_JOB_ACTION)
+        if any(job["status"] == "Enabled" for job in jobs):
+            available.add(RUN_JOB_ACTION)
+        return available
+
     # ── allowlisted CLI probes ───────────────────────────────────────────
 
     def _run_version_check(self, binary: str) -> str | None:
@@ -1467,8 +2165,34 @@ class HermesAdapter:
         add(current_provider, current_default)
         return tuple(choices)
 
+    def _job_choices(self, action_id: str) -> tuple[Choice, ...]:
+        with self._jobs_lock:
+            if self._job_action_running or not self._jobs_loaded or not self._jobs_available:
+                return ()
+            jobs = self._jobs_catalog
+        choices = []
+        for job in jobs:
+            status = job["status"]
+            if action_id == ENABLE_JOB_ACTION and status != "Disabled":
+                continue
+            if action_id == DISABLE_JOB_ACTION and status != "Enabled":
+                continue
+            if action_id == RUN_JOB_ACTION and status != "Enabled":
+                continue
+            if len(choices) >= MAX_JOB_CHOICES:
+                break
+            detail = job["detail"]
+            if action_id == RUN_JOB_ACTION:
+                detail = _clean_text("Run now may start immediately (scripts or inference). "
+                                     + detail, 200) or detail
+            label = _clean_text(f"{job['name']} [{status}]", 80) or job["id"]
+            choices.append(Choice(job["id"], label, detail, ""))
+        return tuple(choices)
+
     def choices(self, action_id: str) -> tuple[Choice, ...]:
-        if action_id not in CHOICE_ACTIONS:
+        if action_id in JOB_CHOICE_ACTIONS:
+            return self._job_choices(action_id)
+        if action_id not in MODEL_CHOICE_ACTIONS:
             return ()
         return self._inventory_choices()
 
@@ -1625,8 +2349,126 @@ class HermesAdapter:
             self._notice = notice
         self._checked = float("-inf")
 
+    def _verify_job_action(self, job_id: str, action_id: str,
+                           started_epoch: float) -> bool:
+        ok, records = _read_jobs_raw(self._home())
+        if not ok:
+            return False
+        job = next((item for item in records if item.get("id") == job_id), None)
+        if job is None:
+            return False
+        status, _terminal = _job_status(job)
+        if action_id == ENABLE_JOB_ACTION:
+            return status == "Enabled"
+        if action_id == DISABLE_JOB_ACTION:
+            return status == "Disabled"
+        if action_id == RUN_JOB_ACTION:
+            for key in ("last_run_at", "manual_run_at"):
+                stamp = _parse_iso_epoch(job.get(key))
+                if stamp is not None and stamp >= started_epoch - 2.0:
+                    return True
+            next_stamp = _parse_iso_epoch(job.get("next_run_at"))
+            if (next_stamp is not None and next_stamp >= started_epoch - 2.0
+                    and next_stamp <= started_epoch + 60.0):
+                return True
+            return _has_recent_job_execution(self._home(), job_id, started_epoch,
+                                             time.time())
+        return False
+
+    def _job_action_worker(self, binary: str, action_id: str, job_id: str,
+                           name: str, started_epoch: float) -> None:
+        verb = {ENABLE_JOB_ACTION: "resume", DISABLE_JOB_ACTION: "pause",
+                RUN_JOB_ACTION: "run"}[action_id]
+        timeout = (self.job_run_timeout if action_id == RUN_JOB_ACTION
+                   else self.job_command_timeout)
+        result_word = {ENABLE_JOB_ACTION: "enabled", DISABLE_JOB_ACTION: "disabled",
+                       RUN_JOB_ACTION: "run triggered"}[action_id]
+        notice = None
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "cron", verb, job_id], timeout, self.output_limit)
+        except TimeoutError:
+            notice = _message("Scheduled job action failed: Hermes CLI timed out; "
+                              "state could not be verified.")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            notice = _message("Scheduled job action failed: Hermes CLI could not be run.")
+        else:
+            verified = self._verify_job_action(job_id, action_id, started_epoch)
+            if verified and code == 0:
+                notice = _message(f"Scheduled job {result_word} and verified: {name}.")
+            elif verified:
+                notice = _message(f"Scheduled job {result_word} and verified, but Hermes CLI "
+                                  "reported an error; see last execution/errors.")
+            elif code != 0:
+                notice = _message("Scheduled job action failed: Hermes CLI returned an error.")
+            else:
+                notice = _message("Scheduled job action result could not be verified; "
+                                  "check Hermes scheduled jobs manually.")
+        try:
+            state = _read_jobs_store(self._home(), time.time())
+        except Exception:
+            state = {"values": {key: "Unavailable" for key in JOBS_STATE_IDS},
+                     "jobs": (), "available": False}
+        with self._jobs_lock:
+            self._jobs_values = {key: state["values"].get(key, "Unavailable")
+                                 for key in JOBS_STATE_IDS}
+            self._jobs_catalog = state["jobs"]
+            self._jobs_available = bool(state["available"])
+            self._jobs_loaded = True
+            self._jobs_loading = False
+            self._jobs_checked = time.monotonic()
+        with self._job_action_lock:
+            self._job_action_running = False
+            self._notice = notice
+        self._checked = float("-inf")
+
+    def _invoke_job_choice(self, action_id: str, choice_id: str) -> Result:
+        if not isinstance(choice_id, str) or len(choice_id) > MAX_JOB_ID \
+                or not JOB_ID_PATTERN.fullmatch(choice_id):
+            return Result(False, "Invalid scheduled job selection.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable.")
+        with self._jobs_lock:
+            loaded = self._jobs_loaded
+            available = self._jobs_available
+            jobs = self._jobs_catalog
+        if not loaded:
+            return Result(False, "Scheduled jobs are still loading; try again.")
+        if not available:
+            return Result(False, "Scheduled jobs are unavailable.")
+        job = next((item for item in jobs if item["id"] == choice_id), None)
+        if job is None:
+            return Result(False, "Scheduled job was not found.")
+        status = job["status"]
+        if action_id == ENABLE_JOB_ACTION and status != "Disabled":
+            return Result(False, "Only disabled jobs can be enabled.")
+        if action_id == DISABLE_JOB_ACTION and status != "Enabled":
+            return Result(False, "Only enabled jobs can be disabled.")
+        if action_id == RUN_JOB_ACTION and status != "Enabled":
+            return Result(False, "Only enabled jobs can be run now; enable the job first.")
+        with self._job_action_lock:
+            if self._job_action_running:
+                return Result(False, "A scheduled job action is already in progress.")
+            self._job_action_running = True
+            verb_text = {ENABLE_JOB_ACTION: "Enabling",
+                         DISABLE_JOB_ACTION: "Disabling",
+                         RUN_JOB_ACTION: "Triggering run for"}[action_id]
+            self._notice = _message(f"{verb_text} scheduled job {job['name']} and verifying...")
+            notice = self._notice
+            thread = threading.Thread(
+                target=self._job_action_worker,
+                args=(binary, action_id, choice_id, job["name"], time.time()),
+                name="menumenu-hermes-job-action", daemon=True)
+            self._job_action_thread = thread
+            thread.start()
+        self._checked = float("-inf")
+        return Result(True, notice)
+
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
-        if action_id not in CHOICE_ACTIONS:
+        if action_id in JOB_CHOICE_ACTIONS:
+            return self._invoke_job_choice(action_id, choice_id)
+        if action_id not in MODEL_CHOICE_ACTIONS:
             return Result(False, "Unknown Hermes choice action.")
         binary = self._resolve_binary()
         if binary is None:
@@ -1662,6 +2504,28 @@ class HermesAdapter:
                 and database is not None:
             self._start_usage_refresh(database)
         usage_values = self._usage_display_values(database is not None)
+        home_private = private_path(self._home(), stat.S_ISDIR)
+        cron_present = False
+        if home_private:
+            try:
+                (self._home() / "cron").lstat()
+                cron_present = True
+            except OSError:
+                cron_present = False
+        if (gateway is not None or binary is not None) and self.auto_refresh_jobs \
+                and home_private:
+            if cron_present:
+                self._start_jobs_refresh()
+            else:
+                with self._jobs_lock:
+                    if not self._jobs_loading:
+                        self._jobs_values = _empty_jobs_values()
+                        self._jobs_catalog = ()
+                        self._jobs_available = True
+                        self._jobs_loaded = True
+                        self._jobs_checked = now
+        jobs_values = self._jobs_display_values(home_private)
+        job_actions = self._available_job_actions() if binary else set()
         model_values = self._model_display_values(binary)
         if gateway is not None:
             if self.auto_refresh_activity and self._gateway_endpoint is not None:
@@ -1685,12 +2549,16 @@ class HermesAdapter:
                 **activity_values,
                 **usage_values,
                 **model_values,
+                **jobs_values,
             }
             enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
             if database is not None:
                 enabled.add(USAGE_ACTION)
+            if home_private:
+                enabled.add(JOBS_ACTION)
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
+                enabled.update(job_actions)
             return Snapshot(True, frozenset(enabled), values,
                             f"Connected — gateway {gateway['label'].lower()}",
                             notice=self._notice)
@@ -1708,11 +2576,15 @@ class HermesAdapter:
                 **activity_values,
                 **usage_values,
                 **model_values,
+                **jobs_values,
             }
             enabled = {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                        CHOOSE_ACTION, FAVORITE_ACTION}
             if database is not None:
                 enabled.add(USAGE_ACTION)
+            if home_private:
+                enabled.add(JOBS_ACTION)
+            enabled.update(job_actions)
             return Snapshot(True, frozenset(enabled), values,
                             "Hermes CLI available — gateway offline", notice=self._notice)
         return Snapshot(False, frozenset(), {}, None, notice=self._notice)
@@ -1782,6 +2654,18 @@ class HermesAdapter:
             if self._usage_loading:
                 return Result(True, "Usage refresh is already running.")
             return Result(False, "Usage data is unavailable.")
+        if action_id == JOBS_ACTION:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Scheduled jobs are unavailable.")
+            started = self._start_jobs_refresh(force=True, announce=True)
+            self._checked = float("-inf")
+            if started:
+                self._notice = "Refreshing scheduled jobs..."
+                return Result(True, self._notice)
+            if self._jobs_loading:
+                return Result(True, "Scheduled jobs refresh is already running.")
+            return Result(False, "Scheduled jobs are unavailable.")
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")
