@@ -1,0 +1,26 @@
+"""Task-oriented default taxonomy for the declared Hermes read-only actions.
+
+Presentation data only: every placement refers to an action ID in commands.json.
+"""
+
+_CATEGORIES = [
+    ("hermes-status", "Status", None),
+    ("hermes-gateway", "Gateway", None),
+    ("hermes-diagnostics", "Diagnostics", None),
+]
+
+_PLACEMENTS = [
+    ("p-check-version-status", "hermes-status", "hermes.checkVersion"),
+    ("p-check-version-diagnostics", "hermes-diagnostics", "hermes.checkVersion"),
+    ("p-refresh-status-status", "hermes-status", "hermes.refreshStatus"),
+    ("p-refresh-status-gateway", "hermes-gateway", "hermes.refreshStatus"),
+]
+
+HERMES_TAXONOMY = {
+    "schema": "menumenu_taxonomy_v1",
+    "adapter_id": "hermes",
+    "categories": [{"id": cid, "label": label, "parent_id": parent}
+                   for cid, label, parent in _CATEGORIES],
+    "placements": [{"id": pid, "category_id": category, "action_id": action}
+                   for pid, category, action in _PLACEMENTS],
+}

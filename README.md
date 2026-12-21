@@ -77,6 +77,10 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 
 The sibling module [menumenu_vscode](menumenu_vscode/README.md) includes an experimental local bridge extension and a catalog of 17 built-in commands, a bridge-start action, and 13 curated SSH-related commands. Open a VS Code development host, then select **Visual Studio Code → MenuMenu / Connection → MenuMenu: Start Bridge** to start the connection. Native commands use task-oriented categories such as Terminal and Workspace & Appearance. Remote SSH commands are under Networking → SSH. The simulator remains independent and works without VS Code.
 
+## Second external integration: Hermes Agent (read-only)
+
+The sibling module [menumenu_hermes](menumenu_hermes/README.md) adds an experimental, read-only local integration for the installed Hermes Agent. It appears as a separate **Hermes Agent** application and exposes four indicators (Hermes version, profile, gateway status and active agent count) plus two actions (**Refresh gateway status** and **Check Hermes version**). Gateway status comes from the local Hermes control socket's read-only `identify`/`status` verbs; the version check runs only the fixed `hermes --version` command without a shell. The default taxonomy places the actions under Status, Gateway and Diagnostics, and the catalog, search, personal panels and skins work as usual. The catalog stays visible when Hermes is unavailable, and the CLI actions remain usable while the Hermes gateway is offline. No session tickets, WebSocket RPC, gateway mutations or arbitrary command execution are used. See the [HERMES-001 assessment](docs/assessments/HERMES-001.md) for the interface findings behind this adapter.
+
 ## Next steps
 
 1. Continue real-desktop usability testing, especially on a dedicated second monitor.

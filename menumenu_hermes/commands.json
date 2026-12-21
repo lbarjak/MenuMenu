@@ -1,0 +1,20 @@
+[
+  {
+    "id": "hermes.refreshStatus",
+    "label": "Refresh gateway status",
+    "category": ["Hermes Agent", "Gateway"],
+    "note": "Queries the local Hermes control socket. Read-only: it never starts, stops or reconfigures the gateway.",
+    "related_actions": ["hermes.checkVersion"],
+    "transport": "control",
+    "argv": []
+  },
+  {
+    "id": "hermes.checkVersion",
+    "label": "Check Hermes version",
+    "category": ["Hermes Agent", "Status"],
+    "note": "Runs the installed Hermes CLI with --version. Read-only, and available while the gateway is offline.",
+    "related_actions": ["hermes.refreshStatus"],
+    "transport": "cli",
+    "argv": ["--version"]
+  }
+]

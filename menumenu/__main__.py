@@ -25,10 +25,17 @@ def main():
         return 0
     from menumenu.ui import launch
     from menumenu.adapter import Application
+    from menumenu_hermes.adapter import HermesAdapter
     from menumenu_vscode.adapter import VSCodeAdapter
-    applications = (Application("Visual Studio Code", VSCodeAdapter(),
-                                "Open MenuMenu / MenuMenu: Start Bridge to start the VS Code connection. "
-                                "To reload, open Workspace & Appearance / Window."),)
+    applications = (
+        Application("Visual Studio Code", VSCodeAdapter(),
+                    "Open MenuMenu / MenuMenu: Start Bridge to start the VS Code connection. "
+                    "To reload, open Workspace & Appearance / Window."),
+        Application("Hermes Agent", HermesAdapter(),
+                    "Read-only local Hermes integration. It reads the Hermes control socket for status "
+                    "and runs only the allowlisted Hermes CLI version check; the gateway is never "
+                    "started, stopped or reconfigured."),
+    )
     launch(args.panel, applications)
     return 0
 
