@@ -1,8 +1,9 @@
-# MenuMenu 0.3.0 release notes — draft release candidate
+# MenuMenu 0.3.0 release notes
 
-**Status: release candidate, not published and not production-ready.** These notes are a draft
-for the upcoming 0.3.0 release. Until publication, use the verified release-candidate branch or
-artifact provided by the maintainer; no release tag or public package has been created yet.
+**MenuMenu 0.3.0 is published as an experimental desktop prototype, not a production-ready
+product.** Download the release from the [GitHub Release v0.3.0](https://github.com/lbarjak/MenuMenu/releases/tag/v0.3.0):
+[VS Code bridge VSIX](https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix) ·
+[SHA-256 checksum](https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix.sha256).
 
 MenuMenu 0.3.0 expands the independent desktop control panel from a VS Code-focused prototype
 into a multi-application workspace. Visual Studio Code and Hermes Agent are now equal, optional
@@ -77,9 +78,9 @@ search and Midnight/Daylight skins — works without either external application
 - New [installation, upgrade and troubleshooting documentation](INSTALL.md) covers clean Linux
   setup, running without external applications, bridge installation and activation, optional
   Hermes integration, 0.2.0 upgrades, existing 0.2.0 bridge compatibility and known limitations.
-- Desktop and VS Code bridge release-candidate metadata are aligned at version 0.3.0. The
-  published 0.2.0 bridge remains compatible with the 0.3.0 desktop candidate; installing the
-  0.3.0 bridge is recommended for matching versions and the corrected Toggle Terminal note.
+- Desktop and VS Code bridge metadata are aligned at version 0.3.0. The published 0.2.0 bridge
+  remains compatible with the 0.3.0 desktop release; installing the 0.3.0 bridge is recommended
+  for matching versions and the corrected Toggle Terminal note.
 
 ## Upgrade notes
 
@@ -89,10 +90,9 @@ search and Midnight/Daylight skins — works without either external application
   no mutation of existing panel, preference or taxonomy files.
 - Legacy Hermes development preferences are preserved separately; migration is safe and deferred
   when inventories are incomplete. See [Installation, upgrade and troubleshooting](INSTALL.md#upgrade-from-020-and-preference-preservation).
-- Existing VS Code bridge 0.2.0 installations continue to work with the 0.3.0 release candidate.
-  For the matching release-candidate version, install `menumenu-bridge-0.3.0.vsix`, reload VS
-  Code and start the bridge again. Do not publish the changed bridge package under version
-  0.2.0.
+- Existing VS Code bridge 0.2.0 installations continue to work with MenuMenu 0.3.0. For the
+  matching 0.3.0 version, install `menumenu-bridge-0.3.0.vsix`, reload VS Code and start the
+  bridge again. The 0.2.0 and 0.3.0 bridge packages are distinct releases.
 - Back up `~/.config/menumenu/` (or `$XDG_CONFIG_HOME/menumenu/`) before upgrading if you want an
   easy rollback; downgrading a modified 0.3.0 preference file to 0.2.0 is not a supported
   migration target.
@@ -112,7 +112,7 @@ full instructions.
 
 ## Known limitations
 
-- 0.3.0 is a release candidate and experimental desktop prototype, not production-ready.
+- 0.3.0 is an experimental desktop prototype release, not production-ready.
 - VS Code support remains a curated local bridge (17 built-in commands, bridge-start action and
   13 SSH references), not automatic discovery of extension commands; one active bridge window is
   supported at a time.

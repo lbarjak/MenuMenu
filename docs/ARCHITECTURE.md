@@ -1,6 +1,6 @@
 # Architecture — prototype milestones
 
-MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. The 0.3.0 release candidate includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md), [visual skins](VISUAL_SKINS.md), and optional Visual Studio Code and Hermes Agent sibling integrations.
+MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. Version 0.3.0 includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md), [visual skins](VISUAL_SKINS.md), and optional Visual Studio Code and Hermes Agent sibling integrations.
 
 ## Separation of concerns
 
@@ -117,7 +117,7 @@ The visual appearance must be replaceable without changing panel documents, adap
 - Store the selected skin as an application preference separate from panel files. Provide a safe default and fall back to it if a skin cannot be loaded or validated.
 - Allow future renderers to implement the same visual token semantics without depending on Tk-specific style names. The exact skin format, editor, and selection UI will be designed later.
 
-The 0.2.0 baseline and 0.3.0 release candidate implement built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
+The 0.2.0 baseline and 0.3.0 release implement built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
 
 ## Prior art
 

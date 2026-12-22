@@ -1,8 +1,9 @@
-# Installation, upgrade and troubleshooting (0.3.0 release candidate)
+# Installation, upgrade and troubleshooting (0.3.0 release)
 
-MenuMenu 0.3.0 is an unpublished release candidate, not a production release. The core is an
-independent Linux desktop application with no third-party Python dependencies; both Visual
-Studio Code and Hermes Agent are optional external integrations.
+MenuMenu 0.3.0 is a published release of the experimental desktop prototype, not a
+production-ready product. The core is an independent Linux desktop application with no
+third-party Python dependencies; both Visual Studio Code and Hermes Agent are optional external
+integrations.
 
 ## Linux prerequisites and installation
 
@@ -27,7 +28,7 @@ python -m menumenu
 
 No third-party Python package is needed in that environment. `python3-venv` is only required if
 you choose to create a virtual environment; `git` is only required for a checkout. The 0.3.0
-release candidate was verified in an isolated clean virtual environment with Python 3.14.4 and
+release was verified in an isolated clean virtual environment with Python 3.14.4 and
 Tcl/Tk 8.6, and in the existing developer environment with Python 3.14.9 and Tcl/Tk 9.0.
 
 ### First run and headless operation
@@ -42,7 +43,7 @@ Tcl/Tk 8.6, and in the existing developer environment with Python 3.14.9 and Tcl
   **☰ → View → Edit command catalog…** to edit the task catalog. See
   [Personal panels](PERSONAL_PANELS.md), [Visual skins](VISUAL_SKINS.md), and
   [Task-oriented command catalog](TASK_CATALOG.md).
-- `--version` prints the release-candidate version, `0.3.0`, without opening a window.
+- `--version` prints the release version, `0.3.0`, without opening a window.
 
 ### Storage and defaults
 
@@ -81,14 +82,14 @@ XDG runtime directory shared by the same Linux user and session. See the
 [VS Code integration guide](../menumenu_vscode/README.md) for bridge scope, SSH commands, target
 identity, and development-host details.
 
-The release-candidate bridge package is **MenuMenu Bridge 0.3.0**
+The 0.3.0 bridge package is **MenuMenu Bridge 0.3.0**
 (`menumenu.menumenu-bridge`). The desktop application and bridge share the 0.3.0 version for the
-release candidate. No Marketplace account or VS Code development host is required to install a
-locally obtained VSIX.
+release. No Marketplace account or VS Code development host is required to install a locally
+obtained VSIX.
 
-1. Obtain `menumenu-bridge-0.3.0.vsix` and `menumenu-bridge-0.3.0.vsix.sha256` from the verified
-   release-candidate build artifacts, or build them from source (below). Do not install an
-   unverified VSIX from an untrusted source.
+1. Download `menumenu-bridge-0.3.0.vsix` and `menumenu-bridge-0.3.0.vsix.sha256` from the
+   [GitHub Release v0.3.0](https://github.com/lbarjak/MenuMenu/releases/tag/v0.3.0), or build
+   them from source (below). Do not install an unverified VSIX from an untrusted source.
 2. Verify the checksum and install the extension:
 
    ```bash
@@ -116,7 +117,7 @@ locally obtained VSIX.
    Reload or close VS Code after removal. Installing, upgrading, or removing the bridge does not
    delete MenuMenu panel files or preferences.
 
-### Build the candidate VSIX from source
+### Build the VSIX from source
 
 From the repository root on Linux, with Python 3, Node.js 22+, and npm available (npm registry
 access is needed for the pinned packaging tool):
@@ -134,14 +135,13 @@ existing `v0.2.0` git tag is unchanged.
 ### Existing 0.2.0 bridge compatibility
 
 The published MenuMenu Bridge 0.2.0 remains protocol-version-1 compatible with the MenuMenu
-0.3.0 desktop release candidate. Discovery, activation, command execution, graceful shutdown,
-and stale-target rejection were verified with both the published 0.2.0 VSIX and the current
-0.3.0 package in isolated VS Code 1.150.0 environments. Upgrading an existing 0.2.0 bridge is
-therefore **not required** for basic operation, but installing the 0.3.0 bridge is recommended
-for the matching release-candidate version and the corrected Toggle Terminal guidance note.
-VSIX-installed extensions are not updated automatically by the Marketplace; install the new
-VSIX, reload the VS Code window, and start the bridge again. The 0.2.0 and 0.3.0 artifacts must
-not be published under the same version number. See
+0.3.0 desktop release. Discovery, activation, command execution, graceful shutdown, and
+stale-target rejection were verified with both the published 0.2.0 VSIX and the 0.3.0 package in
+isolated VS Code 1.150.0 environments. Upgrading an existing 0.2.0 bridge is therefore **not
+required** for basic operation, but installing the 0.3.0 bridge is recommended for the matching
+version and the corrected Toggle Terminal guidance note. VSIX-installed extensions are not
+updated automatically by the Marketplace; install the new VSIX, reload the VS Code window, and
+start the bridge again. The 0.2.0 and 0.3.0 packages are distinct releases. See
 [RELEASE-0.3.0-D](reports/RELEASE-0.3.0-D.md) for the compatibility test evidence.
 
 ## Optional Hermes Agent integration
@@ -173,13 +173,13 @@ indicator/action reference, profile rules, privacy behavior, and fixture-based t
   start MCP servers during listing. A gateway protocol change is rejected conservatively rather
   than guessed.
 
-The integration is available in the release-candidate source tree; no production plugin
-discovery or transport layer is claimed.
+The integration is included in the 0.3.0 source tree; no production plugin discovery or
+transport layer is claimed.
 
 ## Upgrade from 0.2.0 and preference preservation
 
-Upgrade to the 0.3.0 release candidate with the same Linux user and configuration directory.
-There is no mandatory preference migration or hand editing.
+Upgrade to 0.3.0 with the same Linux user and configuration directory. There is no mandatory
+preference migration or hand editing.
 
 - **Panels and layouts are preserved.** Schema-version-1 `panel.json` and personal panels keep
   their titles, column counts, group order, control IDs/labels/kinds, and bindings. All v0.2.0
@@ -293,8 +293,8 @@ xvfb-run -a python3 -m unittest discover -s tests -v
 
 ## Known limitations and verification scope
 
-- MenuMenu 0.3.0 is a **release candidate and experimental desktop prototype**, not a
-  production-ready product. The release is not published or tagged yet.
+- MenuMenu 0.3.0 is an **experimental desktop prototype release**, not a production-ready
+  product. It is published through GitHub Release v0.3.0 and the annotated `v0.3.0` tag.
 - The 0.3.0 upgrade verification used the actual v0.2.0 git tag and isolated disposable
   configuration directories; it did not attempt a downgrade from 0.3.0 to 0.2.0 after new
   preferences were created.

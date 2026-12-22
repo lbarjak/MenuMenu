@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.3.0 — release candidate (unpublished)
+## 0.3.0 — 2026-12-22
 
-Release candidate; not a production release and not yet published. See the
-[draft release notes](docs/RELEASE_NOTES_0.3.0.md) for user-facing details and the
+Published release of the experimental desktop prototype; not a production-ready product. See
+the [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) for user-facing details and the
 [release verification reports](docs/reports/) for audit evidence.
 
 - Independent multi-application control panel: Visual Studio Code and Hermes Agent are equal,
@@ -22,15 +22,14 @@ Release candidate; not a production release and not yet published. See the
 - Serialized atomic preference writes, malformed/oversized preference protection, stricter
   profile model parsing, secret-shaped error/job redaction, and minimized display of private
   session/profile/configuration data.
-- Aligned desktop and VS Code bridge release-candidate version 0.3.0; existing published 0.2.0
-  bridge remains protocol-compatible. Fresh Midnight/Daylight screenshots and expanded
-  installation, upgrade and troubleshooting documentation.
+- Desktop and VS Code bridge versions aligned at 0.3.0; the published 0.2.0 bridge remains
+  protocol-compatible. Fresh Midnight/Daylight screenshots and expanded installation, upgrade
+  and troubleshooting documentation.
 - Automated Linux graphical and local IPC regression coverage expanded from the 0.2.0 baseline
-  to 309 tests in the release candidate.
+  to 309 tests in the 0.3.0 release.
 
 The panel document schema version 1 and VS Code bridge protocol version 1 are unchanged. The
-release remains a release candidate; tagging, publication and production support are not part
-of this changelog entry.
+0.3.0 release remains an experimental desktop prototype; production support is not claimed.
 
 ## 0.2.0 — 2026-12-19
 
