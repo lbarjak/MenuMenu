@@ -8,6 +8,22 @@ MenuMenu is an independent, configurable desktop control panel for multiple appl
 
 Visual Studio Code and Hermes Agent are equal, optional integrations. MenuMenu starts and remains fully usable with neither application installed. Switch between Midnight and Daylight skins at any time without restarting; the choice is stored in your UI preferences independently of panels.
 
+## Quick access
+
+**Start MenuMenu on Linux** from the folder you cloned or extracted. [First-time setup](docs/INSTALL.md#linux-prerequisites-and-installation)
+
+```bash
+python3 -m menumenu
+```
+
+**VS Code bridge (optional)** — [Download the 0.3.0 VSIX and checksum (ZIP)](https://github.com/lbarjak/MenuMenu/actions/runs/51032038003/artifacts/17535886208) · [Build from source](docs/INSTALL.md#build-the-candidate-vsix-from-source)
+
+1. Sign in to GitHub to download the ZIP. Extract it and [verify the checksum](docs/INSTALL.md#visual-studio-code-bridge).
+2. In VS Code, open **Extensions** (Ctrl+Shift+X) → **…** → **Install from VSIX…** and select `menumenu-bridge-0.3.0.vsix`.
+3. With one local VS Code window open, press **Ctrl+Shift+P** and run **MenuMenu: Start Bridge**.
+
+## Visual skins
+
 **Midnight — dark skin**
 
 ![MenuMenu Midnight skin — Hermes Control Room personal panel with demo data](assets/screenshots/menumenu-midnight-1000x800.png)
