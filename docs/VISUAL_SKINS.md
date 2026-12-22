@@ -33,11 +33,26 @@ pairs readable and ensure disabled states remain visibly distinct from enabled c
 
 ## Screenshots
 
-Actual UI captures from isolated virtual displays with illustrative demo content (no personal
-data) are stored under `assets/screenshots/`: dark/light × Home, VS Code catalog tree, personal
-panel (1400×850 and 900×600), and Designer/Live preview (1120×610). `assets/readme-hero.png` is
-a widescreen composition of the dark and light actual panel captures, explicitly labeled as
-actual MenuMenu UI captures.
+The README's stacked Midnight/Daylight screenshots are fresh 1000×800 captures from the actual
+running MenuMenu application, using identical populated content and layout in both skins with
+isolated, realistic, non-sensitive demonstration data:
+
+- Midnight — `assets/screenshots/menumenu-midnight-1000x800.png`
+- Daylight — `assets/screenshots/menumenu-daylight-1000x800.png`
+
+Both show the same **Hermes Control Room** personal panel (live status, usage/context
+metrics and context utilization) at the 1000×800 reference size. Additional 0.3.0 captures for
+the Hermes Agent dashboard and new-session dialog live in
+[menumenu_hermes/README.md](../menumenu_hermes/README.md); VS Code personal panel and catalog
+search captures live in [menumenu_vscode/README.md](../menumenu_vscode/README.md). Brand artwork
+used by About and the README lives under `menumenu/assets/branding/`: the reusable
+`menumenu-logo.svg` master, antialiased `menumenu-logo.png` and `@2x` variants, and the
+antialiased red theme dot (`theme-dot.svg`, `theme-dot.png`, `theme-dot@2x.png`).
+
+Legacy captures under `assets/screenshots/` (1400×850 / 900×600 / 1120×610 Home, catalog,
+panel, designer and editor views plus `assets/readme-hero.png`) were produced before the
+1000×800 README refresh and are retained only for historical reference; new documentation and
+README references should use the current 1000×800 pair.
 
 ## Limits
 

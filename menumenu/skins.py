@@ -22,6 +22,9 @@ class Palette:
     disabled: str
     input_bg: str
     danger: str
+    success: str = "#1b7f4b"
+    warning: str = "#b26a00"
+    info: str = "#0f6b63"
 
 
 LIGHT = Palette(
@@ -29,14 +32,16 @@ LIGHT = Palette(
     bg="#f1f3f6", surface="#ffffff", surface_alt="#e8ecf1",
     fg="#1c2430", muted="#5e6b7a", accent="#0f6b63", accent_fg="#ffffff",
     border="#d2d9e2", select="#d5ece8", hover="#e1f1ee", disabled="#98a3b0",
-    input_bg="#fbfcfd", danger="#b42318")
+    input_bg="#fbfcfd", danger="#b42318", success="#1b7f4b", warning="#b26a00",
+    info="#0f6b63")
 
 DARK = Palette(
     "dark", "Midnight", "dark",
     bg="#10151c", surface="#18202a", surface_alt="#202b38",
     fg="#e9f0f7", muted="#9fb0c1", accent="#54d6c7", accent_fg="#061417",
     border="#2e3d4e", select="#214a4d", hover="#273d47", disabled="#647383",
-    input_bg="#141b23", danger="#ff8a80")
+    input_bg="#141b23", danger="#ff8a80", success="#6fd08c", warning="#f0c36b",
+    info="#54d6c7")
 
 SKINS = {skin.id: skin for skin in (LIGHT, DARK)}
 DEFAULT_SKIN = "dark"
@@ -111,6 +116,15 @@ def configure(root, skin_id: str | None) -> Palette:
     style.configure("TPanedwindow", background=skin.bg)
     style.configure("TSeparator", background=skin.border)
     style.configure("TMenu", background=skin.surface, foreground=skin.fg)
+    style.configure("Meter.Horizontal.TProgressbar", background=skin.accent,
+                    troughcolor=skin.surface_alt, bordercolor=skin.border,
+                    lightcolor=skin.accent, darkcolor=skin.accent, thickness=6)
+    for name, color in (("Success", skin.success), ("Info", skin.info),
+                        ("Warning", skin.warning), ("Danger", skin.danger),
+                        ("Muted", skin.muted)):
+        style.configure(f"{name}.Meter.Horizontal.TProgressbar", background=color,
+                        troughcolor=skin.surface_alt, bordercolor=skin.border,
+                        lightcolor=color, darkcolor=color, thickness=6)
     return skin
 
 

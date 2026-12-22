@@ -2,10 +2,12 @@
 
 from menumenu.adapter import Action, Catalog, Result, Snapshot, StateField
 from menumenu.model import Control, Group, Panel
+import threading
 
 
 class Simulator:
     def __init__(self):
+        self._lock = threading.RLock()
         self.connected = True
         self.phase = "Idle"
         self.completed_runs = 0
@@ -21,21 +23,24 @@ class Simulator:
         ))
 
     def snapshot(self) -> Snapshot:
-        enabled = {"Idle": {"start"}, "Running": {"complete"}, "Completed": {"reset"}}[self.phase]
-        return Snapshot(self.connected, frozenset(enabled if self.connected else ()),
-                        {"phase": self.phase, "runs": str(self.completed_runs)} if self.connected else {})
+        with self._lock:
+            enabled = {"Idle": {"start"}, "Running": {"complete"}, "Completed": {"reset"}}[self.phase]
+            return Snapshot(self.connected, frozenset(enabled if self.connected else ()),
+                            {"phase": self.phase, "runs": str(self.completed_runs)}
+                            if self.connected else {})
 
     def invoke(self, action_id: str) -> Result:
-        if action_id not in self.snapshot().enabled:
-            return Result(False, "Action unavailable.")
-        if action_id == "start":
-            self.phase = "Running"
-        elif action_id == "complete":
-            self.phase = "Completed"
-            self.completed_runs += 1
-        elif action_id == "reset":
-            self.phase = "Idle"
-        return Result(True, f"Operation: {self.phase}")
+        with self._lock:
+            if action_id not in self.snapshot().enabled:
+                return Result(False, "Action unavailable.")
+            if action_id == "start":
+                self.phase = "Running"
+            elif action_id == "complete":
+                self.phase = "Completed"
+                self.completed_runs += 1
+            elif action_id == "reset":
+                self.phase = "Idle"
+            return Result(True, f"Operation: {self.phase}")
 
 
 def demo_panel() -> Panel:

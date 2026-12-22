@@ -1,14 +1,14 @@
 # Personal panels
 
 Personal panels are ordinary MenuMenu panel files bound to exactly one registered adapter
-(either **Simulator** or **Visual Studio Code**). The core does not contain VS Code-specific
-editor logic: each adapter supplies its own catalog of actions and state fields, and the
-designer binds controls only to declared catalog entries.
+(either **Simulator**, **Visual Studio Code**, or **Hermes Agent**). The core does not contain
+application-specific editor logic: each adapter supplies its own catalog of actions and state
+fields, and the designer binds controls only to declared catalog entries.
 
 ## Create a personal panel
 
 1. Open the Home page and choose **☰ → File → New personal panel…**.
-2. Select **Simulator** or **Visual Studio Code** in the adapter chooser.
+2. Select **Simulator**, **Visual Studio Code**, or **Hermes Agent** in the adapter chooser.
 3. A designer opens for a new panel bound to that adapter. Add groups and controls, then choose
    an action or indicator from the selected adapter's catalog in the control dialog.
 4. Use **Add group**, **Add control**, **Edit selected**, **Move up/down**, **Move to group**
