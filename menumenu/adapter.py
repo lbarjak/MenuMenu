@@ -45,6 +45,25 @@ class Choice:
 
 
 @dataclass(frozen=True)
+class ChoiceInventory:
+    """Availability-aware result for an optional choice inventory query.
+
+    Plain ``choices()`` preserves the normal dialog contract (a tuple of
+    choices, empty when nothing is currently offered). Adapters that can
+    distinguish an unavailable or incomplete inventory from a valid empty one
+    may also implement ``choice_inventory(action_id) -> ChoiceInventory``.
+    Migration treats an inventory as complete only when ``available`` and
+    ``complete`` are both true; an empty choices tuple with both flags true is
+    valid evidence of absence, while false flags make migration preserve
+    legacy data without guessing.
+    """
+
+    choices: tuple[Choice, ...] = ()
+    available: bool = True
+    complete: bool = True
+
+
+@dataclass(frozen=True)
 class FormField:
     """One field in an adapter-neutral form action."""
 
@@ -131,6 +150,7 @@ class Adapter(Protocol):
     def invoke(self, action_id: str) -> Result: ...
     # Optional choice-action capability (checked dynamically by the UI):
     #   def choices(self, action_id: str) -> tuple[Choice, ...]: ...
+    #   def choice_inventory(self, action_id: str) -> ChoiceInventory: ...
     #   def invoke_choice(self, action_id: str, choice_id: str) -> Result: ...
     # Optional form-action capability (checked dynamically by the UI):
     #   def form_spec(self, action_id: str) -> FormSpec: ...

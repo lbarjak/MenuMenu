@@ -15,6 +15,7 @@ from menumenu.storage import (load_favorite_choices, load_legacy_favorite_choice
                               migrate_legacy_favorite_choices,
                               save_favorite_choices, save_panel, save_skin_id)
 from menumenu_hermes.adapter import HermesAdapter
+from menumenu_hermes import resources as hermes_resources
 
 try:
     import tkinter as tk
@@ -580,6 +581,272 @@ class FavoriteUiTests(unittest.TestCase):
         adapter.calls.clear()
         self.invoke_with_dialog(window, "profile", select=None)
         self.assertEqual(adapter.calls, ["disable-tool", "choose-profile"])
+
+    def test_ui_hermes_real_inventory_unavailable_defers_and_recovers_ambiguous(self):
+        home = self.directory / "hermes-home"
+        home.mkdir(mode=0o700)
+        (home / "config.yaml").write_text(
+            "model:\n  default: model-one\n  provider: prov-one\n", encoding="utf-8")
+        (home / "config.yaml").chmod(0o600)
+        work = home / "profiles" / "work"
+        work.mkdir(parents=True, mode=0o700)
+        (work / "config.yaml").write_text(
+            "model:\n  default: model-two\n  provider: prov-two\n", encoding="utf-8")
+        (work / "config.yaml").chmod(0o600)
+        adapter = HermesAdapter(
+            home, binary=home / "missing", auto_refresh_models=False,
+            auto_refresh_activity=False, auto_refresh_usage=False,
+            auto_refresh_jobs=False, auto_refresh_profiles=False,
+            auto_refresh_skills=False, auto_refresh_tools=False,
+            auto_refresh_mcp=False, auto_refresh_sessions=False)
+        self.addCleanup(adapter.wait_for_background_workers)
+        adapter._profiles_worker()
+        adapter.snapshot = lambda: Snapshot(True, frozenset({"hermes.selectProfile"}), {})
+        panel = Panel("Hermes favorites", "hermes", 1, (
+            Group("g", "Choices", (
+                Control("profile", "Choose profile", "action", "hermes.selectProfile"),
+            )),
+        )).validated()
+        path = self.directory / "hermes-panel.json"
+        save_panel(path, panel)
+        prefs = self.directory / "hermes-prefs.json"
+        prefs.write_text(json.dumps({
+            "skin": "light",
+            "favorite_choices": {"hermes": [
+                {"id": "work", "label": "Work", "detail": "", "group": ""},
+            ]},
+        }), encoding="utf-8")
+        window = PanelWindow(self.root, path, prefs,
+                             applications=(Application("Hermes adapter", adapter),))
+        self.addCleanup(window.shutdown)
+        self.assertTrue(window.wait_for_status())
+        window.open_personal_panel()
+
+        # The real Hermes tools inventory is not loaded yet: its () must be
+        # treated as unavailable, not as evidence that "work" is absent.
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], [])
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(prefs, "hermes")],
+                         ["work"])
+        self.assertEqual(load_favorite_choices(prefs, "hermes", "profiles"), [])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+        # Recover the real Hermes tools inventory through its actual parser
+        # state transition. Both domains now offer "work" -> archive ambiguous.
+        tools_state = hermes_resources.parse_tools_output(
+            "Built-in toolsets\n✓ enabled work Work tools\n", "default")
+        self.assertTrue(tools_state["available"])
+        adapter._apply_tools_state(tools_state)
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], [])
+        self.assertEqual(load_favorite_choices(prefs, "hermes", "profiles"), [])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(prefs, "hermes")],
+                         ["work"])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+
+class HermesChoiceInventoryTests(unittest.TestCase):
+    ALL_CHOICE_ACTIONS = (
+        "hermes.chooseDefaultModel", "hermes.chooseFavoriteModel",
+        "hermes.enableScheduledJob", "hermes.disableScheduledJob",
+        "hermes.runScheduledJobNow", "hermes.selectSession", "hermes.resumeSession",
+        "hermes.selectProfile", "hermes.selectSkill", "hermes.enableSkill",
+        "hermes.disableSkill", "hermes.selectTool", "hermes.enableTool",
+        "hermes.disableTool", "hermes.selectMcpServer", "hermes.enableMcpServer",
+        "hermes.disableMcpServer",
+    )
+
+    def make_adapter(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name)
+        os.chmod(home, 0o700)
+        adapter = HermesAdapter(
+            home, binary=home / "missing", auto_refresh_models=False,
+            auto_refresh_activity=False, auto_refresh_usage=False,
+            auto_refresh_jobs=False, auto_refresh_profiles=False,
+            auto_refresh_skills=False, auto_refresh_tools=False,
+            auto_refresh_mcp=False, auto_refresh_sessions=False)
+        self.addCleanup(adapter.wait_for_background_workers)
+        return adapter, home
+
+    def test_all_hermes_choice_inventories_are_unavailable_before_loading(self):
+        adapter, _home = self.make_adapter()
+        for action_id in self.ALL_CHOICE_ACTIONS:
+            with self.subTest(action_id=action_id):
+                inventory = adapter.choice_inventory(action_id)
+                self.assertFalse(inventory.available)
+                self.assertFalse(inventory.complete)
+                self.assertEqual(inventory.choices, ())
+                # Existing normal dialog behavior for unavailable state stays ().
+                self.assertEqual(adapter.choices(action_id), ())
+
+    def test_tools_inventory_loading_unavailable_truncated_and_recovery(self):
+        adapter, _home = self.make_adapter()
+        state = hermes_resources.parse_tools_output(
+            "Built-in toolsets\n✓ enabled web Web search\n", "default")
+        self.assertTrue(state["available"])
+        adapter._apply_tools_state(state)
+        selected = adapter.choice_inventory("hermes.selectTool")
+        self.assertTrue(selected.available)
+        self.assertTrue(selected.complete)
+        self.assertEqual([choice.id for choice in selected.choices], ["web"])
+        self.assertEqual(selected.choices, adapter.choices("hermes.selectTool"))
+        # Enabled-only web means enableTool has a valid empty inventory, not
+        # an unavailable one; normal choices is still ().
+        empty = adapter.choice_inventory("hermes.enableTool")
+        self.assertTrue(empty.available)
+        self.assertTrue(empty.complete)
+        self.assertEqual(empty.choices, ())
+        self.assertEqual(adapter.choices("hermes.enableTool"), ())
+
+        with adapter._tools_lock:
+            adapter._tools_loading = True
+        loading = adapter.choice_inventory("hermes.selectTool")
+        self.assertFalse(loading.available)
+        self.assertFalse(loading.complete)
+        # Normal dialog behavior still exposes the previous cached choices.
+        self.assertEqual([choice.id for choice in loading.choices], ["web"])
+        self.assertEqual(adapter.choices("hermes.selectTool"), loading.choices)
+        with adapter._tools_lock:
+            adapter._tools_loading = False
+
+        adapter._apply_tools_state({"available": False, "rows": (), "values": {},
+                                    "truncated": False})
+        failed = adapter.choice_inventory("hermes.selectTool")
+        self.assertFalse(failed.available)
+        self.assertFalse(failed.complete)
+        self.assertEqual(failed.choices, ())
+
+        adapter._apply_tools_state(state)
+        recovered = adapter.choice_inventory("hermes.selectTool")
+        self.assertTrue(recovered.available)
+        self.assertTrue(recovered.complete)
+        self.assertEqual([choice.id for choice in recovered.choices], ["web"])
+
+        lines = ["Built-in toolsets"] + [
+            f"✓ enabled tool{i} Description" for i in range(hermes_resources.MAX_TOOLSETS + 2)
+        ]
+        truncated_state = hermes_resources.parse_tools_output("\n".join(lines), "default")
+        self.assertTrue(truncated_state["truncated"])
+        self.assertEqual(len(truncated_state["rows"]), hermes_resources.MAX_TOOLSETS)
+        adapter._apply_tools_state(truncated_state)
+        truncated = adapter.choice_inventory("hermes.selectTool")
+        self.assertTrue(truncated.available)
+        self.assertFalse(truncated.complete)
+        self.assertEqual(truncated.choices, adapter.choices("hermes.selectTool"))
+
+    def test_profiles_models_resources_sessions_and_jobs_inventory_states(self):
+        adapter, home = self.make_adapter()
+        (home / "config.yaml").write_text(
+            "model:\n  default: model-one\n  provider: prov-one\n", encoding="utf-8")
+        (home / "config.yaml").chmod(0o600)
+        work = home / "profiles" / "work"
+        work.mkdir(parents=True, mode=0o700)
+        (work / "config.yaml").write_text(
+            "model:\n  default: model-two\n  provider: prov-two\n", encoding="utf-8")
+        (work / "config.yaml").chmod(0o600)
+        adapter._profiles_worker()
+        profiles = adapter.choice_inventory("hermes.selectProfile")
+        self.assertTrue(profiles.available)
+        self.assertTrue(profiles.complete)
+        self.assertEqual({choice.id for choice in profiles.choices}, {"default", "work"})
+        with adapter._profiles_lock:
+            adapter._profiles_loading = True
+        loading_profiles = adapter.choice_inventory("hermes.selectProfile")
+        self.assertFalse(loading_profiles.available)
+        self.assertFalse(loading_profiles.complete)
+        self.assertEqual({choice.id for choice in loading_profiles.choices},
+                         {"default", "work"})
+        self.assertEqual(adapter.choices("hermes.selectProfile"), loading_profiles.choices)
+        with adapter._profiles_lock:
+            adapter._profiles_loading = False
+
+        # Model inventory needs loaded config probes and readable cache files.
+        with adapter._model_lock:
+            adapter._model_loaded = True
+            adapter._model_loading = False
+            adapter._model_values = {"hermes_default_model": "Not set",
+                                     "hermes_provider": "Not set"}
+        missing_cache = adapter.choice_inventory("hermes.chooseDefaultModel")
+        self.assertFalse(missing_cache.available)
+        self.assertFalse(missing_cache.complete)
+        cache = home / "cache"
+        cache.mkdir(mode=0o700)
+        for name in ("model_catalog.json", "provider_models_cache.json"):
+            path = (cache if name == "model_catalog.json" else home) / name
+            path.write_text("{}", encoding="utf-8")
+            path.chmod(0o600)
+        models = adapter.choice_inventory("hermes.chooseDefaultModel")
+        self.assertTrue(models.available)
+        self.assertTrue(models.complete)
+        self.assertEqual(models.choices, ())
+        (home / "provider_models_cache.json").unlink()
+        model_recovery = adapter.choice_inventory("hermes.chooseDefaultModel")
+        self.assertFalse(model_recovery.available)
+        self.assertFalse(model_recovery.complete)
+
+        adapter._apply_skills_state({"available": True, "rows": (),
+                                     "disabled_state": "unavailable",
+                                     "truncated": False, "values": {}})
+        skills_unknown = adapter.choice_inventory("hermes.selectSkill")
+        self.assertTrue(skills_unknown.available)
+        self.assertFalse(skills_unknown.complete)
+        adapter._apply_skills_state({"available": True, "rows": (),
+                                     "disabled_state": "ok",
+                                     "truncated": False, "values": {}})
+        skills_empty = adapter.choice_inventory("hermes.selectSkill")
+        self.assertTrue(skills_empty.available)
+        self.assertTrue(skills_empty.complete)
+        self.assertEqual(skills_empty.choices, ())
+        adapter._apply_mcp_state({"available": True, "rows": (), "truncated": True,
+                                  "values": {}})
+        mcp_truncated = adapter.choice_inventory("hermes.selectMcpServer")
+        self.assertTrue(mcp_truncated.available)
+        self.assertFalse(mcp_truncated.complete)
+
+        with adapter._sessions_lock:
+            adapter._sessions_loaded = True
+            adapter._sessions_available = True
+            adapter._sessions_loading = False
+            adapter._sessions_catalog = ()
+            adapter._sessions_total = 0
+            adapter._sessions_truncated = 0
+            adapter._sessions_active_state = "ok"
+            adapter._sessions_active_ids = set()
+        sessions_empty = adapter.choice_inventory("hermes.selectSession")
+        self.assertTrue(sessions_empty.available)
+        self.assertTrue(sessions_empty.complete)
+        self.assertEqual(sessions_empty.choices, ())
+        with adapter._sessions_lock:
+            adapter._sessions_total = 1
+        sessions_truncated = adapter.choice_inventory("hermes.selectSession")
+        self.assertTrue(sessions_truncated.available)
+        self.assertFalse(sessions_truncated.complete)
+        with patch("menumenu_hermes.adapter._read_active_sessions", return_value=("ok", {})):
+            with patch.object(adapter, "_resolve_terminal_info",
+                              return_value=("xterm", "xterm")):
+                resume_missing = adapter.choice_inventory("hermes.resumeSession")
+                self.assertTrue(resume_missing.available)
+                self.assertFalse(resume_missing.complete)
+
+        with adapter._jobs_lock:
+            adapter._jobs_loaded = True
+            adapter._jobs_available = True
+            adapter._jobs_loading = False
+            adapter._jobs_catalog = ()
+            adapter._jobs_total = 0
+            adapter._jobs_truncated = 0
+            adapter._jobs_invalid = 0
+        jobs_empty = adapter.choice_inventory("hermes.enableScheduledJob")
+        self.assertTrue(jobs_empty.available)
+        self.assertTrue(jobs_empty.complete)
+        self.assertEqual(jobs_empty.choices, ())
+        with adapter._jobs_lock:
+            adapter._jobs_truncated = 1
+        jobs_truncated = adapter.choice_inventory("hermes.enableScheduledJob")
+        self.assertTrue(jobs_truncated.available)
+        self.assertFalse(jobs_truncated.complete)
 
 
 class HermesFavoriteDomainTests(unittest.TestCase):

@@ -37,7 +37,8 @@ from functools import wraps
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from menumenu.adapter import Action, Catalog, Choice, Result, Snapshot, StateField
+from menumenu.adapter import (Action, Catalog, Choice, ChoiceInventory, Result, Snapshot,
+                              StateField)
 from menumenu_hermes import resources as _res
 from menumenu_hermes.taxonomy import HERMES_TAXONOMY
 
@@ -2899,6 +2900,8 @@ class HermesAdapter:
         self._skills_values = {}
         self._skills_catalog = ()
         self._skills_available = False
+        self._skills_truncated = False
+        self._skills_disabled_state = "unavailable"
         self._selected_skill_name = None
         self._tools_lock = threading.Lock()
         self._tools_thread = None
@@ -2908,6 +2911,7 @@ class HermesAdapter:
         self._tools_values = {}
         self._tools_catalog = ()
         self._tools_available = False
+        self._tools_truncated = False
         self._selected_tool_name = None
         self._mcp_lock = threading.Lock()
         self._mcp_thread = None
@@ -2917,6 +2921,7 @@ class HermesAdapter:
         self._mcp_values = {}
         self._mcp_catalog = ()
         self._mcp_available = False
+        self._mcp_truncated = False
         self._selected_mcp_name = None
         self._resource_action_lock = threading.Lock()
         self._resource_action_thread = None
@@ -3500,12 +3505,14 @@ class HermesAdapter:
                                  else "Profile data unavailable.", notice_token)
         self._checked = float("-inf")
 
-    def _session_choices(self) -> tuple[Choice, ...]:
+    def _session_inventory(self) -> ChoiceInventory:
         with self._sessions_lock:
             if not self._sessions_loaded or not self._sessions_available:
-                return ()
-            catalog = self._sessions_catalog
+                return ChoiceInventory((), False, False)
+            loading = self._sessions_loading
+            catalog = tuple(self._sessions_catalog)
             total = self._sessions_total
+            truncated_rows = self._sessions_truncated
             active_state = self._sessions_active_state
             active_ids = set(self._sessions_active_ids)
         choices = []
@@ -3526,7 +3533,8 @@ class HermesAdapter:
                 "resumed and the active session is unchanged.", 200) or ""
             choices.append(Choice(row["ref"], label, detail, group))
         hidden = max(0, total - len(choices))
-        if hidden or len(catalog) > MAX_SESSION_CHOICES:
+        truncated_choices = bool(hidden or len(catalog) > MAX_SESSION_CHOICES)
+        if truncated_choices:
             label = _clean_text(
                 f"{hidden} older sessions not listed (limit {MAX_SESSION_ROWS})"
                 if hidden else "More sessions exist beyond the limit", 80) or "More sessions"
@@ -3534,13 +3542,19 @@ class HermesAdapter:
                 f"{hidden} older sessions were not inspected; use Hermes CLI for older "
                 f"history. Total stored sessions: {total}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or truncated_choices or truncated_rows
+                        or total > len(catalog))
+        return ChoiceInventory(tuple(choices), not loading, complete)
 
-    def _profile_choices(self) -> tuple[Choice, ...]:
+    def _session_choices(self) -> tuple[Choice, ...]:
+        return self._session_inventory().choices
+
+    def _profile_inventory(self) -> ChoiceInventory:
         with self._profiles_lock:
             if not self._profiles_loaded or not self._profiles_available:
-                return ()
-            profiles = self._profiles_catalog
+                return ChoiceInventory((), False, False)
+            loading = self._profiles_loading
+            profiles = tuple(self._profiles_catalog)
             current = self._profiles_current
             total = self._profiles_total
             truncated = self._profiles_truncated
@@ -3557,7 +3571,8 @@ class HermesAdapter:
                       "environment and active_profile are not changed.")
             choices.append(Choice(record["name"], label, detail, group))
         hidden = max(0, total - len(choices))
-        if hidden or truncated or len(profiles) > MAX_PROFILE_CHOICES:
+        truncated_choices = bool(hidden or truncated or len(profiles) > MAX_PROFILE_CHOICES)
+        if truncated_choices:
             label = _clean_text(
                 f"{hidden + truncated} profiles not listed (limit {MAX_PROFILE_ROWS})"
                 if hidden + truncated else "More profiles exist beyond the limit", 80) \
@@ -3566,7 +3581,12 @@ class HermesAdapter:
                 "Additional profiles were not inspected; use Hermes CLI for the full list. "
                 f"Total discovered profiles: {total + truncated}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or truncated_choices or hidden or truncated
+                        or len(profiles) > MAX_PROFILE_CHOICES)
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _profile_choices(self) -> tuple[Choice, ...]:
+        return self._profile_inventory().choices
 
     def _invoke_session_selection(self, choice_id: str) -> Result:
         if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
@@ -4035,20 +4055,23 @@ class HermesAdapter:
             return Result(False, "Terminal launch could not be started.")
         return Result(True, pending)
 
-    def _resume_session_choices(self) -> tuple[Choice, ...]:
+    def _resume_session_inventory(self) -> ChoiceInventory:
         if self._resolve_terminal_info() is None:
-            return ()
+            return ChoiceInventory((), False, False)
         with self._sessions_lock:
             if not self._sessions_loaded or not self._sessions_available:
-                return ()
-            catalog = self._sessions_catalog
+                return ChoiceInventory((), False, False)
+            loading = self._sessions_loading
+            catalog = tuple(self._sessions_catalog)
+            total = self._sessions_total
+            truncated_rows = self._sessions_truncated
             cached_state = self._sessions_active_state
             cached_active_ids = set(self._sessions_active_ids)
         if cached_state != "ok":
-            return ()
+            return ChoiceInventory((), False, False)
         active_state, active_map = _read_active_sessions(self._home())
         if active_state != "ok":
-            return ()
+            return ChoiceInventory((), False, False)
         active_ids = cached_active_ids | set(active_map)
         choices = []
         for row in catalog[:MAX_SESSION_CHOICES]:
@@ -4068,7 +4091,12 @@ class HermesAdapter:
                 f"started {started} · last activity {last}. Resumes via hermes chat "
                 "--resume in a new terminal; startup is not verified.", 200) or ""
             choices.append(Choice(row["ref"], label, detail, group))
-        return tuple(choices)
+        complete = not (loading or truncated_rows or len(catalog) > MAX_SESSION_CHOICES
+                        or total > len(catalog))
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _resume_session_choices(self) -> tuple[Choice, ...]:
+        return self._resume_session_inventory().choices
 
     def _invoke_resume_session(self, choice_id: str) -> Result:
         if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
@@ -4260,6 +4288,8 @@ class HermesAdapter:
                                    for key in SKILLS_STATE_IDS}
             self._skills_catalog = tuple(state.get("rows", ()))
             self._skills_available = bool(state.get("available"))
+            self._skills_truncated = bool(state.get("truncated"))
+            self._skills_disabled_state = str(state.get("disabled_state", "unavailable"))
             self._skills_loaded = True
             self._skills_loading = False
             self._skills_checked = time.monotonic()
@@ -4270,6 +4300,7 @@ class HermesAdapter:
                                   for key in TOOLS_STATE_IDS}
             self._tools_catalog = tuple(state.get("rows", ()))
             self._tools_available = bool(state.get("available"))
+            self._tools_truncated = bool(state.get("truncated"))
             self._tools_loaded = True
             self._tools_loading = False
             self._tools_checked = time.monotonic()
@@ -4280,6 +4311,7 @@ class HermesAdapter:
                                 for key in MCP_STATE_IDS}
             self._mcp_catalog = tuple(state.get("rows", ()))
             self._mcp_available = bool(state.get("available"))
+            self._mcp_truncated = bool(state.get("truncated"))
             self._mcp_loaded = True
             self._mcp_loading = False
             self._mcp_checked = time.monotonic()
@@ -4756,28 +4788,35 @@ class HermesAdapter:
                     return value
         return "Unavailable"
 
-    def _read_inventory_json(self, relative: str):
+    def _inventory_json_state(self, relative: str):
         home = self._home()
         if not private_path(home, stat.S_ISDIR):
-            return None
+            return False, None
         path = home / relative
         try:
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_size > MAX_INVENTORY_FILE_BYTES):
-                return None
+                return False, None
             with path.open("rb") as stream:
                 raw = stream.read(MAX_INVENTORY_FILE_BYTES + 1)
         except OSError:
-            return None
+            return False, None
         if len(raw) > MAX_INVENTORY_FILE_BYTES:
-            return None
+            return False, None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return True, json.loads(raw.decode("utf-8"))
         except (UnicodeError, ValueError, RecursionError):
-            return None
+            return False, None
 
-    def _inventory_choices(self) -> tuple[Choice, ...]:
+    def _read_inventory_json(self, relative: str):
+        return self._inventory_json_state(relative)[1]
+
+    def _inventory_inventory(self) -> ChoiceInventory:
+        with self._model_lock:
+            model_loading = self._model_loading
+            model_loaded = self._model_loaded
+            model_values = dict(self._model_values)
         current_default, current_provider = self._cached_config_pair()
         current_text = (f"Current default: {current_default} ({current_provider or 'unknown'})"
                         if current_default else "Current default: not loaded")
@@ -4785,10 +4824,11 @@ class HermesAdapter:
                   f"Live session: {self._cached_live_model()}. Running sessions are not changed.")
         choices = []
         seen = set()
+        truncated = False
+        malformed = False
 
         def add(provider, model):
-            if len(choices) >= MAX_INVENTORY_CHOICES:
-                return
+            nonlocal truncated
             prov = _safe_token(provider, 80)
             mod = _safe_token(model, 160)
             if prov is None or mod is None:
@@ -4796,45 +4836,77 @@ class HermesAdapter:
             choice_id = _choice_id(prov, mod)
             if choice_id in seen:
                 return
+            if len(choices) >= MAX_INVENTORY_CHOICES:
+                truncated = True
+                return
             seen.add(choice_id)
             choices.append(Choice(choice_id, mod, detail, prov))
 
-        catalog = self._read_inventory_json("cache/model_catalog.json")
-        if isinstance(catalog, dict) and isinstance(catalog.get("providers"), dict):
-            for provider, block in catalog["providers"].items():
-                if not isinstance(block, dict):
-                    continue
-                models = block.get("models")
-                if not isinstance(models, list):
-                    continue
-                for item in models:
-                    if isinstance(item, dict):
-                        add(provider, item.get("id"))
-                    elif isinstance(item, str):
-                        add(provider, item)
-        cache = self._read_inventory_json("provider_models_cache.json")
-        if isinstance(cache, dict):
+        catalog_ok, catalog = self._inventory_json_state("cache/model_catalog.json")
+        if catalog_ok and isinstance(catalog, dict):
+            providers = catalog.get("providers", {})
+            if isinstance(providers, dict):
+                for provider, block in providers.items():
+                    if not isinstance(block, dict):
+                        malformed = True
+                        continue
+                    models = block.get("models")
+                    if models is not None and not isinstance(models, list):
+                        malformed = True
+                        continue
+                    for item in models or ():
+                        if isinstance(item, dict):
+                            if not isinstance(item.get("id"), str):
+                                malformed = True
+                            add(provider, item.get("id"))
+                        elif isinstance(item, str):
+                            add(provider, item)
+                        else:
+                            malformed = True
+            elif "providers" in catalog:
+                malformed = True
+        cache_ok, cache = self._inventory_json_state("provider_models_cache.json")
+        if cache_ok and isinstance(cache, dict):
             for provider, block in cache.items():
                 if not isinstance(block, dict):
+                    malformed = True
                     continue
                 models = block.get("models")
-                if not isinstance(models, list):
+                if models is not None and not isinstance(models, list):
+                    malformed = True
                     continue
-                for item in models:
+                for item in models or ():
                     if isinstance(item, dict):
+                        if not isinstance(item.get("id"), str):
+                            malformed = True
                         add(provider, item.get("id"))
                     elif isinstance(item, str):
                         add(provider, item)
+                    else:
+                        malformed = True
         add(current_provider, current_default)
-        return tuple(choices)
+        default_value = model_values.get("hermes_default_model")
+        provider_value = model_values.get("hermes_provider")
+        config_ready = (model_loaded and not model_loading
+                        and default_value not in (None, "Unavailable", "Loading...", "Not loaded")
+                        and provider_value not in (None, "Unavailable", "Loading...", "Not loaded"))
+        files_ready = (catalog_ok and isinstance(catalog, dict)
+                       and cache_ok and isinstance(cache, dict))
+        available = bool(config_ready and files_ready and not malformed)
+        return ChoiceInventory(tuple(choices), available, available and not truncated)
 
-    def _job_choices(self, action_id: str) -> tuple[Choice, ...]:
+    def _inventory_choices(self) -> tuple[Choice, ...]:
+        return self._inventory_inventory().choices
+
+    def _job_inventory(self, action_id: str) -> ChoiceInventory:
         with self._jobs_lock:
             if self._job_action_running or not self._jobs_loaded or not self._jobs_available:
-                return ()
+                return ChoiceInventory((), False, False)
+            loading = self._jobs_loading
             jobs = self._jobs_catalog
             total_jobs = self._jobs_total
             truncated_jobs = self._jobs_truncated
+            invalid_jobs = self._jobs_invalid
         eligible = [job for job in jobs
                     if self._job_action_eligible(action_id, job["status"])]
         choices = []
@@ -4856,7 +4928,11 @@ class HermesAdapter:
                 f"records beyond limit {MAX_JOB_RECORDS} were not inspected; use Hermes CLI "
                 f"or reduce the inventory. Total stored jobs: {total_jobs}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or remaining > 0 or truncated_jobs > 0 or invalid_jobs > 0)
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _job_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._job_inventory(action_id).choices
 
     def _apply_skill_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
         profile, current_profile = self._resource_profile_context()
@@ -5040,11 +5116,14 @@ class HermesAdapter:
             self._publish_notice(notice, notice_token)
             self._checked = float("-inf")
 
-    def _skill_choices(self, action_id: str) -> tuple[Choice, ...]:
+    def _skill_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
         with self._skills_lock:
             if not self._skills_loaded or not self._skills_available:
-                return ()
+                return ChoiceInventory((), False, False)
+            loading = self._skills_loading
             rows = list(self._skills_catalog)
+            truncated = self._skills_truncated
+            disabled_state = self._skills_disabled_state
         if action_id == ENABLE_SKILL_ACTION:
             rows = [row for row in rows if row["status"] == "Disabled" and not row["essential"]]
         elif action_id == DISABLE_SKILL_ACTION:
@@ -5058,18 +5137,30 @@ class HermesAdapter:
                 label = f"{row['name']} ({identifier})"
             choices.append(Choice(identifier, _clean_text(label, 80) or row["name"],
                                   _clean_text(detail + target, 240) or "", group))
-        if len(rows) > MAX_RESOURCE_CHOICES:
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
             remaining = len(rows) - MAX_RESOURCE_CHOICES
             choices.append(Choice("__truncated__",
                                   f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
                                   "Narrow the search or refresh the list.", ""))
-        return tuple(choices)
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = (available and not truncated and not truncated_choices
+                    and disabled_state == "ok")
+        return ChoiceInventory(tuple(choices), available, complete)
 
-    def _tool_choices(self, action_id: str) -> tuple[Choice, ...]:
+    def _skill_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._skill_inventory(action_id).choices
+
+    def _tool_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
         with self._tools_lock:
             if not self._tools_loaded or not self._tools_available:
-                return ()
+                return ChoiceInventory((), False, False)
+            loading = self._tools_loading
             rows = list(self._tools_catalog)
+            truncated = self._tools_truncated
         if action_id == ENABLE_TOOL_ACTION:
             rows = [row for row in rows if row["status"] == "Disabled"]
         elif action_id == DISABLE_TOOL_ACTION:
@@ -5080,18 +5171,29 @@ class HermesAdapter:
             identifier, detail, group = _res.tool_choice(row)
             choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
                                   _clean_text(detail + target, 240) or "", group))
-        if len(rows) > MAX_RESOURCE_CHOICES:
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
             remaining = len(rows) - MAX_RESOURCE_CHOICES
             choices.append(Choice("__truncated__",
                                   f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
                                   "Narrow the search or refresh the list.", ""))
-        return tuple(choices)
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = available and not truncated and not truncated_choices
+        return ChoiceInventory(tuple(choices), available, complete)
 
-    def _mcp_choices(self, action_id: str) -> tuple[Choice, ...]:
+    def _tool_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._tool_inventory(action_id).choices
+
+    def _mcp_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
         with self._mcp_lock:
             if not self._mcp_loaded or not self._mcp_available:
-                return ()
+                return ChoiceInventory((), False, False)
+            loading = self._mcp_loading
             rows = list(self._mcp_catalog)
+            truncated = self._mcp_truncated
         if action_id == ENABLE_MCP_ACTION:
             rows = [row for row in rows if not row["enabled"]]
         elif action_id == DISABLE_MCP_ACTION:
@@ -5102,12 +5204,21 @@ class HermesAdapter:
             identifier, detail, group = _res.mcp_choice(row)
             choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
                                   _clean_text(detail + target, 240) or "", group))
-        if len(rows) > MAX_RESOURCE_CHOICES:
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
             remaining = len(rows) - MAX_RESOURCE_CHOICES
             choices.append(Choice("__truncated__",
                                   f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
                                   "Narrow the search or refresh the list.", ""))
-        return tuple(choices)
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = available and not truncated and not truncated_choices
+        return ChoiceInventory(tuple(choices), available, complete)
+
+    def _mcp_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._mcp_inventory(action_id).choices
 
     @staticmethod
     def _valid_resource_choice_id(action_id: str, choice_id: str) -> bool:
@@ -5257,6 +5368,25 @@ class HermesAdapter:
             return Result(False, "Resource change could not be started.")
         self._checked = float("-inf")
         return Result(True, pending)
+
+    def choice_inventory(self, action_id: str) -> ChoiceInventory:
+        if action_id in JOB_CHOICE_ACTIONS:
+            return self._job_inventory(action_id)
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return self._skill_inventory(action_id)
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return self._tool_inventory(action_id)
+        if action_id in MCP_CHOICE_ACTIONS:
+            return self._mcp_inventory(action_id)
+        if action_id == RESUME_SESSION_ACTION:
+            return self._resume_session_inventory()
+        if action_id == SELECT_SESSION_ACTION:
+            return self._session_inventory()
+        if action_id in PROFILES_CHOICE_ACTIONS:
+            return self._profile_inventory()
+        if action_id not in MODEL_CHOICE_ACTIONS:
+            return ChoiceInventory((), False, False)
+        return self._inventory_inventory()
 
     def choices(self, action_id: str) -> tuple[Choice, ...]:
         if action_id in JOB_CHOICE_ACTIONS:

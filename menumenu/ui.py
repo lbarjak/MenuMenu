@@ -11,7 +11,8 @@ import tkinter as tk
 import uuid
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Application, Catalog, Choice, FormField, FormSpec, Result, Snapshot
+from menumenu.adapter import (Application, Catalog, Choice, ChoiceInventory, FormField,
+                              FormSpec, Result, Snapshot)
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
@@ -1610,7 +1611,38 @@ class PanelWindow:
         """
         inventories = self._favorite_domain_inventories.setdefault(adapter_id, {})
         action_inventories = self._favorite_action_inventories.setdefault(adapter_id, {})
+        inventory_fn = getattr(adapter, "choice_inventory", None)
         domain_choices = {}
+        if callable(inventory_fn):
+            # Availability-aware inventories are queried again on each deferred
+            # attempt: an adapter state may transition from available to
+            # loading/unavailable (or recover), and an unavailable inventory
+            # must never be cached as a successful empty result.
+            for domain, action_ids in by_domain.items():
+                ids: set[str] = set()
+                available = True
+                for action_id in action_ids:
+                    try:
+                        inventory = inventory_fn(action_id)
+                    except Exception:
+                        available = False
+                        break
+                    if (not isinstance(inventory, ChoiceInventory)
+                            or not inventory.available or not inventory.complete):
+                        available = False
+                        break
+                    raw_choices = inventory.choices
+                    if not isinstance(raw_choices, (list, tuple)):
+                        available = False
+                        break
+                    for item in raw_choices:
+                        if isinstance(item, Choice):
+                            choice_id = self._clean_choice_text(item.id, 200)
+                            if choice_id:
+                                ids.add(choice_id)
+                value = ids if available else None
+                domain_choices[domain] = value
+            return domain_choices
         for domain, action_ids in by_domain.items():
             cached = inventories.get(domain)
             if isinstance(cached, set):

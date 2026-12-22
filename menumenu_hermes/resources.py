@@ -508,28 +508,31 @@ def _read_hub_sources(home: Path) -> dict[str, str]:
     return result
 
 
-def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]]]:
-    """Return (state, raw skill rows) from <home>/skills/SKILL.md files."""
+def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]], bool]:
+    """Return (state, raw skill rows, truncated) from <home>/skills/SKILL.md files."""
     root = home / "skills"
     try:
         root.lstat()
     except FileNotFoundError:
-        return "missing", []
+        return "missing", [], False
     except OSError:
-        return "unavailable", []
+        return "unavailable", [], False
     if not _guard_dir(root):
-        return "unavailable", []
+        return "unavailable", [], False
     rows: list[dict[str, str]] = []
+    truncated = False
     dirs_visited = 0
     stack: list[tuple[Path, int, int]] = [(root, 0, 0)]
     while stack:
         directory, depth, relative_depth = stack.pop()
         if depth > MAX_SKILL_DEPTH or dirs_visited >= MAX_SKILL_DIRS:
+            truncated = True
             continue
         dirs_visited += 1
         try:
             entries = sorted(os.scandir(directory), key=lambda item: item.name)
         except OSError:
+            truncated = True
             continue
         for entry in entries:
             name = entry.name
@@ -539,35 +542,43 @@ def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]]]:
             try:
                 info = entry.stat(follow_symlinks=False)
             except OSError:
+                truncated = True
                 continue
             if stat.S_ISLNK(info.st_mode):
                 continue
             if stat.S_ISDIR(info.st_mode):
                 if not _guard_dir(path) or len(rows) >= MAX_SKILL_FILES:
+                    truncated = True
                     continue
                 stack.append((path, depth + 1, relative_depth + 1))
                 continue
             if name != "SKILL.md" or not stat.S_ISREG(info.st_mode):
                 continue
             if info.st_uid != os.getuid() or info.st_mode & 0o002:
+                truncated = True
                 continue
             if info.st_size > MAX_SKILL_BYTES or len(rows) >= MAX_SKILL_FILES:
+                truncated = True
                 continue
             try:
                 raw = path.read_bytes()
             except OSError:
+                truncated = True
                 continue
             if len(raw) > MAX_SKILL_BYTES:
+                truncated = True
                 continue
             try:
                 text = raw.decode("utf-8-sig")
             except UnicodeError:
+                truncated = True
                 continue
             frontmatter, body = _parse_skill_document(text)
             skill_dir = path.parent
             try:
                 relative = skill_dir.relative_to(root).as_posix()
             except ValueError:
+                truncated = True
                 continue
             if relative == ".":
                 relative = ""
@@ -576,6 +587,7 @@ def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]]]:
                 declared = skill_dir.name
             declared = declared.strip()
             if not _SKILL_NAME.fullmatch(declared):
+                truncated = True
                 continue
             description = frontmatter.get("description")
             if not isinstance(description, str) or not description.strip():
@@ -602,7 +614,7 @@ def _skill_directory_rows(home: Path) -> tuple[str, list[dict[str, str]]]:
                 "relative": relative,
                 "parent_depth": relative_depth,
             })
-    return "ok", rows
+    return "ok", rows, truncated
 
 
 def profile_scope_text(profile: str, current_profile: str | None = None) -> str:
@@ -629,7 +641,7 @@ def scan_skills(home: Path, profile: str, current_profile: str | None = None) ->
     }
     if not _guard_dir(home, private=True):
         return result
-    state, raw_rows = _skill_directory_rows(home)
+    state, raw_rows, truncated = _skill_directory_rows(home)
     if state == "unavailable":
         return result
     disabled_state, disabled_names = read_disabled_skills(home)
@@ -693,6 +705,7 @@ def scan_skills(home: Path, profile: str, current_profile: str | None = None) ->
         "rows": tuple(rows),
         "disabled_state": disabled_state,
         "disabled_names": disabled_names,
+        "truncated": bool(truncated),
         "values": values,
     })
     return result
@@ -747,6 +760,7 @@ def parse_tools_output(text: str, profile: str, current_profile: str | None = No
     seen: set[str] = set()
     section = "Built-in"
     header_seen = False
+    truncated = False
     for line in text.splitlines():
         stripped = _ANSI.sub("", line).strip()
         if not stripped:
@@ -773,6 +787,9 @@ def parse_tools_output(text: str, profile: str, current_profile: str | None = No
         if name in seen:
             continue
         seen.add(name)
+        if len(rows) >= MAX_TOOLSETS:
+            truncated = True
+            continue
         description = _clean(match.group(4), 80) or "No description"
         rows.append({
             "name": name,
@@ -780,8 +797,6 @@ def parse_tools_output(text: str, profile: str, current_profile: str | None = No
             "kind": section if section in ("Built-in", "Plugin") else "Built-in",
             "description": description,
         })
-        if len(rows) >= MAX_TOOLSETS:
-            break
     if not header_seen and not rows:
         return result
     total = len(rows)
@@ -806,7 +821,8 @@ def parse_tools_output(text: str, profile: str, current_profile: str | None = No
         if hidden:
             shown.append(f"+{hidden} more")
         values["hermes_tools_list"] = _limited_join(shown, MAX_RESOURCE_TEXT) or "Unavailable"
-    result.update({"available": True, "rows": tuple(rows), "values": values})
+    result.update({"available": True, "rows": tuple(rows), "truncated": bool(truncated),
+                   "values": values})
     return result
 
 
@@ -859,13 +875,16 @@ def parse_mcp_list(text: str, profile: str, current_profile: str | None = None) 
         return result
     rows = []
     seen: set[str] = set()
+    truncated = len(data) > MAX_MCP_SERVERS
     for item in data[:MAX_MCP_SERVERS]:
         if not isinstance(item, dict):
+            truncated = True
             continue
         name = item.get("name")
         enabled = item.get("enabled")
         if (not isinstance(name, str) or not _MCP_NAME.fullmatch(name)
                 or type(enabled) is not bool or name in seen):
+            truncated = True
             continue
         seen.add(name)
         raw_transport = item.get("transport")
@@ -896,7 +915,8 @@ def parse_mcp_list(text: str, profile: str, current_profile: str | None = None) 
         if hidden:
             shown.append(f"+{hidden} more")
         values["hermes_mcp_list"] = _limited_join(shown, MAX_RESOURCE_TEXT) or "Unavailable"
-    result.update({"available": True, "rows": tuple(rows), "values": values})
+    result.update({"available": True, "rows": tuple(rows), "truncated": bool(truncated),
+                   "values": values})
     return result
 
 
