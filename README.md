@@ -10,7 +10,7 @@ Visual Studio Code and Hermes Agent are equal, optional integrations. MenuMenu s
 
 ## Quick access
 
-**User manual** — [Read on GitHub](docs/manual/guide.md) · [PDF with command index](docs/MenuMenu-0.3.0.pdf) · [Download the searchable offline manual](https://github.com/lbarjak/MenuMenu/raw/main/docs/index.html) (open the saved HTML file in a browser)
+**User manual** — [Read online](https://lbarjak.github.io/MenuMenu/) · [Read on GitHub](docs/manual/guide.md) · [PDF with command index](https://lbarjak.github.io/MenuMenu/MenuMenu-0.3.0.pdf) · [Download the searchable offline manual](https://github.com/lbarjak/MenuMenu/raw/main/docs/index.html) (open the saved HTML file in a browser)
 
 **Start MenuMenu on Linux** from the folder you cloned or extracted. [First-time setup](docs/INSTALL.md#linux-prerequisites-and-installation)
 
