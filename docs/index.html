@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MenuMenu · User manual 0.3.0</title>
+<meta name="description" content="Learn MenuMenu on Linux. Build a personal panel, connect VS Code and manage Hermes Agent.">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#fff;--side:#f5f8fa;--ink:#172a3d;--body:#324860;--dim:#536980;--accent:#056e68;--blue:#226eaf;--line:#dce5eb;--tint:#dff4ef;--code:#142639;--header:68px}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101821;--side:#15212e;--ink:#f2f6fb;--body:#d1dce8;--dim:#a1b6ca;--accent:#64dece;--blue:#6cbafa;--line:#2c4052;--tint:#183b3a;--code:#080f16}
+body{margin:0;color:var(--body);background:var(--bg);font:16px/1.65 system-ui,sans-serif}
+a{color:var(--accent);text-underline-offset:3px}
+a:hover{text-decoration:underline}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer}
+a,button,input{touch-action:manipulation}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+header{height:var(--header);background:var(--bg);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.bar,.wrap{max-width:1390px;margin:auto;display:flex}
+.bar{align-items:center;height:100%;padding:0 28px;gap:19px}
+.logo{font-size:26px;font-weight:800;letter-spacing:-1.45px;text-decoration:none;color:var(--ink)}
+.logo span{color:var(--blue)}
+.version{font-size:12px;padding:2px 8px;background:var(--tint);border-radius:5px;color:var(--accent);font-weight:700}
+.bar a:not(.logo),.bar button{font-size:14px;font-weight:600;text-decoration:none}
+.bar a:not(.logo):hover,.bar button:hover{color:var(--blue)}
+.bar button{display:inline-flex;align-items:center;gap:7px;padding:6px}
+.bar .space{margin-left:auto}
+.bar #menu,.bar #find{display:none}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+nav{flex:0 0 304px;position:sticky;top:var(--header);height:calc(100vh - var(--header));height:calc(100dvh - var(--header));overflow:auto;padding:0 16px 32px;background:var(--side);border-inline:1px solid var(--line);scrollbar-width:thin}
+.search{position:sticky;top:0;background:var(--side);padding:22px 4px 14px;z-index:1}
+.search svg{position:absolute;top:34px;left:15px;color:var(--dim)}
+input{padding:9px 10px 9px 37px;border:1px solid var(--line);border-radius:8px;background:var(--bg);width:100%;font-size:14px}
+input::placeholder{color:var(--dim)}
+nav h2,.eyebrow{font-size:11px;letter-spacing:1.55px;font-weight:750;text-transform:uppercase;color:var(--dim);margin:22px 10px 6px}
+nav h2:first-child{margin-top:5px}
+nav a{display:flex;align-items:baseline;line-height:1.4;padding:9px 10px;gap:11px;font-size:14px;color:var(--body);border-radius:6px;text-decoration:none}
+nav a span{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dim)}
+nav a:hover,nav a[aria-current]{background:var(--tint);color:var(--accent);text-decoration:none}
+nav a[aria-current]{font-weight:700}
+#results a{display:block;overflow-wrap:anywhere}
+#results small{display:block;color:var(--dim);margin-top:4px}
+#count{font-size:13px;margin:0 8px;color:var(--dim)}
+main{flex:1;min-width:0;padding:48px clamp(28px,6vw,104px) 82px}
+article{max-width:785px;margin:auto;outline:none;overflow-wrap:anywhere;scroll-margin-top:94px}
+.eyebrow{margin:0;color:var(--accent)}
+h1,h3,b{color:var(--ink)}
+h1{font-size:clamp(34px,3.55vw,52px);line-height:1.1;letter-spacing:-.045em;margin:13px 0 18px}
+h1+p{font-size:clamp(18px,1.55vw,21px);line-height:1.55;color:var(--dim);margin-top:0}
+h3{font-size:22px;letter-spacing:-.025em;line-height:1.3;margin:32px 0 10px}
+p{margin:12px 0}
+pre,code{font: .89em/1.6 ui-monospace,monospace}
+pre{margin:0;padding:6px 16px;background:var(--code);color:#aff7e9;white-space:pre-wrap;overflow-wrap:anywhere}
+code{background:var(--side);color:var(--accent);padding:2px 4px;border-radius:4px}
+.step,.bullet{position:relative;padding-left:36px}
+.step span{position:absolute;left:0;top:1px;width:25px;height:25px;line-height:25px;text-align:center;border-radius:50%;color:var(--accent);background:var(--tint);font-size:13px;font-weight:bold}
+.bullet:before{content:'•';position:absolute;left:10px;color:var(--accent)}
+aside{border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:var(--side);padding:16px 20px;margin-top:24px}
+figure{margin:24px 0}
+.zoom{display:block;position:relative;padding:0;width:100%;cursor:zoom-in}
+.zoom span{position:absolute;right:10px;top:10px;background:#102131;color:white;border:1px solid #fff6;padding:0 8px;border-radius:6px;font-size:22px}
+figure img{display:block;width:100%;border-radius:9px;border:1px solid var(--line);box-shadow:0 10px 28px #10213112}
+figcaption{color:var(--dim);font-size:13px;margin-top:10px}
+.start,footer{display:flex;flex-wrap:wrap;gap:12px}
+.start a{padding:10px 16px;background:var(--tint);color:var(--accent);font-size:15px;font-weight:650;border-radius:8px;text-decoration:none}
+.start a:first-child{background:var(--accent);color:var(--bg)}
+.start a:hover{box-shadow:0 0 0 2px var(--blue)}
+footer{margin-top:48px;padding-top:22px;border-top:1px solid var(--line);justify-content:space-between}
+footer a{max-width:48%;font-weight:600;text-decoration:none}
+footer a:last-child:not(:first-child),#ch1 footer a{text-align:right;margin-left:auto}
+footer small,.command small{display:block;font-weight:500;color:var(--dim)}
+.command{padding:14px 0;border-bottom:1px solid var(--line)}
+dialog{background:var(--bg);border:0;padding:8px;max-width:96vw;max-height:96vh;color:var(--body);border-radius:12px}
+dialog::backdrop{background:#071019d9}
+dialog img{max-width:none;display:block}
+dialog button{position:sticky;top:0;left:0;background:var(--bg);font-weight:bold;padding:10px 15px}
+#shade{display:none}
+@media(max-width:820px){
+:root{--header:60px}
+.bar{padding:0 10px;gap:10px}
+.bar #menu,.bar #find{display:flex}
+.bar .wide{display:none}
+.logo{font-size:22px}
+.bar .version{font-size:11px;padding:2px 5px}
+nav{position:fixed;left:0;z-index:4;width:min(90vw,340px);display:none;box-shadow:0 10px 32px #0001}
+body.open nav{display:block}
+body.open #shade{display:block;position:fixed;inset:var(--header) 0 0;background:#08172970;z-index:3}
+body.open{overflow:hidden}
+main{padding:30px 20px 60px}
+input{font-size:16px}
+.bar button{padding:4px}
+}
+@media(max-width:415px){.version{display:none}.bar{gap:7px}}
+@media print{header,nav,footer,.start,.zoom span,#shade{display:none!important}main{padding:0}.wrap{display:block}article[hidden]{display:block}article{break-before:page}figure{break-inside:avoid}figure img{width:70%}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<button id="menu" aria-label="Chapters" aria-controls="chapters" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
+<a class="logo" href="#ch1"><span>Menu</span>Menu</a>
+<span class="version">v0.3.0</span>
+<span class="wide">User manual</span>
+<span class="space"></span>
+<button id="find" aria-label="Search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+<a id="pdf" href="MenuMenu-0.3.0.pdf" download>PDF ↓</a>
+<a id="offline" href="index.html" download="MenuMenu-0.3.0.html">Offline ↓</a>
+<button id="theme" aria-label="Switch theme"><svg viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/></svg><span class="wide">Midnight</span></button>
+</div></header>
+<div id="shade"></div>
+<div class="wrap">
+<nav id="chapters" aria-label="Manual contents">
+<div class="search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="query" type="search" placeholder="Search manual    /" aria-label="Search the whole manual"></div>
+<div id="count" role="status"></div>
+<div id="results"></div>
+<div id="toc"><h2>Start here</h2>
+<a href="#ch1"><span>01</span>Welcome to MenuMenu</a>
+<a href="#ch2"><span>02</span>Install and start</a>
+<a href="#ch3"><span>03</span>Find your way around</a>
+<a href="#ch4"><span>04</span>Try the Simulator</a>
+<h2>Make it yours</h2>
+<a href="#ch5"><span>05</span>Build your first panel</a>
+<a href="#ch6"><span>06</span>Edit, copy and reopen</a>
+<a href="#ch7"><span>07</span>Search and organize commands</a>
+<a href="#ch8"><span>08</span>Customize the catalog</a>
+<h2>Visual Studio Code</h2>
+<a href="#ch9"><span>09</span>Connect VS Code</a>
+<a href="#ch10"><span>10</span>Build a VS Code workspace</a>
+<h2>Hermes Agent</h2>
+<a href="#ch11"><span>11</span>Read the Hermes dashboard</a>
+<a href="#ch12"><span>12</span>Understand usage and context</a>
+<a href="#ch13"><span>13</span>Choose a model</a>
+<a href="#ch14"><span>14</span>Start a project session</a>
+<a href="#ch15"><span>15</span>Inspect and resume sessions</a>
+<a href="#ch16"><span>16</span>Manage scheduled jobs</a>
+<a href="#ch17"><span>17</span>Skills, tools and MCP</a>
+<h2>Support</h2>
+<a href="#ch18"><span>18</span>Back up and upgrade</a>
+<a href="#ch19"><span>19</span>Troubleshooting</a>
+<a href="#ch20"><span>20</span>Glossary and shortcuts</a>
+<h2>Command reference</h2>
+<a href="#ch21"><span>21</span>VS Code commands · 1–16</a>
+<a href="#ch22"><span>22</span>VS Code commands · 17–31</a>
+<a href="#ch23"><span>23</span>Hermes commands · 1–16</a>
+<a href="#ch24"><span>24</span>Hermes commands · 17–29</a></div>
+</nav>
+<main><article id="ch1" tabindex="-1"><div class="eyebrow">Start here / 01</div><h1>Welcome to MenuMenu</h1>
+<p>Build a control panel for the way you work. Keep frequent actions in familiar places and put the information you need beside them.</p>
+<div class="start"><a href="#ch2">Install &amp; start →</a><a href="#ch5">Build a panel →</a></div>
+<h3>Start with one task</h3>
+<p>Imagine you are writing code and checking on a running agent. Put Search and Explorer on a VS Code panel. On another tab, put the agent’s status, elapsed time and context usage. Switch between the two without remembering a command name.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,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" alt="A personal Hermes panel in Midnight with gateway activity on the left and token usage on the right. All screenshots use demonstration data."><span aria-hidden="true">⤢</span></button><figcaption>A personal Hermes panel in Midnight with gateway activity on the left and token usage on the right. All screenshots use demonstration data.</figcaption></figure>
+<h3>Two ways to work</h3>
+<p><b>Explore</b> an application’s catalog when you need an unfamiliar command. <b>Build</b> a personal panel when you want to use the same few controls repeatedly. Editing a catalog leaves your saved panels in place.</p>
+<aside>Complexity is optional. Try the Simulator first. You can skip every chapter about applications you do not use.</aside>
+<footer>
+<a href="#ch2"><small>Next →</small>Install and start</a>
+</footer></article>
+<article id="ch2" tabindex="-1"><div class="eyebrow">Start here / 02</div><h1>Install and start</h1>
+<p>The desktop runs locally on Linux. For your first run you need Python 3.10 or later, Tk and a graphical desktop. The release was tested on X11.</p>
+<h3>Get the release</h3>
+<p>On Debian or Ubuntu, open a terminal and run the following commands. The clone creates a new MenuMenu folder for this version. Choose a location where that name is free.</p>
+<pre>sudo apt install git python3 python3-tk</pre>
+<pre>git clone --branch v0.3.0 --depth 1 https://github.com/lbarjak/MenuMenu.git</pre>
+<pre>cd MenuMenu</pre>
+<pre>python3 -m menumenu --version</pre>
+<pre>python3 -m menumenu</pre>
+<p>The version check should print <b>0.3.0</b>. The next command opens Home. If you already extracted the <a href="https://github.com/lbarjak/MenuMenu/releases/tag/v0.3.0">release source</a>, open its top-level directory and run just the last two commands.</p>
+<h3>Start again tomorrow</h3>
+<p>Open a terminal in the folder containing the README and the menumenu directory. Run <code>python3 -m menumenu</code>. No additional Python packages are required for the desktop.</p>
+<h3>Check the installation without a display</h3>
+<p>Run <code>python3 -m menumenu --headless-demo</code>. The built-in demonstration checks the Simulator in the terminal. It does not check the graphical display or external connections.</p>
+<footer>
+<a href="#ch1"><small>← Previous</small>Welcome to MenuMenu</a>
+<a href="#ch3"><small>Next →</small>Find your way around</a>
+</footer></article>
+<article id="ch3" tabindex="-1"><div class="eyebrow">Start here / 03</div><h1>Find your way around</h1>
+<p>The ☰ tab always leads back to Home. Use it to change settings or open another panel while keeping your place.</p>
+<h3>Home and tabs</h3>
+<p class="step"><span>1</span>Under <b>Applications</b>, open an application to browse its command catalog. Under <b>Personal panels</b>, open a saved layout.</p>
+<p class="step"><span>2</span>Select a tab to return to it. If many tabs are open, use <b>☰ → Open tabs</b> to pick one by name.</p>
+<p class="step"><span>3</span>Select <b>×</b> to close the view. The saved panel stays on disk. A command already sent can still complete.</p>
+<p class="step"><span>4</span>Use <b>☰ → File → Exit</b> to leave MenuMenu. Wait for pending operations to finish first.</p>
+<h3>Choose a layout</h3>
+<p><b>View → Wrap tabs into rows</b> keeps titles visible. <b>Scroll tabs horizontally</b> leaves more height for the panel. Under <b>View → Visual skin</b>, choose <b>Midnight</b> or <b>Daylight</b>. The change is immediate and survives a restart. This manual has its own independent theme switch.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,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" alt="Daylight shows the same controls and values as Midnight. Changing the skin leaves the layout intact."><span aria-hidden="true">⤢</span></button><figcaption>Daylight shows the same controls and values as Midnight. Changing the skin leaves the layout intact.</figcaption></figure>
+<footer>
+<a href="#ch2"><small>← Previous</small>Install and start</a>
+<a href="#ch4"><small>Next →</small>Try the Simulator</a>
+</footer></article>
+<article id="ch4" tabindex="-1"><div class="eyebrow">Start here / 04</div><h1>Try the Simulator</h1>
+<p>Complete one operation, watch its state change and learn what a disabled button means. No external program is involved.</p>
+<h3>Run a cycle</h3>
+<p>Open the <b>Simulator</b> personal panel from Home. If you opened the catalog instead, return to Home and look under <b>Personal panels</b>. You can also build the example in the next chapter.</p>
+<p class="step"><span>1</span>In <b>Idle</b>, select <b>Start</b>. The operation changes to <b>Running</b>. Start becomes unavailable.</p>
+<p class="step"><span>2</span>Select <b>Complete</b>. The state changes to <b>Completed</b> and <b>Completed runs</b> increases by one.</p>
+<p class="step"><span>3</span>Select <b>Reset</b>. The state returns to <b>Idle</b> and the counter keeps its value.</p>
+<p class="step"><span>4</span>Repeat the cycle to see the count increase again.</p>
+<h3>Simulate an outage</h3>
+<p>Choose <b>☰ → Simulator → Connect / disconnect</b>. Return to the panel. The actions are disabled while the Simulator is disconnected. Repeat the same menu command to reconnect.</p>
+<aside>A disabled action can mean the current state does not allow it. Check the connection and the current operation before changing a binding.</aside>
+<h3>Read the result</h3>
+<p>Look at the status line after each action. Right-click it and choose <b>Copy status</b> to copy the message. An action button requests a change. An indicator displays the resulting state.</p>
+<footer>
+<a href="#ch3"><small>← Previous</small>Find your way around</a>
+<a href="#ch5"><small>Next →</small>Build your first panel</a>
+</footer></article>
+<article id="ch5" tabindex="-1"><div class="eyebrow">Make it yours / 05</div><h1>Build your first panel</h1>
+<p>Create a two-column panel called My first run. Put three buttons in the left column and two indicators in the right.</p>
+<h3>Create the buttons</h3>
+<p class="step"><span>1</span>Choose <b>☰ → File → New personal panel…</b> and select <b>Simulator</b>.</p>
+<p class="step"><span>2</span>Set <b>Panel title</b> to <b>My first run</b> and <b>Columns</b> to <b>2</b>. Select the existing <b>Actions</b> group.</p>
+<p class="step"><span>3</span>Choose <b>Add control</b>. Set <b>Display label</b> to <b>Begin</b>, keep <b>Type</b> set to <b>action</b> and choose <b>Start (start)</b> under <b>Application binding</b>. Confirm.</p>
+<p class="step"><span>4</span>Add two more actions to the same group. Use <b>Complete</b> and <b>Reset</b> as both the display labels and the corresponding bindings.</p>
+<h3>Add the indicators</h3>
+<p class="step"><span>1</span>Choose <b>Add group</b>, name it <b>Progress</b> and select it.</p>
+<p class="step"><span>2</span>Choose <b>Add control</b>. Enter <b>State</b>, set <b>Type</b> to <b>indicator</b> and select <b>Operation state (phase)</b>.</p>
+<p class="step"><span>3</span>Add a second indicator named <b>Finished</b> and bind it to <b>Completed runs (runs)</b>.</p>
+<p class="step"><span>4</span>Choose <b>Save layout</b>. A new named tab opens. Select <b>Begin</b> there and watch <b>State</b> change to <b>Running</b>. Complete and reset the operation.</p>
+<aside>The preview never runs commands. If Begin is disabled in the saved panel, check whether another Simulator panel has already started a run.</aside>
+<footer>
+<a href="#ch4"><small>← Previous</small>Try the Simulator</a>
+<a href="#ch6"><small>Next →</small>Edit, copy and reopen</a>
+</footer></article>
+<article id="ch6" tabindex="-1"><div class="eyebrow">Make it yours / 06</div><h1>Edit, copy and reopen</h1>
+<p>One personal panel belongs to one application. Panels for the same application can have different layouts while showing the same live state.</p>
+<h3>Change a layout</h3>
+<p>Open the panel and select <b>Edit layout</b> on its toolbar. The designer lets you change group and control names with <b>Edit selected</b>. Use <b>Move up</b> and <b>Move down</b> to reorder items. Use <b>Move to group</b> to move a control across groups.</p>
+<p>Select <b>Remove selected</b> to remove an item from the draft. Check the preview before choosing <b>Save layout</b>. Choose <b>Cancel</b> to discard the draft. Layouts support 1–8 columns, up to 40 groups and 200 controls in total.</p>
+<h3>Make a compact copy</h3>
+<p class="step"><span>1</span>Select the original panel’s tab, then choose <b>☰ → File → Save panel as…</b>. Choose a new filename such as <code>compact-personal.json</code>.</p>
+<p class="step"><span>2</span>The copy opens in a separate tab. Choose <b>Edit layout</b> on the copy, set <b>Columns</b> to <b>1</b>, then save.</p>
+<p class="step"><span>3</span>Switch back to the original. Its layout should still have two columns. Both panels show the same Simulator state.</p>
+<h3>Find a saved panel</h3>
+<p>Use <b>File → Open panel…</b> for files elsewhere on disk. Opening the same file twice selects its existing tab. Files named <code>*-personal.json</code> or <code>*-personal-*.json</code> in the configuration folder are discovered at startup. Use filenames to tell panels with identical titles apart.</p>
+<footer>
+<a href="#ch5"><small>← Previous</small>Build your first panel</a>
+<a href="#ch7"><small>Next →</small>Search and organize commands</a>
+</footer></article>
+<article id="ch7" tabindex="-1"><div class="eyebrow">Make it yours / 07</div><h1>Search and organize commands</h1>
+<p>Open an application from Home. Select the arrow to expand a category, or select its label to open a panel of related controls.</p>
+<h3>Find a command</h3>
+<p>Open <b>Visual Studio Code</b> and type <b>ssh</b> in <b>Search commands</b>. Each result shows its full category path. Select a result to inspect it. The command runs only when you activate the action on its page.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAA+gAAAMgBAMAAABCNlUOAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAeUExURS49ThAVHCArOFTWx+nw9wYUF5+wwRQbIxggKv///3pB+DAAAAABYktHRAnx2aXsAAAc0UlEQVR42u2dy4rsuJaG96lRDysaQ0/3CYKkhw2bfAAHgtI8yRfIQcwbCqqHxcFw/NhtaenqS4TtjIsv37+r0uG7pc9LkiP0Wz9+5DocfjxIx+Pyj2j02/Hn3a9zYWrSmOrn4fDbY07083j8belHtGqg/7qr/gfoQAc60IEOdKADHehABzrQgQ50oAN9IvST/a9PSrWXnJttVXfxAKIpRz6Ng342/7m9w0HOcoRmRfg8Dfq7+e8jYWc+f36G2bgyLPzYKPSTycccyfkayfHQm6VqCvIcenNV5+zywkT5RXOg/8qhv3/8+vBo3yP99491Qj+5ELkF/Ryy897Qz+0Vo6EbrO6w54S2h36eCf3j12cHehLg78nyDUE/Nbl5OqmzOtuP6uzzUpnStFl8OpmP57i5rDmpW9AHjnw6K3OA5pBnu1I2bK5MXTuiOZ4n6i/vJMcxC85nf76jPdBJKb+6/0J9nW6j+v1TgrspwgX6r/fPuODzw6NuPplNPz/WXLybSvpsSk3JUfPRlr6uDG0+mzVnWSck7TZ2EgqDPuhXjtxAl2Oo5GBmw/PpfAO6IA6X53ZvFpud3WFOMjlnl3oL+q9PmUiEf36E5e/yR6DLerdg1ZF+Nlnm0ajTMcnVs8s2+Wj2PrvNzy3ob8evbqQPHNnsfHKH9FiUu6+Gj2jvlaOErbs8JZdnDumgKymJ5AY1lYBsnYT611sL+ue7xSiUfbHu4vzj00H/CNA/P/yCdktvVdCbmPRoTHiGQthk3tmH5PHsIv10DmsySJee4n3oyBZ6cwPZ6uMkxzy5mmPwiHIJoU63tYy5Z8yNaHZvziWHUXalgW4qJ1MMpNXG21cL+vv7LynBbSn/6RC+C/QP8+HTV+jNrWAaAGazpHz/XGPr/eyrSxdqLldVT6TH8B0FfeDIZu4kn89ZpB+vHdFCP2WXJ5Fuj2wDPikwzHJzjapTgPRDj+V2bMh1Iv0zRHqqxUPvL97PEY2rI2NFnqy7VqcPFO99R86q8mN6mqtHlJabFNWty7MP6qdwNHXtsJ3i/d3Gbg7949dnp0436Pvq9HUW77YsdP98G9s2pNXZt7CS1vv5FNZcbchdP7JrvdsK4Bw2vN56lxZbdnmh9X600MP5lH8aULdb77botk3yT1tuy5czBrv9G1rv9suZLbTeH6BRX5qe737Ejm4+rvPdO9CBDnSgPx7Rc48IdKADHehABzrQgQ50oC8bOgbGHRoYD20t7hIR0BHQEdDRLOho8wI60BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQ0Wjoqmz+d9MeFXF5oVTPRr37FvmWatKV2V2T87pPRffkauCis/3QZOiHPPObLYvyJvRC5aBnQD90oPfcWmX/kd0VAh3oqAv9OoLkUw/0vn2K2dAHzjsZOhqE3kSlySRbY0qt7SNaasx25jebqBj1qlS+ti2Uat8edonfpp980TljkUS6Wyv7ts8icGVft41sr/x5/faytr9NsmfoknkuA81fX0R3GnJJVheymUS2ihEm+8iSwm/WG39ylr4zumOatckVZsdJoftzJRVQ3F7W3irTdgw9LfC79bVqxVfcJs3S9Dj5lr6sSOM+vSVy6LJk8CxJmRP/HjLoPWuBDvRdQve1ZLtOLxyZO0HPOR+SkysVKoL0jP56WmdJj9O5kuvQqdN7oaeR1f8oNx56MSrKYhOu/fDYRpaWRfOg+5IE6D2ZLO0uVcZGWg6oDNsMNeSkQdVqyA093BUJ9KIDveg05A55pIerjU1B9yiXNOTKdhUDdKDvE7rUd/6hzDxZm0fevB70n+M2YUt3iENSZZSd5/S+El7OEq4hHC38LVX+lJ0eR26yQrbJvltI06IO1Old6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoQEdAR0BHQEcbgV5c7SFakFFbhF72gS2AvnHoB6DvEbpSh1KVhTWLWDe3dQiYOaBvFXpD1lhLivJQNoW9mStkYbl3G9DGoTvaStngLsQhVFK87wG6zB0k0g9A3yz0IoPuiveC4n3D0F3TzdOWuYNMaMhtFDoCOgI6AjoCOgI6AjoCOloO9L7Xd5ZDsxO+qxl86brKjvnNr/z4xnAW9D42ZQK5DLPFtJ/Xy4E7pcjWFrdvpmLgR/+JdyEaCf0wCXr5GOgHoD8Auv1txX0Fb98CXcoKeR9oaRcepFeF62dxsN/Zmzm3X2H+uXfuuk3KtEfGIXbGKw7hRMpTc5023MfkWuwSu6vbPb1OBfSZ0E3WlYXJ2YPrS+Gq41J+WS0Pbp2NdOln4aOsDL/HFaEQdr/Vuf1dj4xOVMuJwm+3RSjEi7hOxZVl2DS9Tn76/UakW5bmXd3K/7RqV3h2Pm8dGdfyK+xPc35hUYTsV65xaAdTKWIR7N8dayPdnsi+wrUHultXZtBdwzC5zrg7mgddZb+nX4NeHkLu90I/qEMoKQ4J9MgwnuhwJdIPOXRHPbtOivdvQG9KYNMxssnXMineQykdoBeh7LaB3IIudXpf8R528NCLTvFepJFuruWQR3o4bXKdbvcSmFOhSxls41cJZ9eQsxjtO9R97guL0JDzkS7NgjIMqOD71KY9MtwOBynlzYl8Nw3XfCvThpyfhB1i+zG9TuXXoYnQk4D/pu4WceW0dUT6C6HfTeXMdWgidAR0BHQEdAR0BHQEdAR0BHTk9J/HOQI60IEOdKADHehAn6P/+oHupP9dDfTfa3Qn/WM90P/9F7qL/g/oQAc60IEOdKADHehABzrQB6B3Rna44RQqe6D/AbhHQFeq+X8M9GIAW+fFEIMjOwB9IdBPx+PZ/LkNXR0G3snRhjv4UgKgLwf6cRR0Y+sriqnQxX7m3jhQ5C8XUOIXjC8s8PWBgf6n+uMvpf76Q4H9cdCbUv6kzqeTula8y1sAksE5nIk0ed1DXqc7A7jzhlqzenSflqXzIfsXFvi7x0D/468//2z+qr/+BN2joNtSvvl7NpMh6EV4q0vyEncX6ck7e2Lr3dr73TsGytQofkigxxcW+NaBjfQmwpVlD7qHQVdNmDfRfr7WkIvQ7Rsh1OEQoSfVfQr9EN4xMAQ9fWFBEYt3Rx3oj41026C7Dl0FJ3cpTbsE+kH1tN79IA5lmOsU78kLC3qKd6A/CPrZFe/n441IT17alQC10Iue4r2IgziUSQ0fGnLyMqHkhQV9DTmgPwC6tOCUTK5FehHfs1VmQJVtevc05PhGbrHQ+RoW6EAHOtCBDnSgAx3oQAf6fOj0V7+T/r0e6DhcduhwQXcV0IEOdKADHehABzrQEdAR0IGOgI6AjoCOgI7WC/1vfuPatDzfDPp/8HP2pvVDJj9z6Ee0Yf33j3/ZKdCBTsYAHW0P+hfQdwf97QL03UG/XL6AvjPob5fL5TnQzd01vHIDudlk5Yydvl4AvWF++XoG9CZ1l21Dv3iCo0FeXgTdTp8B3SRw09ANPqD3YH1rivivy9vX29vXxRb4zbRJ9eVrI9AlTbYiu0gCv8yHJpUXkwGSyotpO5u64CKrnoz96dBN0hvm8p8p8N8utlR82wp0W4mZTyZ5ZiZOIvQvv5WF/+xS7r9/yPT3J0Fv0umJX2weXWTJZop3Saj5dJHEuQC/SAZcfE5c/P0hWfJk6L2/sj0Junlw2Br0NymyTcl+uQrdtJ93Af0th37ZXqRLUlyky1NqP3Rh/SLoz/tp1d32SZ3e5I4kfht1uqVt0hTqc1fLu4fVkMpQz0tmPB/6v+z0aV/OmNZ7Urx/+Tt+C6132yB/u8hjiYvyi58R2EnrXWo226bbMvT9qQP0kvx9mYD+ROjhCzugb1qX9Nv48NU80BHQEdAR0BHQ0R2hYwLZtsMF6EAHOtAR0BHQEdAR0BHQEdDRYqErNeYguq4Wm8DKXF7Pwv4lldImzS5BycIdQe/NMb9I90FfXPb4JOgO4qonUU1KzA4+QXr4nq4Wmdo7Qa/XDl0PQe8LdS0ffIKq4TQtt2y7B/SmcKuqpsSTgs/MSWlnJu6jyaNs3ZKgV7V2F1bJZTYpMZ/q5oIrc9FVcru2oMf7xe1nd7AZYSq+SvvcWVcNcBu6KfGaaFGx4IuR7jJHKdVatyDozXW5C6skCXYis9pctE5CNxBVyUK5E2wO2B3cUewaHRZuDroQrZTSuq670H0+6EXW6ZVWtm3WXKTHVSlZUyfQE/a6E+k+Bwx7e4fXCXSX9I1Cd7kwBD3Un8uCXvs7NYHuIt3MpTHdhp5W9DpkRN2FXq+K+u3WewbdlZQuAHQO3a+rQkYtBrq9sBR6FSM9DfSh1ns3I2Tv9g5bgO6bZy5ZMle74Ijtl9a6OFkIdH9hWtqifqHy6+rbz+my0O+gJHnKNhCTo2wD+tx8Xk6k39K6YnS50FelzX3dBnQEdAR0oAMd6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoaB70awbGK+syD1x1e5MHCgPjVOjXDIw311U9OVz1wXhoz0QMjDOg11fA1qNuiBdDx8A4A/qggdEFRlyn03U6MQjazubO9earhaQL+TgT/FzoGBhnQB8yMPrM0c4SaDfx6yq7oVj7VDCE1N5oYO8llXkBHwYdA+NM6H0GxgjdohSGLeiJC6hqQ/eumYfX6RgYvwW9Tg2MLehxzqwzuTAOeq0e35BzF42BcSz0QQOjzKkIPV2XQlcZ9CqHnngBvR3qEdAxMI6HftXAqKQV5Gi5p9sqaaU5g6Ddz+euc/9lDbk6Nz7eHzoGxknQn6dHRfrt82JgxMAIdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdKADHehol9Bzv9oIW+JgV+CXdUXDwHgH6NV16Dr2Ha4GoD83BzEwToauJ0Z6bxa/FjoGxqnQxf2X2Bt6bYnOxVeHXua2QFTWDPDqQRoxME6GHtx/FvqQLdG5+OrUT+LuEf3qQRoxME6H7tx/OoXecajpaFZKPI4C3eXfywZpxMA4Hbpz/wn0IVuibjnUwucqGZj1RYM0YmCcB73qg66uQA8DMVrofYM0Phs6BsZp0G0TqIpzPbZE5+KrM7tgZdcPDNL4XOgYGKdA34EwMGJgBDoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjrQgQ50tFfondGzdGbiku6OeskJxMA4FXo3x7rQF+7iw8C4R+gYGGdAj8Mresz53NKhY2CcAV3F4RVNBqhsbg3FOwbGGZHuh14M0JO5NUDHwDg30n2Jp6yJrV4TdAyMMyI9DsYXoK+qeMfAOA26PLPWyaNr3pCTKnDR1DEwToZer/ZZdKwwMO4QOgZGvnsHOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOtCBDnSrjoGx1XMw9jUaN16DdxE8b3CH+xoYnzsqxWug93rZki6/2RB7PV0Mdd0ZiLEO3qHnQtcdxHMMjONSuT3odWZ2aGVaT3b0Lngi9LsaGMelcv3Q2wbGNnS3zn40vcGtG6CKgy2qOt/dmkGqnprjQdDvaWAcmcr1Q88NjLnDT8dNlBbPiAzKpWWVFHzJ7nY37Rc+BfpdDYzjUrmBSM8MjLnZS7cH2ozZYYfoitmR1geScU9yxtzVwDgylVuJ9Hoc9Fppnx06i4Eu9Ccl8K4GxpGp3ECkZwbGTuu9HQMy8rL2E30FunabPzSn7mpgHJnKdUPvGhi7z+luzhV1SppGdq7yAzGm/sdabH/KmwArmTwU+t0MjCNTuXLo9cTm1sTm2RMi/ZbmcFq8P/u50J/1IHbHkmBOMbO6VE6FjjYnoAMd6EBHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR/WjDIy+U3s6sontDdkrFVd0h0LR30wgBsap0OcaGEOW6SRXWwfTvVz1bT7zoOvOQTEw3tfAWHWXvgw6BsYZ0CcbGH1miW3Nl4069EC3PcVdX/TkmPZEdTqmYVWp72cpBsY50CcbGN1WLvdiSVl5w0BwFOroamw4qDDoVa2DK+X70DEwzon0qQbGOqvTff5JbWmthIFCvHWkFE6g1850eAfoGBjnRvoEA2MOXcfMd3NppNcJ9CzSZcv6Pg05dywMjOMjfaqBsQ29CtCrvHhPXY3NOVyd3snNe0DHwDge+iwDoyMlc3FswjBSoQ6OQrdOhqzVciK3Se0md3lOx8A4CXr9WANjPftEdxMGxpcaGF+TjxgY+e59FwI60IEOdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHR0G7o1FHpTWqtrmBJ/R++65QgD42TouhqE7o0QnXXL6hCKgXEq9Cpxd0UvYMw4HTJ1udAxMM6Abnp2O1tiFTqu90IPRrBFQcfAOAO62EwFrI6+wlCny/sHnN3NOUiWBB0D41ToEWWdeAG9F0jXWZ1u8kEtr07HwDgn0nOw9VXo9dJudgyM86DH4t2lXOuBG8IXn1n7bwnQMTBOg5405LwXUFLWeU53FWIyruICHmsxME6FPl+LifTbF4qBcXdfw2Jg5Lv3XQjoQAc60BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdBRPX0ExraGx1V0SnoVvqTTIAbGqdCr3O3TN1RedWMwvbRTsX4hdN1BjIFxEHqdQq/nQI/usJdAx8A4A7qz6JlS3GSg+aj1iHEVe6C/IhwwME6Fnvbxl+TbUdqqMeMquso+tQS+BDoGxqnQTUKc+0+SrwW6H/L6yriKWcGpXxfpGBhnQNd1nUO3oyw66lfGVeyB/oqyDwPjVOip+y8Mipm3dAbHVazTsuDV0DEwToh0MSl6P6IbZ1epesS4ij7TF/CcjoFxYvHen41rSNo4YWAc9zXsyu17LYAYGPnufQ8COtCBDnQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0VO/BwJhc3zr8J6+GviEDo79YtAcD41KHhlw09LUbGE0xo3yHd+8yjBOfNqCH1RswMFratooR7trPhXpnWx35vw99CwZG+78ZSzKfOIOWudqdBfouDIz+fssnwZVX13ujvgcDY3CvZRNN8b5lA6NvweWTJCU05HZmYNyjdm9gBDrfvQMdAR0BHQEdrQf63z+MgL4r6DIBOpFOvhDpiEhHRDoi0hGRjoh0RKSjl0Dna1igAx3oaIfQ3bA0UXptCbzDCIxqa8bHMV2gNwFddxCPHoGxGuoLqut1GuRue9nWDv37IzAOdt5eawEwArp3/wWzskrGLVw+9O+PwOh8XJV4N6PxMRl6sVpVDXC7Tldh3MKYK3EIu+VD//4IjKF4tzY+1TNg11rG5hoHPfp+7Jhmq4T+7REYHXQ7plflq31j5gvQg6Fz09DXM474HUZgjDY+N/Si3AM6gb4u6qMMjH2Rvi7o3xqBMUBXVd0aj3FlQy+Oi/Ro9HPZo/z4g2vBfocRGJV4N02TLzc+xqEXN9WQG9K67uy7pWQj3s2Z0Nd1Z98vJdvwbvLd+w4FdKADHegI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoqB47GN+6unVnuoOB0Xej63SVWmvnqXHQV9wd8A4GxrwX/I37aQ1ZtX3o3zcwdqGroaNsBbrtLipDL64S+vcNjL7nf2V3qJ1BJg70VaWjOq6hn/AN6G58Jhl6cZ3Qv29gVGKLcDtE6K72t4ORRpfnJiLdZoBerb3hDgZGA1YpnbycIDTgWqO7df38K4Xu0r3eSP+2gdENQJhFuk6gp5G+GejVquv07xsYg0811ulVPLRydXqEvviMGteQs1X7OnUHA2OwLIbXbyjv5jTtQB/ebnDHFbi4R38jt1botzTVwNi/cF25s3vokx6x9gYdbUdABzrQgY6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCO6jEjOyQaMOzp3tm8j+HLhIFxKvTc/ec7+bZZ63xzHbJqCaObYGCcAb3OoNdXodc59NwW9iroGBhnQK9U2jdcyYiDzqnnBiWUtFoXjAq2iKVAx8A4A7qOpjzlvU3eqWdLwypAl/JO9XsBXwUdA+Nk6Mq7/2pP2w5Z5fp6++wwc97/FMMk9wK+DDoGxsmR7t1/EXqSOp00lBYLHQPjVOhVGGrQ07YFunPqpcV7cDpqPxTvYlrvGBinQDetNO/+q10rzjbdnFMvacgZ+tbQFx5yl/OcjoFxEvTtCwPjDqFjYOS7910I6EAHOtAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQUT1itKb+3arVePcwME6G3smxajDbFg5dd1KBgXG70DEwzoBu3H/Sxd1MEpOXkoWx7/gyoWNgnAo9WvS8SyTcDlXm5FoudAyMU6FXIckh42Kk27IzDNK4WOgYGCdCF2dWjPSsTrfUUz/YMqFjYJwKvQq1VpJTdVa8V8GvusQ0Y2CcDl1aQbXUdiY1zu9nKz5vYPQGwWh1XBZ0DIxToNd50XdVC43025eNgXE+9JUKAyPfve9CQAc60IGOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6Ajuo5BsYqrtNxYd94bYsQBsbJ0Fs5pusBN9vyoesOYgyMYw2M64OOgXEGdOfNq8TgYfx+Svkku9LQdP72w/iohfX2x8A4GbrQ9t48GVvThb+4Hypv8xD/k51bVI9pDIwzIj0YQjz0yrXgKpcdSgX7nlhAlnWrY2D8BnTr+tLBzBf6+PsyLqS8XlqkY2D8PvRQvKe0lZSUKoudBUHHwDgZumvG2JF1rzbkqiWMudiFjoFxCvQdCAMjIzACHW1TQAc60IGOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoAOdKADHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHehABzoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjrQgQ50oAMdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHehABzrQgY6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgA50oAMdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEd6EAHOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoCOtCBDnQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0BHQEdAR0FKFb5sffgb4n6E5ABzraNHSZUKfvCjoNOaADHehom9Avjb6Avi/obw10In1n0I9NoAN9b9DfLtTpu4N+/AL6/qDTegc60IGOtge976fVv3+gLcvx/S2DTrZsW/84pMqK93/9oCDcln46sP3Qpcx39f3G9fPvRrtI6fGnAzsI/Q3oW4T+dhX6BeibhP51Bfob0LcJ/XIF+gXoG4X+NQj9DehbhX4h0ol06vQdQD/Seqf1znP69qEfr0E/An2L0I+D0H+zq/75Yxc5sSP97sD2Qud3qG3rn33Q0Z4EdKAjoCOgI6AjoCOgI6AjoCOgI6AjoCOgI6AjoKPR0OlnsAe1oPMqih3ob6ADHeh7hK7rqrVJpf0n3d67Cst0thCtEHpON4eus/uhcjeJjhtUgF9/pNe9ka4D9L5IB/qqoFcNPxO+SpuIbyYeqFLNB7tOK7Pe8q20rptPSmu70CyvqmadUmTtyqALXSnmq1hoa3Mf1IZyWGigV+afdgubf+a2INLXCF3q6ibSVYh0E9C1uyHc3pZzJTdEhF4DfWXQDVwb4TpB6ai7SL8GvZKIB/oaodvi3dXY2vPVoehPFrriPUS6gw72lUFXyrbgmuZZ0y4zczbQlQXczFnOykM3NYBpyMk61wCUmgCtBfpI6aHFhPh2oQ+oIsT3Bx2tEDq/Ne/w93S0w54zCOgI6AjoCOgI6AjoaHH6f3S5TED5i8hbAAAAAElFTkSuQmCC" alt="Searching for ssh shows each placement with its path, including the separate configuration and diagnostics groups."><span aria-hidden="true">⤢</span></button><figcaption>Searching for ssh shows each placement with its path, including the separate configuration and diagnostics groups.</figcaption></figure>
+<h3>Search shortcuts</h3>
+<p><b>Ctrl+F</b> focuses search from the catalog tree or results. <b>Down</b> enters the result list. <b>Return</b> opens a result. <b>Escape</b> or <b>Clear</b> restores the tree. Try words in any order, a category path or an ID such as <code>workbench.view.search</code>.</p>
+<p><b>Unplaced</b> means the command exists but has no placement in your current catalog. Duplicate results can lead to the same action through different paths.</p>
+<footer>
+<a href="#ch6"><small>← Previous</small>Edit, copy and reopen</a>
+<a href="#ch8"><small>Next →</small>Customize the catalog</a>
+</footer></article>
+<article id="ch8" tabindex="-1"><div class="eyebrow">Make it yours / 08</div><h1>Customize the catalog</h1>
+<p>Give a command a second home. For example, put Search and Explorer together in a category called Daily work, while leaving their original entries available.</p>
+<h3>Add a category and references</h3>
+<p class="step"><span>1</span>Open <b>☰ → View → Edit command catalog…</b> and choose <b>Visual Studio Code</b>.</p>
+<p class="step"><span>2</span>Choose <b>Add category</b> and name it <b>Daily work</b>. Select it as the destination and use <b>Add action reference</b> for <b>Search</b> and <b>Explorer</b> from the available actions.</p>
+<p class="step"><span>3</span>Use <b>Return</b> to expand or collapse a category. <b>Delete</b> removes the selected draft item. Review the tree before saving.</p>
+<p class="step"><span>4</span>Choose <b>Save catalog</b> or press <b>Ctrl+S</b>. Reopen the catalog and search for <b>Daily work</b> to check both placements.</p>
+<h3>What changes when you save</h3>
+<p>The editor closes open detail tabs for the changed catalog. Reopen the relevant page from the updated tree. Personal panels and other applications remain open. Moving a reference changes discovery only. It cannot grant an application permission to execute a command.</p>
+<h3>Restore the original organization</h3>
+<p>Choose <b>Reset to default</b> in the editor. Review the draft, then save to replace your custom organization or cancel to keep it. Back up the catalog first if you may want it again.</p>
+<aside>An unknown reference can survive an upgrade. It stays disabled until its application supplies the matching command again.</aside>
+<footer>
+<a href="#ch7"><small>← Previous</small>Search and organize commands</a>
+<a href="#ch9"><small>Next →</small>Connect VS Code</a>
+</footer></article>
+<article id="ch9" tabindex="-1"><div class="eyebrow">Visual Studio Code / 09</div><h1>Connect VS Code</h1>
+<p>The optional MenuMenu Bridge makes a curated set of VS Code commands available to a local MenuMenu window. A working 0.2.0 bridge is compatible with this desktop release.</p>
+<h3>Install the extension</h3>
+<p class="step"><span>1</span>Download the <a href="https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix">0.3.0 VSIX</a> and its <a href="https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix.sha256">checksum</a> into the same directory. Run the following command there and check for <b>OK</b> before continuing.</p>
+<pre>sha256sum -c menumenu-bridge-0.3.0.vsix.sha256</pre>
+<p class="step"><span>2</span>In VS Code, press <b>Ctrl+Shift+X</b>. Choose <b>… → Install from VSIX…</b> and select the downloaded VSIX. Reload the window if asked.</p>
+<p class="step"><span>3</span>Keep one local VS Code window open. Start MenuMenu under the same Linux account in the same desktop session.</p>
+<h3>Start the bridge and verify the connection</h3>
+<p>Open <b>Visual Studio Code → MenuMenu / Connection</b> and choose <b>MenuMenu: Start Bridge</b>. Alternatively, press <b>Ctrl+Shift+P</b> in VS Code and run <b>MenuMenu: Start Bridge</b>. Wait for <b>Connected</b>.</p>
+<p>Search for <b>Explorer</b> in MenuMenu. Open its action page, then click the button. In VS Code, the Explorer sidebar should appear. Use <b>Search</b> to switch views.</p>
+<aside>If the window changes, wait for MenuMenu to rediscover it and confirm the intended window before trying again. An old target can be refused even if the commands look identical.</aside>
+<footer>
+<a href="#ch8"><small>← Previous</small>Customize the catalog</a>
+<a href="#ch10"><small>Next →</small>Build a VS Code workspace</a>
+</footer></article>
+<article id="ch10" tabindex="-1"><div class="eyebrow">Visual Studio Code / 10</div><h1>Build a VS Code workspace</h1>
+<p>Put navigation, workbench and appearance actions on one personal panel. You can design it offline and connect the bridge when you are ready to try it.</p>
+<h3>Arrange three groups</h3>
+<p>Create a <b>Visual Studio Code</b> personal panel with <b>3</b> columns. Rename Actions to <b>Navigate</b>. Add the other groups and use <b>Add control → action</b> for each item.</p>
+<p class="bullet"><b>Navigate</b> — Explorer, Search, Source Control, Run and Debug, Extensions.</p>
+<p class="bullet"><b>Workbench</b> — Toggle Panel (Ctrl+J), Toggle Integrated Terminal, Toggle Sidebar, New Untitled File, Developer: Reload Window.</p>
+<p class="bullet"><b>Appearance &amp; preferences</b> — Settings, Keyboard Shortcuts, Color Theme, Toggle Zen Mode, Zoom In, Zoom Out.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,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" alt="A three-column VS Code panel. Short display labels keep related actions together."><span aria-hidden="true">⤢</span></button><figcaption>A three-column VS Code panel. Short display labels keep related actions together.</figcaption></figure>
+<h3>Terminal and SSH</h3>
+<p><b>Toggle Panel</b> changes panel visibility. <b>Toggle Integrated Terminal</b> can focus an existing terminal. To create one explicitly, use <b>Terminal → New Terminal</b> in VS Code.</p>
+<p>Open <b>Networking → SSH</b> to find connection commands, configuration files and <b>Show Log</b>. Install the relevant Remote - SSH or Remote Explorer extension in VS Code and start the bridge. Only registered commands become available. Host selection and authentication stay in VS Code.</p>
+<footer>
+<a href="#ch9"><small>← Previous</small>Connect VS Code</a>
+<a href="#ch11"><small>Next →</small>Read the Hermes dashboard</a>
+</footer></article>
+<article id="ch11" tabindex="-1"><div class="eyebrow">Hermes Agent / 11</div><h1>Read the Hermes dashboard</h1>
+<p>Open <b>Hermes Agent</b> from Home. MenuMenu uses the local Hermes installation for the same Linux account. You can browse the catalog while the gateway is offline.</p>
+<h3>Check the connection</h3>
+<p>Find <b>Check Hermes version</b> and run it to check the CLI. Run <b>Refresh gateway status</b> separately. A version can be available while the gateway is stopped. The refresh reads status without starting the gateway.</p>
+<h3>Follow current work</h3>
+<p>Run <b>Refresh agent activity</b>. Check <b>Agent state</b>, <b>Current activity</b>, <b>Elapsed time</b> and <b>Pending approvals</b> together. A running gateway can be idle. If an approval is pending, return to Hermes to review it. The panel cannot approve it for you.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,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" alt="Hermes Operations combines scheduled jobs and profile information with the controls used to refresh them."><span aria-hidden="true">⤢</span></button><figcaption>Hermes Operations combines scheduled jobs and profile information with the controls used to refresh them.</figcaption></figure>
+<h3>Find the result</h3>
+<p>On a catalog action page, inspect the values beside or below its controls. Scroll in a short window. <b>Show notes</b> expands the guidance for the action. The message at the bottom reports progress or completion.</p>
+<footer>
+<a href="#ch10"><small>← Previous</small>Build a VS Code workspace</a>
+<a href="#ch12"><small>Next →</small>Understand usage and context</a>
+</footer></article>
+<article id="ch12" tabindex="-1"><div class="eyebrow">Hermes Agent / 12</div><h1>Understand usage and context</h1>
+<p>Run <b>Refresh usage and context</b> in Hermes Agent. These figures come from local records. The refresh does not submit a prompt.</p>
+<h3>Read four different measurements</h3>
+<p class="bullet"><b>Session input tokens</b> and <b>Session output tokens</b> count recorded traffic over the session. Cached tokens are reported separately. Avoid adding counters together to estimate the bill.</p>
+<p class="bullet"><b>Context usage</b> is the current recorded context size. <b>Context limit</b> is the available window. A value of 66,000 against 131,072 is about 50% utilization.</p>
+<p class="bullet"><b>Compressions</b> counts recorded context compactions. A long session can accumulate more input tokens than its current context holds.</p>
+<p class="bullet"><b>Started today</b> includes sessions that began on the current local date. An overnight session that started yesterday can still be active and absent from this group.</p>
+<h3>Read costs carefully</h3>
+<p>An estimated cost carries a <b>~</b> marker. An actual cost depends on provider reporting. <b>Unavailable</b> is unknown, <b>partial</b> means some records are missing and <b>Included</b> indicates included usage. Do not treat any of these as a verified zero charge.</p>
+<h3>Recreate the Control Room</h3>
+<p>Create a two-column Hermes panel. In <b>Gateway &amp; agent</b> add indicators for gateway status, agent state, active agents, current activity, elapsed time, pending approvals and Hermes version. In <b>Usage &amp; context</b> add session input, output and cached tokens, context usage, limit, utilization and estimated session cost. Save the layout and compare it with the first chapter.</p>
+<footer>
+<a href="#ch11"><small>← Previous</small>Read the Hermes dashboard</a>
+<a href="#ch13"><small>Next →</small>Choose a model</a>
+</footer></article>
+<article id="ch13" tabindex="-1"><div class="eyebrow">Hermes Agent / 13</div><h1>Choose a model</h1>
+<p>First decide whether you want a new default for future sessions or a model for just one project launch.</p>
+<h3>Read the configured model</h3>
+<p>Open <b>Models</b> and run <b>Refresh model configuration</b>. Check the configured default, provider, reasoning setting and fallbacks. A live session may use a different model. <b>No active turn</b> means there is no current turn to report.</p>
+<h3>Change the default</h3>
+<p class="step"><span>1</span>Note the existing model, provider and target profile. Choose <b>Choose default model…</b>.</p>
+<p class="step"><span>2</span>Search by model name and filter by provider. Check the provider carefully when the same model appears more than once.</p>
+<p class="step"><span>3</span>Select <b>Apply</b> and read the confirmation. Cancel if the scope is wrong. After confirming, wait for verification and refresh the configuration.</p>
+<p class="step"><span>4</span>To change back, select the previous model and provider and verify them again. A running session keeps its existing selection.</p>
+<h3>Keep a shortlist</h3>
+<p>Choose <b>Add favorite</b> in the selection dialog. <b>Use favorite model…</b> opens the saved model shortlist. Removing a favorite changes the shortlist only. Favorites live in MenuMenu preferences and related model actions share them.</p>
+<aside>For a single launch, use <b>Model override</b> in <b>New session…</b>. This leaves the persistent default alone.</aside>
+<footer>
+<a href="#ch12"><small>← Previous</small>Understand usage and context</a>
+<a href="#ch14"><small>Next →</small>Start a project session</a>
+</footer></article>
+<article id="ch14" tabindex="-1"><div class="eyebrow">Hermes Agent / 14</div><h1>Start a project session</h1>
+<p>A saved project is a reusable launch form. A session is a conversation running in Hermes. One project can be used to launch several sessions.</p>
+<h3>Open a new terminal</h3>
+<p class="step"><span>1</span>Choose <b>New session…</b> in Hermes Agent. Select <b>New project</b> and enter a local <b>Project name</b>.</p>
+<p class="step"><span>2</span>Use <b>Browse…</b> to select an existing <b>Working directory</b>. Check <b>Profile</b>. Keep <b>Use profile default</b> or choose a model override.</p>
+<p class="step"><span>3</span>Optionally enter a unique <b>Session name</b>. Choose <b>Save project</b> to keep the launch settings. Select <b>Start</b> when ready.</p>
+<p class="step"><span>4</span>Check the new terminal for the Hermes prompt and working directory. Terminal launch alone does not confirm that Hermes started.</p>
+<figure><button class="zoom" aria-label="Enlarge image"><img src="data:image/png;base64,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" alt="The launch form uses a sample project. Choose a directory that exists on your own computer."><span aria-hidden="true">⤢</span></button><figcaption>The launch form uses a sample project. Choose a directory that exists on your own computer.</figcaption></figure>
+<p><b>Delete project</b> removes only the saved definition. Project directories and conversations remain. Reusing an existing session name can be refused. Pick a fresh name or resume the existing session.</p>
+<footer>
+<a href="#ch13"><small>← Previous</small>Choose a model</a>
+<a href="#ch15"><small>Next →</small>Inspect and resume sessions</a>
+</footer></article>
+<article id="ch15" tabindex="-1"><div class="eyebrow">Hermes Agent / 15</div><h1>Inspect and resume sessions</h1>
+<p>Use inspection to identify the right conversation before opening another terminal.</p>
+<h3>Check a profile</h3>
+<p>Choose <b>Refresh profiles</b>, then <b>Inspect profile…</b>. Select a profile and review its configured model and provider. Inspection changes the displayed selection only. To launch under that profile, select it separately in <b>New session…</b>.</p>
+<h3>Inspect a session</h3>
+<p class="step"><span>1</span>Run <b>Refresh sessions</b> and review the active and recent session entries.</p>
+<p class="step"><span>2</span>Use <b>Inspect session…</b> to select a reference. Check its state, last activity, model, provider and selected-session metrics.</p>
+<p class="step"><span>3</span>Compare the selected session with the active one. They may be different. The panel shows metadata without displaying conversation content.</p>
+<h3>Continue earlier work</h3>
+<p>Choose <b>Resume session…</b>, select an eligible inactive or completed session and check the confirmation. Active or uncertain sessions are excluded. Check the terminal after it opens. If no working directory was recorded, review the fallback notice and verify the directory before doing any work.</p>
+<aside>Session visibility depends on the local store being read. If a session is missing, check the Hermes home and profile that created it. Inspecting a profile does not combine the histories of all profiles.</aside>
+<footer>
+<a href="#ch14"><small>← Previous</small>Start a project session</a>
+<a href="#ch16"><small>Next →</small>Manage scheduled jobs</a>
+</footer></article>
+<article id="ch16" tabindex="-1"><div class="eyebrow">Hermes Agent / 16</div><h1>Manage scheduled jobs</h1>
+<p>Start with <b>Refresh scheduled jobs</b>. Check the scheduler, next execution, last result, errors and execution history before changing anything.</p>
+<h3>Pause and restore a schedule</h3>
+<p class="step"><span>1</span>Choose <b>Disable scheduled job…</b> and select an existing eligible job. Check the name, schedule and target profile before confirming.</p>
+<p class="step"><span>2</span>Refresh the list and verify the changed state. Disabling a schedule does not undo previous executions.</p>
+<p class="step"><span>3</span>To restore it, choose <b>Enable scheduled job…</b>. Verify the next scheduled execution after the change.</p>
+<h3>Run once</h3>
+<p><b>Run scheduled job now…</b> requests a real execution. The job may contact services, change files or incur costs. Review its definition in Hermes before confirming. Refresh execution history to check the result.</p>
+<aside>If an acknowledgement is missing, inspect the job history before trying again. A timeout does not establish that the job never ran.</aside>
+<h3>When controls are disabled</h3>
+<p>An empty list is normal when no jobs exist. Check the profile and scheduler if you expected entries. Create or edit the job definition in Hermes. MenuMenu manages existing jobs.</p>
+<footer>
+<a href="#ch15"><small>← Previous</small>Inspect and resume sessions</a>
+<a href="#ch17"><small>Next →</small>Skills, tools and MCP</a>
+</footer></article>
+<article id="ch17" tabindex="-1"><div class="eyebrow">Hermes Agent / 17</div><h1>Skills, tools and MCP</h1>
+<p>These three areas have separate inventories. Start by inspecting one item, then decide whether a change is needed.</p>
+<h3>Skills</h3>
+<p>Run <b>Refresh skills</b> and <b>Inspect skill…</b>. Check the name, availability and scope. <b>Disable skill…</b> changes the disabled list for the displayed scope. The skill files remain installed. Use <b>Enable skill…</b> to reverse that choice.</p>
+<h3>Toolsets</h3>
+<p>Run <b>Refresh tools</b> and <b>Inspect toolset…</b>. Check the CLI platform and profile. <b>Enable toolset…</b> and <b>Disable toolset…</b> change availability for future CLI sessions. Required external packages may still be missing.</p>
+<h3>MCP servers</h3>
+<p>Run <b>Refresh MCP servers</b> and <b>Inspect MCP server…</b>. Configuration and live connection state are separate. <b>Not probed</b> means the listing did not test a live connection. Enabling or disabling an MCP entry changes configuration without starting or stopping a server.</p>
+<h3>Verify any change</h3>
+<p>Read the target profile and scope in the confirmation. Cancel if they differ from what you expected. Avoid editing the same settings elsewhere while a change runs. Wait for the result, refresh, then check the next session. Running sessions keep their current settings.</p>
+<footer>
+<a href="#ch16"><small>← Previous</small>Manage scheduled jobs</a>
+<a href="#ch18"><small>Next →</small>Back up and upgrade</a>
+</footer></article>
+<article id="ch18" tabindex="-1"><div class="eyebrow">Support / 18</div><h1>Back up and upgrade</h1>
+<p>MenuMenu normally stores settings under <code>~/.config/menumenu/</code>. If you set XDG_CONFIG_HOME, use its menumenu subdirectory instead.</p>
+<h3>Make a backup</h3>
+<p>Close MenuMenu. Copy the entire configuration folder to a new private location. Also copy any panel files saved elsewhere. A backup can contain local paths and project labels. Keep it private.</p>
+<p class="bullet"><b>panel.json</b> and personal panel files contain the layouts, labels and bindings.</p>
+<p class="bullet"><b>preferences.json</b> includes the visual skin, tab behavior, favorite choices and saved form definitions.</p>
+<p class="bullet"><b>&lt;adapter&gt;-taxonomy.json</b> stores a customized command catalog for one application.</p>
+<h3>Move from 0.2.0</h3>
+<p>Install 0.3.0 in a separate source folder using the same Linux account. Start it with the same configuration directory. Open a familiar panel and compare its layout, skin, tab behavior and custom categories. The 0.2.0 bridge remains compatible. For a newer VSIX, install it, reload VS Code and start the bridge again.</p>
+<h3>Recover settings</h3>
+<p>Close the app, rename the current configuration folder to keep a copy, then copy your backup back to the original location. Restart and check the panels. Restore external panel files separately. This does not restore Hermes configuration or conversations.</p>
+<aside>Earlier development builds stored some favorites together. MenuMenu waits for complete lists before assigning old entries. Ambiguous choices are retained in an archive. You can add the intended item to its current list yourself.</aside>
+<footer>
+<a href="#ch17"><small>← Previous</small>Skills, tools and MCP</a>
+<a href="#ch19"><small>Next →</small>Troubleshooting</a>
+</footer></article>
+<article id="ch19" tabindex="-1"><div class="eyebrow">Support / 19</div><h1>Troubleshooting</h1>
+<p>Find the symptom first. Use the smallest check that can distinguish a connection issue from a panel configuration issue.</p>
+<h3>The program does not open</h3>
+<p><b>No module named menumenu</b> — run the start command from the directory containing the menumenu folder. <b>No module named tkinter</b> — install python3-tk for your Python interpreter. If the display is unavailable, try a local graphical session. The headless demo checks only the core.</p>
+<h3>A button is gray or a value is missing</h3>
+<p>Check the application connection, the selected profile and whether the action applies in the current state. An old binding may still exist in a panel after its command disappears. Use <b>Edit layout → Edit selected</b> to inspect the binding. Unavailable data should not be read as zero.</p>
+<h3>The bridge is ready but commands are disabled</h3>
+<p>Run <b>MenuMenu: Start Bridge</b>. After a reload, wait for the local bridge and start it again. Close extra VS Code windows if the target is ambiguous. For SSH actions, confirm the provider extension is installed locally. Check VS Code before repeating an unacknowledged command.</p>
+<h3>Hermes shows no activity</h3>
+<p>Verify the CLI separately from the gateway. Confirm that the desktop uses the same account and Hermes home as the intended session. Refresh the relevant section. A stopped gateway, an idle agent and a missing session store are different conditions.</p>
+<h3>A click seems to do nothing</h3>
+<p>Check the bottom status line, expand <b>Show notes</b> and look in the target application. A pending action can temporarily disable its button. Avoid repeated clicks. When reporting an issue, include the version and steps, and remove private paths, tokens and conversation content.</p>
+<footer>
+<a href="#ch18"><small>← Previous</small>Back up and upgrade</a>
+<a href="#ch20"><small>Next →</small>Glossary and shortcuts</a>
+</footer></article>
+<article id="ch20" tabindex="-1"><div class="eyebrow">Support / 20</div><h1>Glossary and shortcuts</h1>
+<h3>Words used in this guide</h3>
+<p><b>Adapter</b> — the part of MenuMenu that supplies an application’s commands and state. <b>Bridge</b> — the local VS Code extension that accepts the supported requests.</p>
+<p><b>Catalog</b> — a searchable organization of commands. <b>Placement</b> — one location in the catalog. A single command can have several placements.</p>
+<p><b>Panel</b> — your saved arrangement of controls for one application. <b>Binding</b> — the action or state field behind a control. <b>Indicator</b> — a read-only display of a value.</p>
+<p><b>Gateway</b> — a Hermes service that can report live activity. <b>Profile</b> — a Hermes configuration context. <b>Project</b> — saved launch settings in MenuMenu. <b>Session</b> — an individual Hermes conversation.</p>
+<p><b>VSIX</b> — an installable VS Code extension archive. <b>MCP</b> — Model Context Protocol, used by Hermes to access configured servers.</p>
+<h3>Keyboard reference</h3>
+<p class="bullet"><b>Catalog</b> — Ctrl+F focuses search, Down moves to results, Return opens a page and Escape clears the query.</p>
+<p class="bullet"><b>Catalog editor</b> — Return toggles a branch, Delete removes a draft item and Ctrl+S saves.</p>
+<p class="bullet"><b>VS Code</b> — Ctrl+Shift+P opens the Command Palette, Ctrl+Shift+X opens Extensions and Ctrl+J toggles the panel.</p>
+<h3>Further reading</h3>
+<p>Read the <a href="https://github.com/lbarjak/MenuMenu/blob/v0.3.0/docs/INSTALL.md">installation guide</a>, <a href="https://github.com/lbarjak/MenuMenu/blob/v0.3.0/menumenu_vscode/README.md">VS Code guide</a> or <a href="https://github.com/lbarjak/MenuMenu/blob/v0.3.0/menumenu_hermes/README.md">Hermes indicator reference</a> for technical details.</p>
+<footer>
+<a href="#ch19"><small>← Previous</small>Troubleshooting</a>
+<a href="#ch21"><small>Next →</small>VS Code commands · 1–16</a>
+</footer></article>
+<article id="ch21" tabindex="-1"><div class="eyebrow">Command reference / 21</div><h1>VS Code commands · 1–16</h1>
+<div class="command"><b>Developer: Reload Window</b><small>Command Palette (Ctrl+Shift+P) › Developer</small><code>workbench.action.reloadWindow</code></div>
+<div class="command"><b>New Untitled File</b><small>Command Palette (Ctrl+Shift+P) › File</small><code>workbench.action.files.newUntitledFile</code></div>
+<div class="command"><b>Explorer</b><small>Command Palette (Ctrl+Shift+P) › View › Sidebar</small><code>workbench.view.explorer</code></div>
+<div class="command"><b>Search</b><small>Command Palette (Ctrl+Shift+P) › View › Sidebar</small><code>workbench.view.search</code></div>
+<div class="command"><b>Source Control</b><small>Command Palette (Ctrl+Shift+P) › View › Sidebar</small><code>workbench.view.scm</code></div>
+<div class="command"><b>Run and Debug</b><small>Command Palette (Ctrl+Shift+P) › View › Sidebar</small><code>workbench.view.debug</code></div>
+<div class="command"><b>Extensions</b><small>Command Palette (Ctrl+Shift+P) › View › Sidebar</small><code>workbench.view.extensions</code></div>
+<div class="command"><b>Toggle Sidebar</b><small>Command Palette (Ctrl+Shift+P) › View › Appearance</small><code>workbench.action.toggleSidebarVisibility</code></div>
+<div class="command"><b>Toggle Zen Mode</b><small>Command Palette (Ctrl+Shift+P) › View › Appearance</small><code>workbench.action.toggleZenMode</code></div>
+<div class="command"><b>Zoom In</b><small>Command Palette (Ctrl+Shift+P) › View › Appearance</small><code>workbench.action.zoomIn</code></div>
+<div class="command"><b>Zoom Out</b><small>Command Palette (Ctrl+Shift+P) › View › Appearance</small><code>workbench.action.zoomOut</code></div>
+<div class="command"><b>Reset Zoom</b><small>Command Palette (Ctrl+Shift+P) › View › Appearance</small><code>workbench.action.zoomReset</code></div>
+<div class="command"><b>Toggle Integrated Terminal</b><small>Command Palette (Ctrl+Shift+P) › Terminal</small><code>workbench.action.terminal.toggleTerminal</code></div>
+<div class="command"><b>Toggle Panel (Ctrl+J)</b><small>Command Palette (Ctrl+Shift+P) › Terminal</small><code>workbench.action.togglePanel</code></div>
+<div class="command"><b>Settings</b><small>Command Palette (Ctrl+Shift+P) › Preferences</small><code>workbench.action.openSettings</code></div>
+<div class="command"><b>Keyboard Shortcuts</b><small>Command Palette (Ctrl+Shift+P) › Preferences</small><code>workbench.action.openGlobalKeybindings</code></div>
+<footer>
+<a href="#ch20"><small>← Previous</small>Glossary and shortcuts</a>
+<a href="#ch22"><small>Next →</small>VS Code commands · 17–31</a>
+</footer></article>
+<article id="ch22" tabindex="-1"><div class="eyebrow">Command reference / 22</div><h1>VS Code commands · 17–31</h1>
+<div class="command"><b>Color Theme</b><small>Command Palette (Ctrl+Shift+P) › Preferences</small><code>workbench.action.selectTheme</code></div>
+<div class="command"><b>MenuMenu: Start Bridge</b><small>MenuMenu</small><code>menumenu.startBridge</code></div>
+<div class="command"><b>Connect to Host...</b><small>Networking › SSH › Connections</small><code>opensshremotes.openEmptyWindow</code></div>
+<div class="command"><b>Connect Current Window to Host...</b><small>Networking › SSH › Connections</small><code>opensshremotes.openEmptyWindowInCurrentWindow</code></div>
+<div class="command"><b>New Window on Active Host</b><small>Networking › SSH › Connections</small><code>opensshremotes.openEmptyWindowOnCurrentHost</code></div>
+<div class="command"><b>Open Web UI</b><small>Networking › SSH › Connections</small><code>opensshremotes.openWebUI</code></div>
+<div class="command"><b>Open SSH Configuration File...</b><small>Networking › SSH › Configuration</small><code>opensshremotes.openConfigFile</code></div>
+<div class="command"><b>Open SSH Config File (Remote Explorer)</b><small>Networking › SSH › Configuration</small><code>remote-explorer.configureSsh</code></div>
+<div class="command"><b>Add New SSH Host...</b><small>Networking › SSH › Configuration</small><code>opensshremotes.addNewSshHost</code></div>
+<div class="command"><b>Settings (Remote - SSH)</b><small>Networking › SSH › Configuration</small><code>opensshremotes.settings</code></div>
+<div class="command"><b>Show Log</b><small>Networking › SSH › Diagnostics</small><code>opensshremotes.showLog</code></div>
+<div class="command"><b>Help</b><small>Networking › SSH › Help &amp; Support</small><code>opensshremotes.getHelp</code></div>
+<div class="command"><b>Get Started with SSH</b><small>Networking › SSH › Help &amp; Support</small><code>opensshremotes.getStarted</code></div>
+<div class="command"><b>Report Issue...</b><small>Networking › SSH › Help &amp; Support</small><code>opensshremotes.reportIssue</code></div>
+<div class="command"><b>Provide Feedback</b><small>Networking › SSH › Help &amp; Support</small><code>opensshremotes.provideFeedback</code></div>
+<footer>
+<a href="#ch21"><small>← Previous</small>VS Code commands · 1–16</a>
+<a href="#ch23"><small>Next →</small>Hermes commands · 1–16</a>
+</footer></article>
+<article id="ch23" tabindex="-1"><div class="eyebrow">Command reference / 23</div><h1>Hermes commands · 1–16</h1>
+<div class="command"><b>Refresh gateway status</b><small>Hermes Agent › Gateway</small><code>hermes.refreshStatus</code></div>
+<div class="command"><b>Check Hermes version</b><small>Hermes Agent › Status</small><code>hermes.checkVersion</code></div>
+<div class="command"><b>Refresh model configuration</b><small>Hermes Agent › Models</small><code>hermes.refreshModels</code></div>
+<div class="command"><b>Choose default model...</b><small>Hermes Agent › Models</small><code>hermes.chooseDefaultModel</code></div>
+<div class="command"><b>Use favorite model...</b><small>Hermes Agent › Models</small><code>hermes.chooseFavoriteModel</code></div>
+<div class="command"><b>Refresh agent activity</b><small>Hermes Agent › Agent / Activity</small><code>hermes.refreshActivity</code></div>
+<div class="command"><b>Refresh usage and context</b><small>Hermes Agent › Usage &amp; Context</small><code>hermes.refreshUsage</code></div>
+<div class="command"><b>Refresh scheduled jobs</b><small>Hermes Agent › Scheduled Jobs</small><code>hermes.refreshJobs</code></div>
+<div class="command"><b>Enable scheduled job...</b><small>Hermes Agent › Scheduled Jobs</small><code>hermes.enableScheduledJob</code></div>
+<div class="command"><b>Disable scheduled job...</b><small>Hermes Agent › Scheduled Jobs</small><code>hermes.disableScheduledJob</code></div>
+<div class="command"><b>Run scheduled job now...</b><small>Hermes Agent › Scheduled Jobs</small><code>hermes.runScheduledJobNow</code></div>
+<div class="command"><b>Refresh sessions</b><small>Hermes Agent › Sessions</small><code>hermes.refreshSessions</code></div>
+<div class="command"><b>Inspect session...</b><small>Hermes Agent › Sessions</small><code>hermes.selectSession</code></div>
+<div class="command"><b>Refresh profiles</b><small>Hermes Agent › Profiles</small><code>hermes.refreshProfiles</code></div>
+<div class="command"><b>Inspect profile...</b><small>Hermes Agent › Profiles</small><code>hermes.selectProfile</code></div>
+<div class="command"><b>New session...</b><small>Hermes Agent › Sessions</small><code>hermes.newSession</code></div>
+<footer>
+<a href="#ch22"><small>← Previous</small>VS Code commands · 17–31</a>
+<a href="#ch24"><small>Next →</small>Hermes commands · 17–29</a>
+</footer></article>
+<article id="ch24" tabindex="-1"><div class="eyebrow">Command reference / 24</div><h1>Hermes commands · 17–29</h1>
+<div class="command"><b>Resume session...</b><small>Hermes Agent › Sessions</small><code>hermes.resumeSession</code></div>
+<div class="command"><b>Refresh skills</b><small>Hermes Agent › Skills</small><code>hermes.refreshSkills</code></div>
+<div class="command"><b>Inspect skill...</b><small>Hermes Agent › Skills</small><code>hermes.selectSkill</code></div>
+<div class="command"><b>Enable skill...</b><small>Hermes Agent › Skills</small><code>hermes.enableSkill</code></div>
+<div class="command"><b>Disable skill...</b><small>Hermes Agent › Skills</small><code>hermes.disableSkill</code></div>
+<div class="command"><b>Refresh tools</b><small>Hermes Agent › Tools</small><code>hermes.refreshTools</code></div>
+<div class="command"><b>Inspect toolset...</b><small>Hermes Agent › Tools</small><code>hermes.selectTool</code></div>
+<div class="command"><b>Enable toolset...</b><small>Hermes Agent › Tools</small><code>hermes.enableTool</code></div>
+<div class="command"><b>Disable toolset...</b><small>Hermes Agent › Tools</small><code>hermes.disableTool</code></div>
+<div class="command"><b>Refresh MCP servers</b><small>Hermes Agent › MCP Servers</small><code>hermes.refreshMcpServers</code></div>
+<div class="command"><b>Inspect MCP server...</b><small>Hermes Agent › MCP Servers</small><code>hermes.selectMcpServer</code></div>
+<div class="command"><b>Enable MCP server...</b><small>Hermes Agent › MCP Servers</small><code>hermes.enableMcpServer</code></div>
+<div class="command"><b>Disable MCP server...</b><small>Hermes Agent › MCP Servers</small><code>hermes.disableMcpServer</code></div>
+<footer>
+<a href="#ch23"><small>← Previous</small>Hermes commands · 1–16</a>
+</footer></article></main>
+</div>
+<dialog id="viewer" aria-label="Full-size screenshot"><form method="dialog"><button>× Close</button></form><img alt=""></dialog>
+<script>
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s));
+const articles=all('article'), input=$('#query'), toc=$('#toc'), results=$('#results');
+const small=matchMedia('(max-width:820px)');
+function switchTheme(dark){
+ document.documentElement.dataset.theme=dark?'dark':'light';
+ const target=dark?'Daylight':'Midnight';
+ $('#theme span').textContent=target;
+ $('#theme').setAttribute('aria-label','Switch to '+target);
+ try{localStorage.setItem('mm-manual-theme',dark?'dark':'light')}catch{}
+}
+let dark=matchMedia('(prefers-color-scheme: dark)').matches;
+try{const saved=localStorage.getItem('mm-manual-theme');if(saved)dark=saved==='dark'}catch{}
+switchTheme(dark);
+$('#theme').onclick=()=>switchTheme(document.documentElement.dataset.theme!=='dark');
+function drawer(open){
+ document.body.classList.toggle('open',open);
+ $('#menu').setAttribute('aria-expanded',String(open));
+}
+$('#menu').onclick=()=>{
+ drawer(!document.body.classList.contains('open'));
+ if(document.body.classList.contains('open')&&!input.value){
+  $('nav').scrollTop=Math.max(0,$('[aria-current]').offsetTop-130);
+ }
+};
+small.addEventListener('change',()=>drawer(false));
+$('#shade').onclick=()=>drawer(false);
+function find(){if(small.matches)drawer(true);input.focus();input.select()}
+$('#find').onclick=find;
+const catalog=articles.map(a=>({a,title:a.querySelector('h1').textContent,
+ text:Array.from(a.querySelectorAll('h1,p,h3,aside,figcaption,pre,.command')).map(el=>el.textContent).join(' ')}));
+function matches(text,q){
+ const hay=text.toLowerCase();
+ return q.toLowerCase().trim().split(/\s+/).every(token=>hay.includes(token));
+}
+function search(){
+ const q=input.value.trim();
+ results.replaceChildren();toc.hidden=!!q;$('#count').textContent='';
+ if(!q)return;
+ for(const {a,title,text} of catalog){
+  if(!matches(text,q))continue;
+  const pos=text.toLowerCase().indexOf(q.toLowerCase().split(/\s+/)[0]);
+  const link=document.createElement('a'),desc=document.createElement('small');
+  link.href='#'+a.id;link.textContent=title;
+  desc.textContent=(pos>30?'…':'')+text.slice(Math.max(0,pos-30),pos+85)+'…';
+  link.append(desc);results.append(link);
+ }
+ $('#count').textContent=results.childElementCount?results.childElementCount+(results.childElementCount===1?' matching chapter':' matching chapters'):'No match. Try a shorter search.';
+}
+input.oninput=search;
+input.onkeydown=e=>{if(['Enter','ArrowDown'].includes(e.key)&&results.firstChild){
+ e.preventDefault();if(e.key==='Enter')results.firstChild.click();else results.firstChild.focus();
+}};
+function show(){
+ const current=articles.find(a=>'#'+a.id===location.hash)||articles[0];
+ articles.forEach(a=>a.hidden=a!==current);
+ for(const a of all('#toc a')){
+  if(a.hash==='#'+current.id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+ }
+ input.value='';search();drawer(false);
+ document.title=current.querySelector('h1').textContent+' · MenuMenu 0.3.0';
+ current.focus({preventScroll:true});window.scrollTo(0,0);
+ const nav=$('nav'),item=$('[aria-current]');
+ if(item.offsetTop<nav.scrollTop+90||item.offsetTop>nav.scrollTop+nav.clientHeight-45)
+  nav.scrollTop=Math.max(0,item.offsetTop-130);
+}
+window.addEventListener('hashchange',show);
+document.addEventListener('click',e=>{
+ const a=e.target.closest('a');
+ if(a&&a.hash===location.hash&&a.hash.startsWith('#ch'))show();
+});
+const viewer=$('#viewer');
+for(const btn of all('.zoom'))btn.onclick=()=>{
+ const full=viewer.querySelector('img'),img=btn.querySelector('img');
+ full.src=img.src;full.alt=img.alt;viewer.showModal();
+};
+viewer.onclick=e=>{if(e.target===viewer)viewer.close()};
+document.addEventListener('keydown',e=>{
+ if(viewer.open)return;
+ if(e.key==='/'&&e.target!==input&&!e.metaKey&&!e.ctrlKey){e.preventDefault();find()}
+ if(e.key==='Escape'){input.value='';search();drawer(false);$('article:not([hidden])').focus({preventScroll:true})}
+});
+if(location.protocol==='file:'){
+ $('#offline').remove();
+ $('#pdf').href='https://github.com/lbarjak/MenuMenu/raw/main/docs/MenuMenu-0.3.0.pdf';
+}
+show();
+</script>
+</body></html>
