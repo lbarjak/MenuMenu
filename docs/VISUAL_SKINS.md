@@ -40,8 +40,11 @@ isolated, realistic, non-sensitive demonstration data:
 - Midnight — `assets/screenshots/menumenu-midnight-1000x800.png`
 - Daylight — `assets/screenshots/menumenu-daylight-1000x800.png`
 
-Both show the same **Hermes Control Room (demo)** personal panel (live status, usage/context
-metrics and session/profile inspection actions) at the 1000×800 reference size. Brand artwork
+Both show the same **Hermes Control Room** personal panel (live status, usage/context
+metrics and context utilization) at the 1000×800 reference size. Additional 0.3.0 captures for
+the Hermes Agent dashboard and new-session dialog live in
+[menumenu_hermes/README.md](../menumenu_hermes/README.md); VS Code personal panel and catalog
+search captures live in [menumenu_vscode/README.md](../menumenu_vscode/README.md). Brand artwork
 used by About and the README lives under `menumenu/assets/branding/`: the reusable
 `menumenu-logo.svg` master, antialiased `menumenu-logo.png` and `@2x` variants, and the
 antialiased red theme dot (`theme-dot.svg`, `theme-dot.png`, `theme-dot@2x.png`).

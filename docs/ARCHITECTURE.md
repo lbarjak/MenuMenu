@@ -1,6 +1,6 @@
 # Architecture — prototype milestones
 
-MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. Version 0.2.0 also includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md) and [visual skins](VISUAL_SKINS.md).
+MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. The 0.3.0 release candidate includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md), [visual skins](VISUAL_SKINS.md), and optional Visual Studio Code and Hermes Agent sibling integrations.
 
 ## Separation of concerns
 
@@ -9,6 +9,7 @@ MenuMenu is a software HMI: the controlled application owns capabilities and sta
 | `menumenu.model` | Immutable, versioned panel document and layout editing |
 | `menumenu.adapter` | Application-neutral catalog, status snapshot, action invocation and application registration |
 | `menumenu_vscode` | Optional sibling package with an external VS Code reference adapter and extension |
+| `menumenu_hermes` | Optional sibling package with the Hermes Agent read-only/confirmed-operation adapter |
 | `menumenu.runtime` | Bind controls to the adapter; determine availability and display values |
 | `menumenu.storage` | Validate and atomically save declarative JSON |
 | `menumenu.ui` | Native desktop panel and visual tree editor |
@@ -116,7 +117,7 @@ The visual appearance must be replaceable without changing panel documents, adap
 - Store the selected skin as an application preference separate from panel files. Provide a safe default and fall back to it if a skin cannot be loaded or validated.
 - Allow future renderers to implement the same visual token semantics without depending on Tk-specific style names. The exact skin format, editor, and selection UI will be designed later.
 
-The 0.2.0 baseline implements built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
+The 0.2.0 baseline and 0.3.0 release candidate implement built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
 
 ## Prior art
 
