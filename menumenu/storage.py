@@ -244,10 +244,19 @@ def load_legacy_favorite_choices(path: Path, adapter_id: str) -> list[dict]:
 
 
 def load_unmigrated_favorite_choices(path: Path, adapter_id: str) -> list[dict]:
-    """Return only legacy adapter-level entries still awaiting migration."""
+    """Return legacy entries that still await a safe migration attempt.
+
+    This includes the old adapter-level list and unresolved entries preserved
+    under the private ``_legacy`` archive (for example after a deferred
+    migration or when a domain was saved before migration finished).
+    """
     book = _favorite_book(path)
     raw = book.get(adapter_id)
-    return _clean_favorite_entries(raw) if isinstance(raw, list) else []
+    if isinstance(raw, list):
+        return _clean_favorite_entries(raw)
+    if isinstance(raw, dict):
+        return _clean_favorite_entries(raw.get("_legacy"))
+    return []
 
 
 @_serialized_preferences_write
@@ -316,8 +325,15 @@ def migrate_legacy_favorite_choices(path: Path, adapter_id: str, domain_choices)
     """Safely migrate legacy adapter-level favorites to domain buckets.
 
     ``domain_choices`` maps each current favorite domain to the choice IDs
-    currently offered by that domain. A legacy entry is migrated only when the
-    destination is unambiguous:
+    currently offered by that domain. A collection (including an empty set or
+    empty list/tuple) is a complete inventory; ``None`` or any other value is
+    an unavailable inventory and is never treated as evidence that an ID is
+    absent from that domain. While any inventory is unavailable, no rewrite is
+    performed and all legacy entries are preserved unchanged so a later call
+    can retry safely.
+
+    Once every current domain inventory is available, a legacy entry is
+    migrated only when the destination is unambiguous:
       - the adapter currently has exactly one favorite domain, or
       - the entry ID is offered by exactly one current domain.
     Every ambiguous entry (offered by several domains or none) is retained
@@ -327,15 +343,21 @@ def migrate_legacy_favorite_choices(path: Path, adapter_id: str, domain_choices)
     if not isinstance(adapter_id, str) or not adapter_id.strip() or len(adapter_id) > 120:
         raise ValueError("Invalid adapter id.")
     domains_known: dict[str, set[str]] = {}
+    unavailable: set[str] = set()
     for domain, ids in (domain_choices or {}).items():
         clean_domain = _clean_favorite_domain(domain)
-        clean_ids = {item for item in ids if isinstance(item, str) and item} \
-            if isinstance(ids, (list, tuple, set, frozenset)) else set()
+        if ids is None or not isinstance(ids, (list, tuple, set, frozenset)):
+            unavailable.add(clean_domain)
+            domains_known[clean_domain] = set()
+            continue
+        clean_ids = {item for item in ids if isinstance(item, str) and item}
         domains_known[clean_domain] = clean_ids
+    unavailable_domains = sorted(unavailable)
     data = _load_preferences_for_update(path)
     book = data.get("favorite_choices")
     if not isinstance(book, dict):
-        return {"migrated": {}, "archived": []}
+        return {"migrated": {}, "archived": [], "pending": [],
+                "unavailable": unavailable_domains, "complete": not unavailable}
     raw = book.get(adapter_id)
     if isinstance(raw, list):
         legacy_entries = _clean_favorite_entries(raw)
@@ -348,9 +370,17 @@ def migrate_legacy_favorite_choices(path: Path, adapter_id: str, domain_choices)
         extras = {key: value for key, value in raw.items()
                   if key != "_legacy" and not isinstance(value, list)}
     else:
-        return {"migrated": {}, "archived": []}
+        return {"migrated": {}, "archived": [], "pending": [],
+                "unavailable": unavailable_domains, "complete": not unavailable}
     if not legacy_entries:
-        return {"migrated": {}, "archived": []}
+        return {"migrated": {}, "archived": [], "pending": [],
+                "unavailable": unavailable_domains, "complete": not unavailable}
+    if unavailable:
+        # A failed/unknown inventory could contain any legacy identifier.
+        # Preserve the exact legacy data and leave preferences untouched.
+        return {"migrated": {}, "archived": [],
+                "pending": [entry["id"] for entry in legacy_entries],
+                "unavailable": unavailable_domains, "complete": False}
 
     known_domains = sorted(domains_known)
     assigned: dict[str, list[dict]] = {}
@@ -391,7 +421,8 @@ def migrate_legacy_favorite_choices(path: Path, adapter_id: str, domain_choices)
     else:
         new_raw = domains
     if new_raw == raw:
-        return {"migrated": {}, "archived": [entry["id"] for entry in preserved_legacy]}
+        return {"migrated": {}, "archived": [entry["id"] for entry in preserved_legacy],
+                "pending": [], "unavailable": [], "complete": True}
     if new_raw:
         book[adapter_id] = new_raw
     else:
@@ -407,7 +438,8 @@ def migrate_legacy_favorite_choices(path: Path, adapter_id: str, domain_choices)
     migrated_ids = {domain: [entry["id"] for entry in entries]
                     for domain, entries in assigned.items() if entries}
     return {"migrated": migrated_ids,
-            "archived": [entry["id"] for entry in preserved_legacy]}
+            "archived": [entry["id"] for entry in preserved_legacy],
+            "pending": [], "unavailable": [], "complete": True}
 
 
 def _clean_saved_form_entry(entry) -> dict | None:

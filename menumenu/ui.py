@@ -277,6 +277,8 @@ class PanelWindow:
         self.command_executor = CommandExecutor()
         self._pending_commands = {}
         self._favorite_migration_attempted = set()
+        self._favorite_domain_inventories = {}
+        self._favorite_action_inventories = {}
         self.snapshots = {}
         self._status_sequences = {}
         self._pending_action_messages = {}
@@ -1595,6 +1597,53 @@ class PanelWindow:
         digest = hashlib.sha256(raw_id.encode("utf-8", "replace")).hexdigest()[:16]
         return f"action-{digest}"
 
+    def _collect_favorite_domain_choices(self, adapter_id: str, adapter, by_domain):
+        """Return available inventories and None for unavailable domains.
+
+        A domain inventory is complete only when every choice action in that
+        domain returns a valid list/tuple of choices (an empty tuple is a valid
+        empty inventory). An exception or malformed result marks the domain
+        unavailable so migration preserves legacy entries instead of treating
+        the failure as absence. Successful domain/action inventories are cached
+        for this window; only unavailable actions/domains are retried on a
+        later dialog.
+        """
+        inventories = self._favorite_domain_inventories.setdefault(adapter_id, {})
+        action_inventories = self._favorite_action_inventories.setdefault(adapter_id, {})
+        domain_choices = {}
+        for domain, action_ids in by_domain.items():
+            cached = inventories.get(domain)
+            if isinstance(cached, set):
+                domain_choices[domain] = cached
+                continue
+            ids: set[str] = set()
+            available = True
+            for action_id in action_ids:
+                cached_ids = action_inventories.get(action_id)
+                if isinstance(cached_ids, set):
+                    ids.update(cached_ids)
+                    continue
+                try:
+                    raw_choices = adapter.choices(action_id)
+                except Exception:
+                    available = False
+                    break
+                if not isinstance(raw_choices, (list, tuple)):
+                    available = False
+                    break
+                action_ids_found: set[str] = set()
+                for item in raw_choices:
+                    if isinstance(item, Choice):
+                        choice_id = self._clean_choice_text(item.id, 200)
+                        if choice_id:
+                            action_ids_found.add(choice_id)
+                action_inventories[action_id] = action_ids_found
+                ids.update(action_ids_found)
+            value = ids if available else None
+            inventories[domain] = value
+            domain_choices[domain] = value
+        return domain_choices
+
     def _migrate_legacy_favorites(self, adapter_id: str, adapter):
         """Migrate old adapter-level favorites only with unambiguous domains."""
         try:
@@ -1602,7 +1651,6 @@ class PanelWindow:
                 return
             if not load_unmigrated_favorite_choices(self.settings_path, adapter_id):
                 return
-            self._favorite_migration_attempted.add(adapter_id)
             catalog = adapter.catalog()
             actions = [action for action in catalog.actions
                        if getattr(action, "kind", "action") == "choice"]
@@ -1610,21 +1658,14 @@ class PanelWindow:
             for action in actions:
                 domain = self._favorite_domain(action)
                 by_domain.setdefault(domain, []).append(action.id)
-            domain_choices: dict[str, set[str]] = {}
-            for domain, action_ids in by_domain.items():
-                ids: set[str] = set()
-                for action_id in action_ids:
-                    try:
-                        raw_choices = adapter.choices(action_id)
-                    except Exception:
-                        continue
-                    for item in raw_choices if isinstance(raw_choices, (list, tuple)) else ():
-                        if isinstance(item, Choice):
-                            choice_id = self._clean_choice_text(item.id, 200)
-                            if choice_id:
-                                ids.add(choice_id)
-                domain_choices[domain] = ids
-            migrate_legacy_favorite_choices(self.settings_path, adapter_id, domain_choices)
+            domain_choices = self._collect_favorite_domain_choices(
+                adapter_id, adapter, by_domain)
+            result = migrate_legacy_favorite_choices(
+                self.settings_path, adapter_id, domain_choices)
+            if result.get("complete", True):
+                self._favorite_migration_attempted.add(adapter_id)
+                self._favorite_domain_inventories.pop(adapter_id, None)
+                self._favorite_action_inventories.pop(adapter_id, None)
         except Exception:
             # Migration must never block choice selection; legacy data stays
             # intact in preferences until a later safe attempt.

@@ -11,7 +11,8 @@ from unittest.mock import patch
 from menumenu.adapter import Action, Application, Catalog, Choice, Result, Snapshot
 from menumenu.model import Control, Group, Panel
 from menumenu.storage import (load_favorite_choices, load_legacy_favorite_choices,
-                              load_skin_id, migrate_legacy_favorite_choices,
+                              load_skin_id, load_unmigrated_favorite_choices,
+                              migrate_legacy_favorite_choices,
                               save_favorite_choices, save_panel, save_skin_id)
 from menumenu_hermes.adapter import HermesAdapter
 
@@ -152,6 +153,99 @@ class FavoriteStorageTests(unittest.TestCase):
         archived = {entry["id"] for entry in load_legacy_favorite_choices(self.prefs, "hermes")}
         self.assertEqual(archived, {f"l{i}" for i in range(100)})
 
+    def test_unavailable_inventory_preserves_legacy_and_never_guesses_absence(self):
+        data = {
+            "skin": "light",
+            "favorite_choices": {"work": [
+                {"id": "work", "label": "Work", "detail": "", "group": ""},
+                {"id": "private", "label": "Private", "detail": "", "group": ""},
+            ]},
+            "other": {"keep": True},
+        }
+        self.prefs.write_text(json.dumps(data), encoding="utf-8")
+        before = self.prefs.read_text(encoding="utf-8")
+        result = migrate_legacy_favorite_choices(self.prefs, "work", {
+            "profiles": {"work", "private"},
+            "tools": None,
+        })
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["migrated"], {})
+        self.assertEqual(result["archived"], [])
+        self.assertEqual(result["pending"], ["work", "private"])
+        self.assertEqual(result["unavailable"], ["tools"])
+        self.assertEqual(self.prefs.read_text(encoding="utf-8"), before)
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(self.prefs, "work")],
+                         ["work", "private"])
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(self.prefs, "work")],
+                         ["work", "private"])
+        self.assertEqual(load_skin_id(self.prefs), "light")
+        raw = json.loads(self.prefs.read_text(encoding="utf-8"))
+        self.assertEqual(raw["other"], {"keep": True})
+        self.assertEqual(raw["favorite_choices"]["work"], data["favorite_choices"]["work"])
+
+    def test_unavailable_inventory_preserves_existing_domain_favorites(self):
+        data = {"skin": "dark", "favorite_choices": {"work": {
+            "profiles": [{"id": "existing", "label": "Existing", "detail": "", "group": ""}],
+            "_legacy": [{"id": "work", "label": "Work", "detail": "", "group": ""}],
+            "unrecognized": {"keep": True},
+        }}}
+        self.prefs.write_text(json.dumps(data), encoding="utf-8")
+        before = self.prefs.read_text(encoding="utf-8")
+        result = migrate_legacy_favorite_choices(self.prefs, "work", {
+            "profiles": {"existing", "work"},
+            "tools": None,
+        })
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["pending"], ["work"])
+        self.assertEqual(self.prefs.read_text(encoding="utf-8"), before)
+        self.assertEqual([e["id"] for e in load_favorite_choices(self.prefs, "work", "profiles")],
+                         ["existing"])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(self.prefs, "work")],
+                         ["work"])
+
+    def test_valid_empty_inventory_differs_from_unavailable_inventory(self):
+        entries = [{"id": "work", "label": "Work", "detail": "", "group": ""}]
+        for empty in (set(), [], ()):
+            with self.subTest(empty=empty):
+                self.prefs.write_text(json.dumps({
+                    "favorite_choices": {"work": entries},
+                }), encoding="utf-8")
+                result = migrate_legacy_favorite_choices(self.prefs, "work", {
+                    "profiles": {"work"},
+                    "tools": empty,
+                })
+                self.assertTrue(result["complete"])
+                self.assertEqual(result["unavailable"], [])
+                self.assertEqual(result["migrated"], {"profiles": ["work"]})
+                self.assertEqual(result["pending"], [])
+                self.assertEqual([e["id"] for e in load_favorite_choices(
+                    self.prefs, "work", "profiles")], ["work"])
+                self.assertEqual(load_legacy_favorite_choices(self.prefs, "work"), [])
+
+    def test_deferred_migration_recovers_without_guessing_ambiguous_entry(self):
+        entries = [{"id": "work", "label": "Work", "detail": "", "group": ""}]
+        self.prefs.write_text(json.dumps({
+            "skin": "light",
+            "favorite_choices": {"work": entries},
+        }), encoding="utf-8")
+        first = migrate_legacy_favorite_choices(self.prefs, "work", {
+            "profiles": {"work"},
+            "tools": None,
+        })
+        self.assertFalse(first["complete"])
+        self.assertEqual(load_legacy_favorite_choices(self.prefs, "work")[0]["id"], "work")
+        second = migrate_legacy_favorite_choices(self.prefs, "work", {
+            "profiles": {"work"},
+            "tools": {"work"},
+        })
+        self.assertTrue(second["complete"])
+        self.assertEqual(second["migrated"], {})
+        self.assertEqual(second["archived"], ["work"])
+        self.assertEqual(load_favorite_choices(self.prefs, "work", "profiles"), [])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(self.prefs, "work")],
+                         ["work"])
+        self.assertEqual(load_skin_id(self.prefs), "light")
+
     def test_fallback_domain_sanitizes_invalid_action_ids(self):
         from menumenu.adapter import Action
         from menumenu.ui import PanelWindow
@@ -240,6 +334,63 @@ class FavoriteUiTests(unittest.TestCase):
         self.adapter = adapter
         return window
 
+    def make_work_window(self):
+        class WorkAdapter:
+            def __init__(self):
+                self.calls = []
+                self.profile_choices = (
+                    Choice("work", "Work profile", "", "Profiles"),
+                    Choice("other", "Other profile", "", "Profiles"),
+                )
+                self.tool_choices = (Choice("work", "Work tool", "", "Tools"),)
+                self.fail_actions = {"enable-tool"}
+
+            def catalog(self):
+                return Catalog("worktest", (
+                    Action("choose-profile", "Choose profile...", kind="choice",
+                           favorite_domain="profiles"),
+                    Action("enable-tool", "Enable tool...", kind="choice",
+                           favorite_domain="tools"),
+                    Action("disable-tool", "Disable tool...", kind="choice",
+                           favorite_domain="tools"),
+                ), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({
+                    "choose-profile", "enable-tool", "disable-tool",
+                }), {})
+
+            def invoke(self, action_id):
+                return Result(False, "unused")
+
+            def choices(self, action_id):
+                self.calls.append(action_id)
+                if action_id in self.fail_actions:
+                    raise TimeoutError("inventory timed out")
+                if action_id == "choose-profile":
+                    return self.profile_choices
+                if action_id == "enable-tool":
+                    return self.tool_choices
+                return ()
+
+            def invoke_choice(self, action_id, choice_id):
+                return Result(True, f"Applied {choice_id}")
+
+        panel = Panel("Work panel", "worktest", 1, (
+            Group("g", "Choices", (
+                Control("profile", "Choose profile", "action", "choose-profile"),
+            )),
+        )).validated()
+        path = self.directory / "work-panel.json"
+        save_panel(path, panel)
+        adapter = WorkAdapter()
+        window = PanelWindow(self.root, path, self.directory / "work-prefs.json",
+                             applications=(Application("Work adapter", adapter),))
+        self.addCleanup(window.shutdown)
+        self.assertTrue(window.wait_for_status())
+        window.open_personal_panel()
+        return window, adapter
+
     def invoke_with_dialog(self, window, control_id, *, save=None, select=None):
         calls = []
 
@@ -320,6 +471,115 @@ class FavoriteUiTests(unittest.TestCase):
         data = json.loads(prefs.read_text(encoding="utf-8"))
         self.assertEqual([entry["id"] for entry in data["favorite_choices"]["favtest"]["_legacy"]],
                          ["shared-id"])
+
+    def test_ui_partial_inventory_failure_preserves_legacy_and_recovers_ambiguous(self):
+        window, adapter = self.make_work_window()
+        prefs = window.settings_path
+        prefs.write_text(json.dumps({
+            "skin": "light",
+            "favorite_choices": {"worktest": [
+                {"id": "work", "label": "Work", "detail": "", "group": ""},
+            ]},
+        }), encoding="utf-8")
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], [])
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(prefs, "worktest")],
+                         ["work"])
+        self.assertEqual(load_favorite_choices(prefs, "worktest", "profiles"), [])
+        self.assertEqual(load_favorite_choices(prefs, "worktest", "tools"), [])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+        # A later dialog retries only the unavailable domain; the successful
+        # profiles inventory stays cached instead of being rescanned.
+        adapter.calls.clear()
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], [])
+        self.assertEqual(adapter.calls, ["enable-tool", "choose-profile"])
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(prefs, "worktest")],
+                         ["work"])
+
+        # Saving an explicit domain favorite while migration is deferred must
+        # preserve the legacy entry, the new favorite and unrelated prefs.
+        existing = [Choice("existing", "Existing profile", "", "Profiles")]
+        self.invoke_with_dialog(window, "profile", save=existing, select=None)
+        self.assertEqual([e["id"] for e in load_favorite_choices(
+            prefs, "worktest", "profiles")], ["existing"])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(prefs, "worktest")],
+                         ["work"])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+        # Recovery: the tools inventory becomes available and also offers
+        # "work"; it is ambiguous, so it is archived rather than migrated.
+        adapter.fail_actions = set()
+        adapter.tool_choices = (
+            Choice("work", "Work tool", "", "Tools"),
+            Choice("tool-only", "Tool only", "", "Tools"),
+        )
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], ["existing"])
+        self.assertEqual([e["id"] for e in load_favorite_choices(
+            prefs, "worktest", "profiles")], ["existing"])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(prefs, "worktest")],
+                         ["work"])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+        # Completed migration is not rescanned on the next dialog.
+        adapter.calls.clear()
+        self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(adapter.calls, ["choose-profile"])
+
+    def test_ui_partial_failure_recovers_when_later_inventory_is_valid_empty(self):
+        window, adapter = self.make_work_window()
+        prefs = window.settings_path
+        prefs.write_text(json.dumps({
+            "skin": "light",
+            "favorite_choices": {"worktest": [
+                {"id": "work", "label": "Work", "detail": "", "group": ""},
+            ]},
+        }), encoding="utf-8")
+        self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(prefs, "worktest")],
+                         ["work"])
+
+        # Both tools actions now succeed with a valid empty inventory; that is
+        # evidence of absence, so "work" migrates uniquely to profiles.
+        adapter.fail_actions = set()
+        adapter.tool_choices = ()
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], ["work"])
+        self.assertEqual([e["id"] for e in load_favorite_choices(
+            prefs, "worktest", "profiles")], ["work"])
+        self.assertEqual(load_legacy_favorite_choices(prefs, "worktest"), [])
+        self.assertEqual(load_skin_id(prefs), "light")
+
+        adapter.calls.clear()
+        self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(adapter.calls, ["choose-profile"])
+
+    def test_ui_one_failed_action_makes_whole_domain_inventory_unavailable(self):
+        window, adapter = self.make_work_window()
+        prefs = window.settings_path
+        prefs.write_text(json.dumps({
+            "favorite_choices": {"worktest": [
+                {"id": "work", "label": "Work", "detail": "", "group": ""},
+            ]},
+        }), encoding="utf-8")
+        # enable-tool offers "work", but disable-tool raises: the tools domain
+        # is incomplete and must not be treated as not containing "work".
+        adapter.fail_actions = {"disable-tool"}
+        adapter.tool_choices = (Choice("work", "Work tool", "", "Tools"),)
+        calls = self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(calls[0]["favorites"], [])
+        self.assertEqual([e["id"] for e in load_unmigrated_favorite_choices(prefs, "worktest")],
+                         ["work"])
+        self.assertEqual(load_favorite_choices(prefs, "worktest", "profiles"), [])
+        self.assertEqual([e["id"] for e in load_legacy_favorite_choices(prefs, "worktest")],
+                         ["work"])
+        # The successful enable-tool result is cached; only the failed action
+        # is retried on the next dialog (besides loading the dialog itself).
+        adapter.calls.clear()
+        self.invoke_with_dialog(window, "profile", select=None)
+        self.assertEqual(adapter.calls, ["disable-tool", "choose-profile"])
 
 
 class HermesFavoriteDomainTests(unittest.TestCase):
