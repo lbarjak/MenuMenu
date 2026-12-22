@@ -301,7 +301,7 @@ class AdapterIsolationAuditTests(unittest.TestCase):
 
 class AdapterLockAuditTests(unittest.TestCase):
     def test_hermes_snapshot_and_command_cache_updates_are_serialized(self):
-        with tempfile.TemporaryDirectory(dir=Path.home() / ".cache") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             os.chmod(home, 0o700)
             adapter = HermesAdapter(home, binary=home / "missing", snapshot_ttl=0,

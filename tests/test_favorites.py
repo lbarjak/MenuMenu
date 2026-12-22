@@ -324,7 +324,7 @@ class FavoriteUiTests(unittest.TestCase):
 
 class HermesFavoriteDomainTests(unittest.TestCase):
     def test_hermes_choice_actions_declare_scoped_domains_with_shared_model_domain(self):
-        temp = tempfile.TemporaryDirectory(dir=Path.home() / ".cache")
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         home = Path(temp.name)
         os.chmod(home, 0o700)
