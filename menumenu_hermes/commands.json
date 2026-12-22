@@ -79,7 +79,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "models"
   },
   {
     "id": "hermes.chooseFavoriteModel",
@@ -102,7 +103,8 @@
     "kind": "choice",
     "favorites_only": true,
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "models"
   },
   {
     "id": "hermes.refreshActivity",
@@ -209,7 +211,8 @@
     ],
     "kind": "choice",
     "transport": "job_action",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "scheduled-jobs"
   },
   {
     "id": "hermes.disableScheduledJob",
@@ -233,7 +236,8 @@
     ],
     "kind": "choice",
     "transport": "job_action",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "scheduled-jobs"
   },
   {
     "id": "hermes.runScheduledJobNow",
@@ -257,7 +261,8 @@
     ],
     "kind": "choice",
     "transport": "job_action",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "scheduled-jobs"
   },
   {
     "id": "hermes.refreshSessions",
@@ -326,7 +331,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "sessions"
   },
   {
     "id": "hermes.refreshProfiles",
@@ -371,7 +377,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "profiles"
   },
   {
     "id": "hermes.newSession",
@@ -424,7 +431,8 @@
     "kind": "choice",
     "confirm_text": "Open this historical session in a new terminal? MenuMenu checks that it is not currently active and prevents duplicate launches while its launched terminal process is running. Terminal launch does not verify Hermes session startup.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "sessions"
   },
   {
     "id": "hermes.refreshSkills",
@@ -477,7 +485,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "skills"
   },
   {
     "id": "hermes.enableSkill",
@@ -505,7 +514,8 @@
     "kind": "choice",
     "confirm_text": "Enable this skill for the Hermes profile and scope shown above? MenuMenu revalidates the current skills.disabled list before applying, then reads it back to verify. This affects future sessions; running sessions and skill files are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "skills"
   },
   {
     "id": "hermes.disableSkill",
@@ -533,7 +543,8 @@
     "kind": "choice",
     "confirm_text": "Disable this skill for the Hermes profile and scope shown above? MenuMenu revalidates the current skills.disabled list before applying, then reads it back to verify. This affects future sessions; running sessions and skill files are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "skills"
   },
   {
     "id": "hermes.refreshTools",
@@ -586,7 +597,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "tools"
   },
   {
     "id": "hermes.enableTool",
@@ -614,7 +626,8 @@
     "kind": "choice",
     "confirm_text": "Enable this toolset for the Hermes profile and CLI platform shown above? MenuMenu revalidates the current tool list before applying, then reads it back to verify. This affects future CLI sessions; running sessions and installed dependencies are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "tools"
   },
   {
     "id": "hermes.disableTool",
@@ -642,7 +655,8 @@
     "kind": "choice",
     "confirm_text": "Disable this toolset for the Hermes profile and CLI platform shown above? MenuMenu revalidates the current tool list before applying, then reads it back to verify. This affects future CLI sessions; running sessions and installed dependencies are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "tools"
   },
   {
     "id": "hermes.refreshMcpServers",
@@ -697,7 +711,8 @@
     ],
     "kind": "choice",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "mcp-servers"
   },
   {
     "id": "hermes.enableMcpServer",
@@ -726,7 +741,8 @@
     "kind": "choice",
     "confirm_text": "Enable this MCP server for the Hermes profile shown above? MenuMenu revalidates the current MCP server list before applying, then reads it back to verify. Only configuration is changed; no server is started or stopped and running sessions are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "mcp-servers"
   },
   {
     "id": "hermes.disableMcpServer",
@@ -755,6 +771,7 @@
     "kind": "choice",
     "confirm_text": "Disable this MCP server for the Hermes profile shown above? MenuMenu revalidates the current MCP server list before applying, then reads it back to verify. Only configuration is changed; no server is started or stopped and running sessions are not changed.",
     "transport": "choice",
-    "argv": []
+    "argv": [],
+    "favorite_domain": "mcp-servers"
   }
 ]

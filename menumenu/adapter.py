@@ -24,6 +24,11 @@ class Action:
     # adapter-neutral FormDialog backed by Adapter.form_spec()/invoke_form().
     kind: str = "action"
     favorites_only: bool = False  # Choice pages may be restricted to user favorites.
+    # Adapter-neutral favorite namespace for choice actions. Related choice
+    # actions that should share favorites declare the same domain; unrelated
+    # domains (models, scheduled jobs, sessions, ...) stay isolated. Empty
+    # falls back to the action ID in the UI.
+    favorite_domain: str = ""
     # Optional extra confirmation text for a choice/form action. Empty keeps
     # the generic confirmation wording.
     confirm_text: str = ""

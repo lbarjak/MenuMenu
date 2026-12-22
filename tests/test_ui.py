@@ -480,6 +480,7 @@ class UiTests(unittest.TestCase):
         self.refresh_status(window)
         self.assertFalse(widget.instate(["disabled"]))
         widget.invoke()
+        self.assertTrue(window.wait_for_commands())
         self.assertEqual(adapter.invoked, ["start"])
         self.assertEqual(window.adapter.phase, "Idle")
         window.open_catalog()
@@ -1089,9 +1090,10 @@ class UiTests(unittest.TestCase):
 
             def catalog(self):
                 return Catalog("choice", (
-                    Action("choose", "Choose model...", category=("Pick",), kind="choice"),
+                    Action("choose", "Choose model...", category=("Pick",), kind="choice",
+                           favorite_domain="choices"),
                     Action("favorite", "Use favorite...", category=("Pick",), kind="choice",
-                           favorites_only=True),
+                           favorites_only=True, favorite_domain="choices"),
                 ), ())
 
             def snapshot(self):
@@ -1142,7 +1144,7 @@ class UiTests(unittest.TestCase):
             self.assertEqual(adapter.invoked, [("choose", "p1")])
         save_favorite_choices(window.settings_path, "choice", [
             {"id": "p2", "label": "Model B", "detail": "Scope: persistent default (test)",
-             "group": "prov-b"}])
+             "group": "prov-b"}], "choices")
         with patch("menumenu.ui.show_choice_dialog", return_value=Choice(
                 "p2", "Model B", "Scope: persistent default (test)", "prov-b")) as chooser, \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):

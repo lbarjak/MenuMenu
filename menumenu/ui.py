@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+import hashlib
 from pathlib import Path
 import time
 import tkinter as tk
@@ -17,7 +18,10 @@ from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
                               load_tab_mode, save_tab_mode, load_skin_id, save_skin_id,
-                              load_favorite_choices, save_favorite_choices,
+                              load_favorite_choices,
+                              load_unmigrated_favorite_choices,
+                              migrate_legacy_favorite_choices,
+                              save_favorite_choices,
                               load_saved_forms, save_saved_forms)
 from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
@@ -272,6 +276,7 @@ class PanelWindow:
         self.status_monitor = StatusMonitor()
         self.command_executor = CommandExecutor()
         self._pending_commands = {}
+        self._favorite_migration_attempted = set()
         self.snapshots = {}
         self._status_sequences = {}
         self._pending_action_messages = {}
@@ -465,7 +470,7 @@ class PanelWindow:
         self.refresh()
         try:
             save_skin_id(self.settings_path, self.skin_id.get())
-        except OSError:
+        except (OSError, ValueError):
             pass
         self.status.set(f"Visual skin: {self.palette.name}")
 
@@ -556,6 +561,14 @@ class PanelWindow:
             self._drain_after = None
         self.command_executor.stop()
         self.status_monitor.stop()
+        deadline = time.monotonic() + 5.0
+        for app in self.applications.values():
+            wait = getattr(app.adapter, "wait_for_background_workers", None)
+            if callable(wait):
+                try:
+                    wait(max(0.0, deadline - time.monotonic()))
+                except Exception:
+                    pass
 
     def _stop_poll_on_exit(self, event):
         if event.widget is self.root:
@@ -819,7 +832,7 @@ class PanelWindow:
         self.workspace.set_mode(self.tab_mode.get())
         try:
             save_tab_mode(self.settings_path, self.tab_mode.get())
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.status.set(f"Tab preference could not be saved: {exc}")
 
     def open_catalog(self, adapter_id: str = "simulator"):
@@ -1561,6 +1574,62 @@ class PanelWindow:
         text = "".join(ch if ch.isprintable() else " " for ch in value)
         return " ".join(text.split())[:limit]
 
+    @staticmethod
+    def _valid_favorite_domain(candidate) -> bool:
+        return (isinstance(candidate, str) and 0 < len(candidate) <= 120
+                and candidate.isascii() and candidate[0].isalnum()
+                and all(ch.isalnum() or ch in "_.:/-" for ch in candidate))
+
+    @classmethod
+    def _favorite_domain(cls, action) -> str:
+        raw = getattr(action, "favorite_domain", "")
+        if isinstance(raw, str):
+            candidate = raw.strip()
+            if cls._valid_favorite_domain(candidate):
+                return candidate
+        raw_id = getattr(action, "id", "") or "default"
+        if not isinstance(raw_id, str):
+            raw_id = "default"
+        if cls._valid_favorite_domain(raw_id):
+            return raw_id
+        digest = hashlib.sha256(raw_id.encode("utf-8", "replace")).hexdigest()[:16]
+        return f"action-{digest}"
+
+    def _migrate_legacy_favorites(self, adapter_id: str, adapter):
+        """Migrate old adapter-level favorites only with unambiguous domains."""
+        try:
+            if adapter_id in self._favorite_migration_attempted:
+                return
+            if not load_unmigrated_favorite_choices(self.settings_path, adapter_id):
+                return
+            self._favorite_migration_attempted.add(adapter_id)
+            catalog = adapter.catalog()
+            actions = [action for action in catalog.actions
+                       if getattr(action, "kind", "action") == "choice"]
+            by_domain: dict[str, list[str]] = {}
+            for action in actions:
+                domain = self._favorite_domain(action)
+                by_domain.setdefault(domain, []).append(action.id)
+            domain_choices: dict[str, set[str]] = {}
+            for domain, action_ids in by_domain.items():
+                ids: set[str] = set()
+                for action_id in action_ids:
+                    try:
+                        raw_choices = adapter.choices(action_id)
+                    except Exception:
+                        continue
+                    for item in raw_choices if isinstance(raw_choices, (list, tuple)) else ():
+                        if isinstance(item, Choice):
+                            choice_id = self._clean_choice_text(item.id, 200)
+                            if choice_id:
+                                ids.add(choice_id)
+                domain_choices[domain] = ids
+            migrate_legacy_favorite_choices(self.settings_path, adapter_id, domain_choices)
+        except Exception:
+            # Migration must never block choice selection; legacy data stays
+            # intact in preferences until a later safe attempt.
+            return
+
     def _invoke_choice(self, adapter_id: str, action, submit=None) -> Result:
         app = self.applications.get(adapter_id)
         if app is None:
@@ -1569,6 +1638,7 @@ class PanelWindow:
         invoke_fn = getattr(app.adapter, "invoke_choice", None)
         if not callable(choices_fn) or not callable(invoke_fn):
             return Result(False, "Choice selection is unavailable.")
+        self._migrate_legacy_favorites(adapter_id, app.adapter)
         try:
             raw_choices = choices_fn(action.id)
         except Exception:
@@ -1585,9 +1655,10 @@ class PanelWindow:
             label = self._clean_choice_text(item.label, 200) or choice_id
             choices.append(Choice(choice_id, label, self._clean_choice_text(item.detail, 200),
                                   self._clean_choice_text(item.group, 80)))
+        domain = self._favorite_domain(action)
         favorites = [Choice(entry["id"], entry["label"], entry.get("detail", ""),
                             entry.get("group", ""))
-                     for entry in load_favorite_choices(self.settings_path, adapter_id)]
+                     for entry in load_favorite_choices(self.settings_path, adapter_id, domain)]
         favorites_only = bool(getattr(action, "favorites_only", False))
         if favorites_only and not favorites:
             messagebox.showinfo("No favorites",
@@ -1598,7 +1669,7 @@ class PanelWindow:
         def persist(entries):
             save_favorite_choices(self.settings_path, adapter_id, [
                 {"id": entry.id, "label": entry.label, "detail": entry.detail,
-                 "group": entry.group} for entry in entries])
+                 "group": entry.group} for entry in entries], domain)
 
         selected = show_choice_dialog(
             self.root, action.label, choices, favorites, persist,
@@ -1647,6 +1718,11 @@ class PanelWindow:
         values = show_form_dialog(self.root, action.label, spec, saved, persist)
         if values is None:
             return Result(False, "Cancelled.")
+        confirm = getattr(action, "confirm_text", "") or ""
+        if confirm:
+            lines = [action.label, "", confirm]
+            if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
+                return Result(False, "Change cancelled.")
         if submit is not None:
             return submit(lambda: invoke_fn(action.id, values), "Form action failed.")
         try:

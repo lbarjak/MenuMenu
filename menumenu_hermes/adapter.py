@@ -33,6 +33,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime, timedelta
+from functools import wraps
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -1341,6 +1342,8 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
     model_unsupported = provider_unsupported = False
     in_model = False
     found_model = False
+    child_indent = None
+    irregular_indent = False
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -1362,6 +1365,16 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
             continue
         if indent == 0:
             break
+        if child_indent is None:
+            child_indent = indent
+        elif indent < child_indent:
+            irregular_indent = True
+            continue
+        # Only direct children of the top-level model mapping are authoritative;
+        # nested mappings (for example routing.default) must never overwrite the
+        # configured model/provider values.
+        if indent != child_indent:
+            continue
         match = re.match(r"^\s+(default|model|provider)\s*:\s*(.*)$", line)
         if not match:
             continue
@@ -1378,6 +1391,8 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
             else:
                 provider_present = True
                 provider_raw = value
+    if irregular_indent:
+        model_unsupported = provider_unsupported = True
 
     def finalize(present: bool, value, unsupported: bool, limit: int) -> str:
         if unsupported:
@@ -1523,9 +1538,19 @@ def _read_profiles_store(home: Path, now: float | None = None) -> dict:
 
 
 _JOB_SECRET_PATTERNS = (
-    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=:-]{8,}"),
+    re.compile(r"(?i)(authorization\s*[:=]\s*(?:basic|bearer|token)\s+)\S+"),
+    re.compile(r"(?i)(https?://api\.telegram\.org/bot\d+:)[A-Za-z0-9_-]+"),
+    re.compile(r"(?i)(https?://(?:discord|discordapp)\.com/api/webhooks/\d+/)[A-Za-z0-9_-]+"),
+    re.compile(r"(?i)(https?://hooks\.slack\.com/services/)[A-Za-z0-9/_-]+"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
-    re.compile(r"(?i)\b(api[_-]?key|token|secret|password)\s*[=:]\s*\S+"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
+    re.compile(r"(?i)\b((?:[a-z0-9]+[_-])*(?:api[_-]?key|token|secret|password|passwd|"
+               r"credential|authorization|auth))\s*[=:]\s*\S+"),
     re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@"),
     re.compile(r"\blocal-[0-9a-fA-F]{8,}\b"),
     re.compile(r"\b[0-9a-fA-F]{24,}\b"),
@@ -1540,7 +1565,7 @@ def _safe_cli_text(value, limit: int = 80) -> str | None:
         return None
     for pattern in _JOB_SECRET_PATTERNS:
         text = pattern.sub(lambda match: (match.group(1) + "[redacted]")
-                           if match.groups() else "[redacted]", text)
+                           if match.lastindex else "[redacted]", text)
     return _clean_text(text, limit)
 
 
@@ -2126,10 +2151,18 @@ def _load_manifest():
             raise ValueError(f"Invalid related_state_fields for Hermes action {action_id}.")
         kind = item.get("kind", "action")
         favorites_only = item.get("favorites_only", False)
+        favorite_domain = item.get("favorite_domain", "")
         if kind not in {"action", "choice", "form"} or not isinstance(favorites_only, bool):
             raise ValueError(f"Invalid action kind metadata for Hermes action {action_id}.")
         if favorites_only and kind != "choice":
             raise ValueError(f"Only choice actions may be favorites_only: {action_id}.")
+        if (not isinstance(favorite_domain, str) or len(favorite_domain) > 120
+                or (favorite_domain and not all(
+                    ch.isascii() and (ch.isalnum() or ch in "_.:/-") for ch in favorite_domain))
+                or (favorite_domain and not favorite_domain[0].isalnum())):
+            raise ValueError(f"Invalid favorite_domain for Hermes action {action_id}.")
+        if favorite_domain and kind != "choice":
+            raise ValueError(f"Only choice actions may declare favorite_domain: {action_id}.")
         if transport == "cli":
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
@@ -2155,6 +2188,7 @@ def _load_manifest():
                               related_actions=tuple(item.get("related_actions", ())),
                               related_state_fields=tuple(related_state),
                               kind=kind, favorites_only=favorites_only,
+                              favorite_domain=favorite_domain,
                               confirm_text=item.get("confirm_text", "")))
     if (argv_by_id.get(VERSION_ACTION) != ("--version",)
             or argv_by_id.get(CONTROL_ACTION) is not None
@@ -2742,6 +2776,14 @@ def _model_change_restorable(config: dict, provider_changed: bool,
             return False, "model.base_url contains credentials and cannot be restored safely"
     return True, ""
 
+def _synchronized_adapter_call(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class HermesAdapter:
     """Expose read-only Hermes state, allowlisted CLI probes and model configuration."""
 
@@ -2774,6 +2816,7 @@ class HermesAdapter:
                  terminal: str | Path | None = None,
                  terminal_kind: str | None = None):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
+        self._state_lock = threading.RLock()
         self.binary = str(binary) if binary is not None else None
         self.terminal = str(terminal) if terminal is not None else None
         self.terminal_kind = terminal_kind
@@ -3936,6 +3979,7 @@ class HermesAdapter:
         self._publish_notice(notice, notice_token)
         self._checked = float("-inf")
 
+    @_synchronized_adapter_call
     def invoke_form(self, action_id: str, values) -> Result:
         if action_id != NEW_SESSION_ACTION:
             return Result(False, "Unknown Hermes form action.")
@@ -5756,6 +5800,7 @@ class HermesAdapter:
         self._checked = float("-inf")
         return Result(True, pending)
 
+    @_synchronized_adapter_call
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._invoke_job_choice(action_id, choice_id)
@@ -5789,7 +5834,16 @@ class HermesAdapter:
                                       args=(binary, provider, model, token),
                                       name="menumenu-hermes-apply-model", daemon=True)
             self._apply_thread = thread
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            with self._model_lock:
+                self._apply_running = False
+                self._apply_thread = None
+            self._publish_notice("Model change failed to start; no change was attempted.",
+                                 token)
+            self._checked = float("-inf")
+            return Result(False, "Model change could not be started.")
         self._checked = float("-inf")
         return Result(True, notice)
 
@@ -5936,6 +5990,7 @@ class HermesAdapter:
         return Snapshot(False, frozenset(), {}, None, notice=notice,
                         notice_revision=notice_revision)
 
+    @_synchronized_adapter_call
     def snapshot(self) -> Snapshot:
         now = time.monotonic()
         if now - self._checked < self.snapshot_ttl:
@@ -5944,6 +5999,7 @@ class HermesAdapter:
         self._checked = time.monotonic()
         return self._cached
 
+    @_synchronized_adapter_call
     def invoke(self, action_id: str) -> Result:
         if action_id not in ACTION_IDS:
             return Result(False, "Unknown Hermes action.")
