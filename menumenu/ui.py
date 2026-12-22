@@ -4,22 +4,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+import hashlib
 from pathlib import Path
+import time
 import tkinter as tk
+import uuid
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from menumenu.adapter import Application, Catalog, Choice, Result
+from menumenu.adapter import (Application, Catalog, Choice, ChoiceInventory, FormField,
+                              FormSpec, Result, Snapshot)
 from menumenu.catalog_search import SearchEntry, catalog_entries, matches
 from menumenu.model import Control, DocumentError, Group, Panel, MAX_CONTROLS, new_id
 from menumenu.runtime import Runtime
 from menumenu.simulator import Simulator, demo_panel
 from menumenu.storage import (default_path, load_panel, save_panel, save_new_panel,
                               load_tab_mode, save_tab_mode, load_skin_id, save_skin_id,
-                              load_favorite_choices, save_favorite_choices)
+                              load_favorite_choices,
+                              load_unmigrated_favorite_choices,
+                              migrate_legacy_favorite_choices,
+                              save_favorite_choices,
+                              load_saved_forms, save_saved_forms)
 from menumenu.taxonomy import (Taxonomy, TaxonomyError, default_taxonomy,
                                load_taxonomy_file, save_taxonomy_file)
 from menumenu.workspace import Workspace
 from menumenu.theme import ThemePlayer
+from menumenu.status import StatusMonitor
+from menumenu.commands import CommandExecutor
 from menumenu import skins
 
 
@@ -264,6 +274,20 @@ class PanelWindow:
         if len(self.applications) != len(registered):
             raise ValueError("Duplicate application adapter IDs.")
         self.runtimes = {key: Runtime(app.adapter) for key, app in self.applications.items()}
+        self.status_monitor = StatusMonitor()
+        self.command_executor = CommandExecutor()
+        self._pending_commands = {}
+        self._favorite_migration_attempted = set()
+        self._favorite_domain_inventories = {}
+        self._favorite_action_inventories = {}
+        self.snapshots = {}
+        self._status_sequences = {}
+        self._pending_action_messages = {}
+        for adapter_id, app in self.applications.items():
+            self.status_monitor.register(adapter_id, app.adapter)
+            self.command_executor.register(adapter_id)
+            self.snapshots[adapter_id] = Snapshot(False, frozenset(), {})
+            self._status_sequences[adapter_id] = 0
         self.adapter_notices = {key: None for key in self.applications}
         self.adapter_notice_revisions = {key: 0 for key in self.applications}
         self.catalog_nodes = {}
@@ -278,6 +302,14 @@ class PanelWindow:
         self.catalog_search_refresh = {}
         self.catalog_search_traces = {}
         self._poll = None
+        self._drain_after = None
+        self._closed = False
+        self.designer = None
+        self.taxonomy_editor = None
+        self.about_logo_image = None
+        self.theme_dot_image = None
+        self.about_logo_label = None
+        self.theme_button = None
         self.root.bind("<Destroy>", self._stop_poll_on_exit, add="+")
         self.personal_documents: dict[str, PersonalDocument] = {
             "panel": PersonalDocument(panel_path.resolve(), demo_panel())}
@@ -299,8 +331,9 @@ class PanelWindow:
         self._discover_saved_panels()
         self._refresh_personal_home()
         self.workspace.show_home()
-        if applications:
-            self._poll = self.root.after(1000, self._poll_catalogs)
+        self._drain_after = self.root.after(50, self._drain_status_loop)
+        self._poll = self.root.after(1000, self._poll_catalogs)
+        self.request_status_refresh()
 
     def _menu(self):
         # Classic Tk menubuttons share the native menu grab and switch directly
@@ -425,20 +458,22 @@ class PanelWindow:
             skins.style_menu(self.status_menu, self.palette)
         if hasattr(self, "workspace"):
             self.workspace.apply_skin(self.palette)
-        if hasattr(self, "about_logo_label") and self.about_logo_label.winfo_exists():
-            self.about_logo_label.configure(background=self.palette.bg)
-        if hasattr(self, "theme_button") and self.theme_button.winfo_exists():
-            self.theme_button.configure(background=self.palette.bg,
-                                        activebackground=self.palette.bg,
-                                        highlightbackground=self.palette.bg,
-                                        highlightcolor=self.palette.accent)
+        logo_label = getattr(self, "about_logo_label", None)
+        if logo_label is not None and logo_label.winfo_exists():
+            logo_label.configure(background=self.palette.bg)
+        theme_button = getattr(self, "theme_button", None)
+        if theme_button is not None and theme_button.winfo_exists():
+            theme_button.configure(background=self.palette.bg,
+                                   activebackground=self.palette.bg,
+                                   highlightbackground=self.palette.bg,
+                                   highlightcolor=self.palette.accent)
 
     def change_skin(self):
         self._apply_skin_visuals()
         self.refresh()
         try:
             save_skin_id(self.settings_path, self.skin_id.get())
-        except OSError:
+        except (OSError, ValueError):
             pass
         self.status.set(f"Visual skin: {self.palette.name}")
 
@@ -472,11 +507,13 @@ class PanelWindow:
             self.workspace.select("about")
             return
         page = self.workspace.add("about", "About")
-        self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo-about.png"))
+        if self.about_logo_image is None:
+            self.about_logo_image = tk.PhotoImage(file=str(BRANDING_DIR / "menumenu-logo-about.png"))
         self.about_logo_label = tk.Label(page, image=self.about_logo_image,
                                          background=self.palette.bg, borderwidth=0)
         self.about_logo_label.pack(anchor="w", padx=20, pady=(18, 10))
-        self.theme_dot_image = tk.PhotoImage(file=str(BRANDING_DIR / "theme-dot.png"))
+        if self.theme_dot_image is None:
+            self.theme_dot_image = tk.PhotoImage(file=str(BRANDING_DIR / "theme-dot.png"))
         self.theme_button = tk.Button(page, image=self.theme_dot_image,
                                       relief="flat", borderwidth=0,
                                       highlightthickness=2,
@@ -508,15 +545,160 @@ class PanelWindow:
         if event.widget is self.root:
             self.theme.stop()
 
-    def _stop_poll_on_exit(self, event):
-        if event.widget is self.root and self._poll is not None:
-            self.root.after_cancel(self._poll)
+    def shutdown(self):
+        """Cancel timers and join background workers (idempotent)."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._poll is not None:
+            try:
+                self.root.after_cancel(self._poll)
+            except tk.TclError:
+                pass
             self._poll = None
+        if self._drain_after is not None:
+            try:
+                self.root.after_cancel(self._drain_after)
+            except tk.TclError:
+                pass
+            self._drain_after = None
+        self.command_executor.stop()
+        self.status_monitor.stop()
+        deadline = time.monotonic() + 5.0
+        for app in self.applications.values():
+            wait = getattr(app.adapter, "wait_for_background_workers", None)
+            if callable(wait):
+                try:
+                    wait(max(0.0, deadline - time.monotonic()))
+                except Exception:
+                    pass
+
+    def _stop_poll_on_exit(self, event):
+        if event.widget is self.root:
+            self.shutdown()
 
     def _poll_catalogs(self):
         self._poll = None
-        self.refresh()
+        if self._closed:
+            return
+        self.request_status_refresh()
         self._poll = self.root.after(1000, self._poll_catalogs)
+
+    def request_status_refresh(self, adapter_id: str | None = None, *, invalidate: bool = False):
+        """Schedule a bounded background snapshot probe; never blocks the UI."""
+        if self._closed:
+            return
+        if adapter_id is not None:
+            if invalidate:
+                self.status_monitor.invalidate(adapter_id)
+            else:
+                self.status_monitor.request(adapter_id)
+            return
+        if invalidate:
+            for key in self.status_monitor.adapter_ids:
+                self.status_monitor.invalidate(key)
+        else:
+            self.status_monitor.request()
+
+    def _drain_status_loop(self):
+        self._drain_after = None
+        if self._closed:
+            return
+        self._apply_command_results()
+        self._apply_status_results()
+        self._drain_after = self.root.after(50, self._drain_status_loop)
+
+    def _apply_command_results(self) -> bool:
+        outcomes = self.command_executor.drain()
+        if not outcomes:
+            return False
+        for outcome in outcomes:
+            key = (outcome.adapter_id, outcome.scope_key, outcome.control_id)
+            self._pending_commands.pop(key, None)
+            result = outcome.result if isinstance(outcome.result, Result) else Result(False, "Command failed.")
+            self._show_invoke_result(outcome.adapter_id, result)
+        self.refresh()
+        return True
+
+    def wait_for_commands(self, timeout: float = 5.0) -> bool:
+        """Pump the Tk loop until queued/running commands have reported back."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            self.root.update()
+            self._apply_command_results()
+            if not self.command_executor.busy() and not self._pending_commands:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.002)
+
+    def _apply_status_results(self) -> bool:
+        results = self.status_monitor.drain()
+        applied = False
+        for result in results:
+            if self._apply_status_probe(result):
+                applied = True
+        if applied:
+            self.refresh()
+        return applied
+
+    def _apply_status_probe(self, result) -> bool:
+        if result.error is not None or result.snapshot is None:
+            return False
+        if result.version != self.status_monitor.version(result.adapter_id):
+            return False
+        previous_sequence = self._status_sequences.get(result.adapter_id, 0)
+        if result.sequence <= previous_sequence:
+            return False
+        self._status_sequences[result.adapter_id] = result.sequence
+        previous = self.snapshots.get(result.adapter_id)
+        changed = result.snapshot != previous
+        self.snapshots[result.adapter_id] = result.snapshot
+        action_message = self._pending_action_messages.pop(result.adapter_id, None)
+        self._apply_adapter_notice(result.adapter_id, result.snapshot, action_message)
+        return changed
+
+    def _apply_adapter_notice(self, adapter_id: str, snapshot: Snapshot,
+                              action_message: str | None = None):
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return
+        notice = snapshot.notice
+        previous = self.adapter_notices.get(adapter_id)
+        revision = getattr(snapshot, "notice_revision", 0)
+        previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
+        changed = (revision != previous_revision
+                   or (revision == 0 and notice != previous))
+        if changed:
+            if notice is not None:
+                if action_message is not None:
+                    if notice != action_message:
+                        self.status.set(notice)
+                elif previous is not None and self.status.get() == previous:
+                    self.status.set(notice)
+            self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
+        elif action_message is not None and notice == action_message:
+            self.adapter_notices[adapter_id] = notice
+            self.adapter_notice_revisions[adapter_id] = revision
+
+    def wait_for_status(self, timeout: float = 3.0) -> bool:
+        """Pump the Tk loop until current background probes are drained.
+
+        Used by tests and diagnostics; ordinary UI paths never wait here.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            self.root.update()
+            self._apply_status_results()
+            if not self.status_monitor.busy() and not self.status_monitor.has_results():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.002)
+
+    def _snapshot_for(self, adapter_id: str) -> Snapshot:
+        return self.snapshots.get(adapter_id, Snapshot(False, frozenset(), {}))
 
     def _tab_closed(self, key):
         self.catalog_views.pop(key, None)
@@ -534,6 +716,8 @@ class PanelWindow:
             self.catalog_search_entries.pop(adapter_id, None)
         if key == "about":
             self.theme.stop()
+            self.about_logo_label = None
+            self.theme_button = None
         self.personal_views.pop(key, None)
 
     def _tab_selected(self, key):
@@ -651,7 +835,7 @@ class PanelWindow:
         self.workspace.set_mode(self.tab_mode.get())
         try:
             save_tab_mode(self.settings_path, self.tab_mode.get())
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.status.set(f"Tab preference could not be saved: {exc}")
 
     def open_catalog(self, adapter_id: str = "simulator"):
@@ -923,8 +1107,12 @@ class PanelWindow:
             self.refresh()
             return True
 
-        self.taxonomy_editor = TaxonomyEditor(self.root, catalog, taxonomy, default, apply)
-        return self.taxonomy_editor
+        def clear_editor():
+            if self.taxonomy_editor is editor:
+                self.taxonomy_editor = None
+        editor = TaxonomyEditor(self.root, catalog, taxonomy, default, apply, on_destroy=clear_editor)
+        self.taxonomy_editor = editor
+        return editor
 
     def open_catalog_node(self, node_id: str, adapter_id: str = "simulator"):
         nodes = self.catalog_nodes.get(adapter_id, {})
@@ -1065,9 +1253,7 @@ class PanelWindow:
             panel = pages[index]
 
             def invoke(control_id):
-                self._show_invoke_result(panel.adapter_id,
-                                         self.perform_invoke(panel, control_id))
-                self.refresh()
+                self._invoke_panel(panel, control_id, key)
 
             widgets = render_controls(area, panel, invoke, compact=True,
                                       progress_fields=progress_fields)
@@ -1176,8 +1362,12 @@ class PanelWindow:
             self.status.set(f"Personal panel saved to {candidate.name}")
             return True
 
-        self.designer = Designer(self.root, draft, application.adapter.catalog(), apply)
-        return self.designer
+        def clear_designer():
+            if self.designer is designer:
+                self.designer = None
+        designer = Designer(self.root, draft, application.adapter.catalog(), apply, on_destroy=clear_designer)
+        self.designer = designer
+        return designer
 
     def _status_color(self, tone: str) -> str:
         return {
@@ -1237,20 +1427,21 @@ class PanelWindow:
         for key, view in self.personal_views.items():
             panel = self.personal_documents[key].panel
             runtime = self._personal_runtime(key)
-            states = runtime.display(panel)
+            snapshot = self._snapshot_for(panel.adapter_id)
+            states = runtime.display_from_snapshot(panel, snapshot)
             for group in panel.groups:
                 for control in group.controls:
                     widget = view.widgets[control.id]
                     state = states[control.id]
                     if control.kind == "action":
-                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                        pending = (panel.adapter_id, key, control.id) in self._pending_commands
+                        widget.state(["!disabled"] if state.enabled and not pending else ["disabled"])
                     else:
                         widget.configure(text=state.value)
                         self._update_meter(widget, state.value)
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)
-            snapshot = runtime.adapter.snapshot()
             if panel.adapter_id == "simulator":
                 view.connection.state(["!disabled"])
                 view.connection.configure(text="Disconnect" if snapshot.connected else "Connect")
@@ -1260,44 +1451,30 @@ class PanelWindow:
                                           ("Connected" if snapshot.connected and panel.adapter_id in self.runtimes else "Disconnected"))
 
         for adapter_id, status in self.catalog_status.values():
-            snapshot = self.applications[adapter_id].adapter.snapshot()
+            snapshot = self._snapshot_for(adapter_id)
             status.configure(text=snapshot.connection_label or ("Connected" if snapshot.connected else "Disconnected"))
         for key, (panel, widgets) in list(self.catalog_views.items()):
             if key not in self.workspace.tabs:
                 del self.catalog_views[key]
                 continue
-            states = self.runtimes[panel.adapter_id].display(panel)
+            states = self.runtimes[panel.adapter_id].display_from_snapshot(
+                panel, self._snapshot_for(panel.adapter_id))
             for group in panel.groups:
                 for control in group.controls:
                     widget = widgets[control.id]
                     state = states[control.id]
                     if control.kind == "action":
-                        widget.state(["!disabled"] if state.enabled else ["disabled"])
+                        pending = (panel.adapter_id, key, control.id) in self._pending_commands
+                        widget.state(["!disabled"] if state.enabled and not pending else ["disabled"])
                     else:
                         widget.configure(text=state.value)
                         self._update_meter(widget, state.value)
                         tones = tone_maps.get(panel.adapter_id, {}).get(control.binding)
                         if tones:
                             self._apply_status_tone(widget, tones, state.value)
-        # Adapters may publish a transient notice for background work. Only
-        # replace the status bar when it still shows the previous notice, so a
-        # later unrelated user action is never overwritten.
-        for adapter_id, app in self.applications.items():
-            snapshot = app.adapter.snapshot()
-            notice = snapshot.notice
-            previous = self.adapter_notices.get(adapter_id)
-            revision = getattr(snapshot, "notice_revision", 0)
-            previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
-            changed = (revision != previous_revision
-                       or (revision == 0 and notice != previous))
-            if changed:
-                if notice is not None and previous is not None and self.status.get() == previous:
-                    self.status.set(notice)
-                self.adapter_notices[adapter_id] = notice
-                self.adapter_notice_revisions[adapter_id] = revision
 
     def _show_invoke_result(self, adapter_id: str, result: Result):
-        """Show an action result and keep background notices race-free.
+        """Show an action result without blocking on adapter status.
 
         A fast background worker can publish its completion notice before the
         first refresh observes the pending one; in that case show the new notice
@@ -1308,28 +1485,81 @@ class PanelWindow:
         app = self.applications.get(adapter_id)
         if app is None:
             return
-        snapshot = app.adapter.snapshot()
-        notice = snapshot.notice
-        revision = getattr(snapshot, "notice_revision", 0)
-        previous = self.adapter_notices.get(adapter_id)
-        previous_revision = self.adapter_notice_revisions.get(adapter_id, 0)
-        changed = (revision != previous_revision
-                   or (revision == 0 and notice != previous))
-        if changed:
-            if notice is not None and notice != result.message:
-                self.status.set(notice)
-            self.adapter_notices[adapter_id] = notice
-            self.adapter_notice_revisions[adapter_id] = revision
-        elif notice == result.message:
-            self.adapter_notices[adapter_id] = notice
-            self.adapter_notice_revisions[adapter_id] = revision
+        # Notices and completion feedback are reconciled from the next
+        # background snapshot, never by probing synchronously on the UI thread.
+        self._pending_action_messages[adapter_id] = result.message
+        self.request_status_refresh(adapter_id, invalidate=True)
 
     def invoke(self, control_id: str, key=None):
         key = key or self._personal_key
         panel = self.personal_documents[key].panel
-        result = self.perform_invoke(panel, control_id)
-        self._show_invoke_result(panel.adapter_id, result)
+        self._invoke_panel(panel, control_id, key)
+
+    def _command_label(self, panel: Panel, control_id: str, action) -> str:
+        control = next((c for g in panel.groups for c in g.controls if c.id == control_id), None)
+        label = (control.label if control is not None else "") or (getattr(action, "label", "") or "")
+        label = label.strip().rstrip(".").strip()
+        return label or control_id
+
+    def _queue_command(self, adapter_id: str, scope_key: str, control_id: str,
+                       label: str, run, failure_message: str) -> tuple[bool, str]:
+        pending_key = (adapter_id, scope_key, control_id)
+        if pending_key in self._pending_commands:
+            return False, "Command already in progress."
+        status = self.command_executor.submit(
+            adapter_id, scope_key, control_id, run, failure_message)
+        if status == "duplicate":
+            return False, "Command already in progress."
+        if status == "full":
+            return False, "Command queue is full. Wait for the current command to finish."
+        if status != "ok":
+            return False, "Command cannot be started."
+        self._pending_commands[pending_key] = True
+        self.status.set(f"Executing {label}...")
         self.refresh()
+        return True, ""
+
+    def _invoke_panel(self, panel: Panel, control_id: str, scope_key: str):
+        runtime = self.runtimes.get(panel.adapter_id, self.runtime)
+        snapshot = self._snapshot_for(panel.adapter_id)
+        action = self._action_for_control(panel, control_id)
+        kind = getattr(action, "kind", "action") if action is not None else "action"
+        state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
+        if state is not None and not state.enabled:
+            self._show_invoke_result(panel.adapter_id,
+                                     Result(False, state.reason or "Action is unavailable."))
+            self.refresh()
+            return
+        pending_key = (panel.adapter_id, scope_key, control_id)
+        if pending_key in self._pending_commands:
+            self.status.set("Command already in progress.")
+            return
+        if self.command_executor.is_full(panel.adapter_id):
+            self.status.set("Command queue is full. Wait for the current command to finish.")
+            return
+        label = self._command_label(panel, control_id, action)
+        if kind in ("choice", "form"):
+            def submit(fn, failure_message):
+                queued, message = self._queue_command(
+                    panel.adapter_id, scope_key, control_id, label, fn, failure_message)
+                return Result(queued, message)
+
+            if kind == "choice":
+                result = self._invoke_choice(panel.adapter_id, action, submit)
+            else:
+                result = self._invoke_form(panel.adapter_id, action, submit)
+            if pending_key not in self._pending_commands:
+                self._show_invoke_result(panel.adapter_id, result)
+                self.refresh()
+            return
+        def run():
+            return runtime.invoke(panel, control_id, snapshot)
+
+        queued, message = self._queue_command(
+            panel.adapter_id, scope_key, control_id, label, run, "Command failed.")
+        if not queued:
+            self._show_invoke_result(panel.adapter_id, Result(False, message))
+            self.refresh()
 
     def _action_for_control(self, panel: Panel, control_id: str):
         app = self.applications.get(panel.adapter_id)
@@ -1347,7 +1577,133 @@ class PanelWindow:
         text = "".join(ch if ch.isprintable() else " " for ch in value)
         return " ".join(text.split())[:limit]
 
-    def _invoke_choice(self, adapter_id: str, action) -> Result:
+    @staticmethod
+    def _valid_favorite_domain(candidate) -> bool:
+        return (isinstance(candidate, str) and 0 < len(candidate) <= 120
+                and candidate.isascii() and candidate[0].isalnum()
+                and all(ch.isalnum() or ch in "_.:/-" for ch in candidate))
+
+    @classmethod
+    def _favorite_domain(cls, action) -> str:
+        raw = getattr(action, "favorite_domain", "")
+        if isinstance(raw, str):
+            candidate = raw.strip()
+            if cls._valid_favorite_domain(candidate):
+                return candidate
+        raw_id = getattr(action, "id", "") or "default"
+        if not isinstance(raw_id, str):
+            raw_id = "default"
+        if cls._valid_favorite_domain(raw_id):
+            return raw_id
+        digest = hashlib.sha256(raw_id.encode("utf-8", "replace")).hexdigest()[:16]
+        return f"action-{digest}"
+
+    def _collect_favorite_domain_choices(self, adapter_id: str, adapter, by_domain):
+        """Return available inventories and None for unavailable domains.
+
+        A domain inventory is complete only when every choice action in that
+        domain returns a valid list/tuple of choices (an empty tuple is a valid
+        empty inventory). An exception or malformed result marks the domain
+        unavailable so migration preserves legacy entries instead of treating
+        the failure as absence. Successful domain/action inventories are cached
+        for this window; only unavailable actions/domains are retried on a
+        later dialog.
+        """
+        inventories = self._favorite_domain_inventories.setdefault(adapter_id, {})
+        action_inventories = self._favorite_action_inventories.setdefault(adapter_id, {})
+        inventory_fn = getattr(adapter, "choice_inventory", None)
+        domain_choices = {}
+        if callable(inventory_fn):
+            # Availability-aware inventories are queried again on each deferred
+            # attempt: an adapter state may transition from available to
+            # loading/unavailable (or recover), and an unavailable inventory
+            # must never be cached as a successful empty result.
+            for domain, action_ids in by_domain.items():
+                ids: set[str] = set()
+                available = True
+                for action_id in action_ids:
+                    try:
+                        inventory = inventory_fn(action_id)
+                    except Exception:
+                        available = False
+                        break
+                    if (not isinstance(inventory, ChoiceInventory)
+                            or not inventory.available or not inventory.complete):
+                        available = False
+                        break
+                    raw_choices = inventory.choices
+                    if not isinstance(raw_choices, (list, tuple)):
+                        available = False
+                        break
+                    for item in raw_choices:
+                        if isinstance(item, Choice):
+                            choice_id = self._clean_choice_text(item.id, 200)
+                            if choice_id:
+                                ids.add(choice_id)
+                value = ids if available else None
+                domain_choices[domain] = value
+            return domain_choices
+        for domain, action_ids in by_domain.items():
+            cached = inventories.get(domain)
+            if isinstance(cached, set):
+                domain_choices[domain] = cached
+                continue
+            ids: set[str] = set()
+            available = True
+            for action_id in action_ids:
+                cached_ids = action_inventories.get(action_id)
+                if isinstance(cached_ids, set):
+                    ids.update(cached_ids)
+                    continue
+                try:
+                    raw_choices = adapter.choices(action_id)
+                except Exception:
+                    available = False
+                    break
+                if not isinstance(raw_choices, (list, tuple)):
+                    available = False
+                    break
+                action_ids_found: set[str] = set()
+                for item in raw_choices:
+                    if isinstance(item, Choice):
+                        choice_id = self._clean_choice_text(item.id, 200)
+                        if choice_id:
+                            action_ids_found.add(choice_id)
+                action_inventories[action_id] = action_ids_found
+                ids.update(action_ids_found)
+            value = ids if available else None
+            inventories[domain] = value
+            domain_choices[domain] = value
+        return domain_choices
+
+    def _migrate_legacy_favorites(self, adapter_id: str, adapter):
+        """Migrate old adapter-level favorites only with unambiguous domains."""
+        try:
+            if adapter_id in self._favorite_migration_attempted:
+                return
+            if not load_unmigrated_favorite_choices(self.settings_path, adapter_id):
+                return
+            catalog = adapter.catalog()
+            actions = [action for action in catalog.actions
+                       if getattr(action, "kind", "action") == "choice"]
+            by_domain: dict[str, list[str]] = {}
+            for action in actions:
+                domain = self._favorite_domain(action)
+                by_domain.setdefault(domain, []).append(action.id)
+            domain_choices = self._collect_favorite_domain_choices(
+                adapter_id, adapter, by_domain)
+            result = migrate_legacy_favorite_choices(
+                self.settings_path, adapter_id, domain_choices)
+            if result.get("complete", True):
+                self._favorite_migration_attempted.add(adapter_id)
+                self._favorite_domain_inventories.pop(adapter_id, None)
+                self._favorite_action_inventories.pop(adapter_id, None)
+        except Exception:
+            # Migration must never block choice selection; legacy data stays
+            # intact in preferences until a later safe attempt.
+            return
+
+    def _invoke_choice(self, adapter_id: str, action, submit=None) -> Result:
         app = self.applications.get(adapter_id)
         if app is None:
             return Result(False, "Choice selection is unavailable.")
@@ -1355,6 +1711,7 @@ class PanelWindow:
         invoke_fn = getattr(app.adapter, "invoke_choice", None)
         if not callable(choices_fn) or not callable(invoke_fn):
             return Result(False, "Choice selection is unavailable.")
+        self._migrate_legacy_favorites(adapter_id, app.adapter)
         try:
             raw_choices = choices_fn(action.id)
         except Exception:
@@ -1371,9 +1728,10 @@ class PanelWindow:
             label = self._clean_choice_text(item.label, 200) or choice_id
             choices.append(Choice(choice_id, label, self._clean_choice_text(item.detail, 200),
                                   self._clean_choice_text(item.group, 80)))
+        domain = self._favorite_domain(action)
         favorites = [Choice(entry["id"], entry["label"], entry.get("detail", ""),
                             entry.get("group", ""))
-                     for entry in load_favorite_choices(self.settings_path, adapter_id)]
+                     for entry in load_favorite_choices(self.settings_path, adapter_id, domain)]
         favorites_only = bool(getattr(action, "favorites_only", False))
         if favorites_only and not favorites:
             messagebox.showinfo("No favorites",
@@ -1384,7 +1742,7 @@ class PanelWindow:
         def persist(entries):
             save_favorite_choices(self.settings_path, adapter_id, [
                 {"id": entry.id, "label": entry.label, "detail": entry.detail,
-                 "group": entry.group} for entry in entries])
+                 "group": entry.group} for entry in entries], domain)
 
         selected = show_choice_dialog(
             self.root, action.label, choices, favorites, persist,
@@ -1396,24 +1754,72 @@ class PanelWindow:
             lines.append(f"Provider / group: {selected.group}")
         if selected.detail:
             lines.append(selected.detail)
-        lines.extend(["", "Apply this change now? It will be verified afterwards."])
+        confirm = getattr(action, "confirm_text", "") or "Apply this change now? It will be verified afterwards."
+        lines.extend(["", confirm])
         if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
             return Result(False, "Change cancelled.")
+        if submit is not None:
+            return submit(lambda: invoke_fn(action.id, selected.id), "Choice action failed.")
         try:
             result = invoke_fn(action.id, selected.id)
         except Exception:
             return Result(False, "Choice action failed.")
         return result if isinstance(result, Result) else Result(False, "Choice action failed.")
 
+    def _invoke_form(self, adapter_id: str, action, submit=None) -> Result:
+        app = self.applications.get(adapter_id)
+        if app is None:
+            return Result(False, "Form action is unavailable.")
+        spec_fn = getattr(app.adapter, "form_spec", None)
+        invoke_fn = getattr(app.adapter, "invoke_form", None)
+        if not callable(spec_fn) or not callable(invoke_fn):
+            return Result(False, "Form action is unavailable.")
+        try:
+            spec = spec_fn(action.id)
+        except Exception:
+            return Result(False, "Form definition could not be loaded.")
+        if not isinstance(spec, FormSpec) or not isinstance(spec.fields, tuple):
+            return Result(False, "Form definition is invalid.")
+        field_ids = [field.id for field in spec.fields if isinstance(field, FormField)]
+        if len(field_ids) != len(spec.fields) or len(set(field_ids)) != len(field_ids):
+            return Result(False, "Form definition is invalid.")
+
+        def persist(entries):
+            save_saved_forms(self.settings_path, adapter_id, action.id, entries)
+
+        saved = load_saved_forms(self.settings_path, adapter_id, action.id)
+        values = show_form_dialog(self.root, action.label, spec, saved, persist)
+        if values is None:
+            return Result(False, "Cancelled.")
+        confirm = getattr(action, "confirm_text", "") or ""
+        if confirm:
+            lines = [action.label, "", confirm]
+            if not messagebox.askokcancel("Confirm change", "\n".join(lines), parent=self.root):
+                return Result(False, "Change cancelled.")
+        if submit is not None:
+            return submit(lambda: invoke_fn(action.id, values), "Form action failed.")
+        try:
+            result = invoke_fn(action.id, values)
+        except Exception:
+            return Result(False, "Form action failed.")
+        return result if isinstance(result, Result) else Result(False, "Form action failed.")
+
     def perform_invoke(self, panel: Panel, control_id: str) -> Result:
         runtime = self.runtimes.get(panel.adapter_id, self.runtime)
+        snapshot = self._snapshot_for(panel.adapter_id)
         action = self._action_for_control(panel, control_id)
-        if action is not None and getattr(action, "kind", "action") == "choice":
-            state = runtime.display(panel).get(control_id)
+        kind = getattr(action, "kind", "action") if action is not None else "action"
+        if kind == "choice":
+            state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
             if state is not None and not state.enabled:
                 return Result(False, state.reason or "Action is unavailable.")
             return self._invoke_choice(panel.adapter_id, action)
-        return runtime.invoke(panel, control_id)
+        if kind == "form":
+            state = runtime.display_from_snapshot(panel, snapshot).get(control_id)
+            if state is not None and not state.enabled:
+                return Result(False, state.reason or "Action is unavailable.")
+            return self._invoke_form(panel.adapter_id, action)
+        return runtime.invoke(panel, control_id, snapshot)
 
     def toggle_connection(self, key=None):
         panel = self.personal_documents[key or self._personal_key].panel
@@ -1425,6 +1831,7 @@ class PanelWindow:
     def toggle_simulator(self):
         self.adapter.connected = not self.adapter.connected
         self.status.set("Simulator connected" if self.adapter.connected else "Simulator disconnected")
+        self.request_status_refresh("simulator", invalidate=True)
         self.refresh()
 
     def open_panel(self, path=None):
@@ -1487,15 +1894,22 @@ class PanelWindow:
             self.status.set(f"Layout saved to {document.path.name}")
             return True
 
-        self.designer = Designer(self.root, document.panel, self._personal_catalog(key), apply)
-        return self.designer
+        def clear_designer():
+            if self.designer is designer:
+                self.designer = None
+        designer = Designer(self.root, document.panel, self._personal_catalog(key), apply, on_destroy=clear_designer)
+        self.designer = designer
+        return designer
 
 
 class Designer(tk.Toplevel):
     """A keyboard-accessible tree editor for groups and controls."""
 
-    def __init__(self, root, panel: Panel, catalog: Catalog, apply):
+    def __init__(self, root, panel: Panel, catalog: Catalog, apply, on_destroy=None):
         super().__init__(root)
+        self._trace_ids = []
+        self._on_destroy = on_destroy
+        self._closing = False
         self.title(f"MenuMenu — Edit layout ({catalog.adapter_id})")
         self.geometry("1120x610")
         self.minsize(720, 440)
@@ -1560,15 +1974,40 @@ class Designer(tk.Toplevel):
         self.preview_window = self.preview_canvas.create_window((0, 0), window=self.preview_grid, anchor="nw")
         self.preview_grid.bind("<Configure>", self.resize_preview)
         self.preview_canvas.bind("<Configure>", self.resize_preview)
-        self.panel_title.trace_add("write", self.refresh_preview)
-        self.columns.trace_add("write", self.refresh_preview)
+        self._trace_ids.append((self.panel_title, self.panel_title.trace_add("write", self.refresh_preview)))
+        self._trace_ids.append((self.columns, self.columns.trace_add("write", self.refresh_preview)))
         footer = ttk.Frame(self, padding=10)
         footer.pack(fill="x")
         ttk.Label(footer, text="Changes are applied only when saved.").pack(side="left")
-        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Cancel", command=self.cancel).pack(side="right", padx=4)
         ttk.Button(footer, text="Save layout", command=lambda: self.guard(self.save)).pack(side="right")
         self.tree.bind("<Double-1>", lambda _: self.guard(self.edit_item))
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.rebuild()
+
+    def _remove_traces(self):
+        for variable, trace_id in self._trace_ids:
+            try:
+                variable.trace_remove("write", trace_id)
+            except (tk.TclError, ValueError):
+                pass
+        self._trace_ids.clear()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._remove_traces()
+        try:
+            super().destroy()
+        finally:
+            callback = self._on_destroy
+            self._on_destroy = None
+            if callback is not None:
+                callback()
+
+    def cancel(self):
+        self.destroy()
 
     def guard(self, callback):
         try:
@@ -1688,8 +2127,10 @@ class TaxonomyEditor(tk.Toplevel):
     _UNSET = object()
 
     def __init__(self, root, catalog: Catalog, taxonomy: Taxonomy,
-                 default: Taxonomy, apply):
+                 default: Taxonomy, apply, on_destroy=None):
         super().__init__(root)
+        self._on_destroy = on_destroy
+        self._closing = False
         self.title(f"MenuMenu — Command catalog ({catalog.adapter_id})")
         self.geometry("900x580")
         self.minsize(560, 380)
@@ -1734,14 +2175,30 @@ class TaxonomyEditor(tk.Toplevel):
         footer.pack(fill="x")
         self.draft_message = ttk.Label(footer, text="Changes are applied only when saved.")
         self.draft_message.pack(side="left")
-        ttk.Button(footer, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(footer, text="Cancel", command=self.cancel).pack(side="right", padx=4)
         ttk.Button(footer, text="Save catalog", command=lambda: self.guard(self.save)).pack(side="right")
         ttk.Button(footer, text="Reset to default", command=lambda: self.guard(self.reset_default)).pack(
             side="right", padx=4)
         self.tree.bind("<Delete>", lambda _: self.guard(self.remove_reference_or_category))
         self.tree.bind("<Return>", lambda _: self.guard(self.toggle_selected))
         self.tree.bind("<Control-s>", lambda _: self.guard(self.save))
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.rebuild()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            super().destroy()
+        finally:
+            callback = self._on_destroy
+            self._on_destroy = None
+            if callback is not None:
+                callback()
+
+    def cancel(self):
+        self.destroy()
 
     def guard(self, callback):
         try:
@@ -1939,6 +2396,8 @@ class ChoiceActionDialog(tk.Toplevel):
     def __init__(self, parent, action_label: str, choices, favorites,
                  save_favorites, *, favorites_only: bool = False):
         super().__init__(parent)
+        self._trace_ids = []
+        self._closing = False
         self.title(action_label.rstrip(".") or action_label)
         self.geometry(f"660x480+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 30}")
         self.minsize(480, 360)
@@ -1961,7 +2420,7 @@ class ChoiceActionDialog(tk.Toplevel):
         search_row.pack(side="top", fill="x")
         ttk.Label(search_row, text="Search").pack(side="left")
         self.query = tk.StringVar()
-        self.query.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self._trace_ids.append((self.query, self.query.trace_add("write", lambda *_: self._refresh(self._selected_id()))))
         self.search_entry = ttk.Entry(search_row, textvariable=self.query)
         self.search_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.search_entry.focus_set()
@@ -1970,7 +2429,7 @@ class ChoiceActionDialog(tk.Toplevel):
         ttk.Label(filter_row, text="Filter").pack(side="left")
         groups = sorted({choice.group for choice in self._choices_by_id.values() if choice.group})
         self.group_filter = tk.StringVar(value="All groups")
-        self.group_filter.trace_add("write", lambda *_: self._refresh(self._selected_id()))
+        self._trace_ids.append((self.group_filter, self.group_filter.trace_add("write", lambda *_: self._refresh(self._selected_id()))))
         self.filter_box = ttk.Combobox(filter_row, textvariable=self.group_filter,
                                        state="readonly", values=("All groups", *groups))
         self.filter_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
@@ -2004,7 +2463,23 @@ class ChoiceActionDialog(tk.Toplevel):
         self.tree.bind("<Double-1>", lambda _: self.confirm())
         self.tree.bind("<Return>", lambda _: self.confirm())
         self.bind("<Escape>", lambda _: self.cancel())
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
         self._refresh()
+
+    def _remove_traces(self):
+        for variable, trace_id in self._trace_ids:
+            try:
+                variable.trace_remove("write", trace_id)
+            except (tk.TclError, ValueError):
+                pass
+        self._trace_ids.clear()
+
+    def destroy(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._remove_traces()
+        super().destroy()
 
     def _search_text(self, choice: Choice) -> str:
         return " ".join((choice.label, choice.group, choice.id)).casefold()
@@ -2098,6 +2573,328 @@ class ChoiceActionDialog(tk.Toplevel):
     def cancel(self):
         self.result = None
         self.destroy()
+
+
+def choose_directory(parent, initial: str = "", title: str = "Choose directory") -> str | None:
+    """Reusable adapter-neutral directory browser helper."""
+    options = {"parent": parent, "title": title, "mustexist": True}
+    if initial:
+        try:
+            candidate = Path(initial).expanduser()
+            if candidate.is_dir():
+                options["initialdir"] = str(candidate)
+        except OSError:
+            pass
+    selected = filedialog.askdirectory(**options)
+    return selected or None
+
+
+class FormDialog(tk.Toplevel):
+    """Reusable compact adapter-neutral form with directory and select fields.
+
+    When ``spec.saved_label`` is set, MenuMenu preferences can store, load,
+    edit and remove named definitions. Removing a saved definition only edits
+    MenuMenu preferences; it never touches project files or directories.
+    """
+
+    def __init__(self, parent, action_label: str, spec: FormSpec,
+                 saved_entries, save_callback):
+        super().__init__(parent)
+        self.spec = spec
+        self.saved_entries = [{"id": entry.get("id", ""), "label": entry.get("label", ""),
+                               "values": dict(entry.get("values", {}))}
+                              for entry in saved_entries]
+        self.save_callback = save_callback
+        self.result = None
+        self.vars = {}
+        self.select_controls = {}
+        self.entries = {}
+        self._saved_labels = []
+        self.title(spec.title or action_label)
+        self.resizable(False, False)
+        try:
+            self.transient(parent)
+        except tk.TclError:
+            pass
+        self.bind("<Escape>", lambda _event: self.cancel())
+        body = ttk.Frame(self, padding=(14, 12))
+        body.pack(fill="both", expand=True)
+        row = 0
+        heading = ttk.Label(body, text=spec.title or action_label,
+                            font=("TkDefaultFont", 12, "bold"))
+        heading.grid(row=row, column=0, columnspan=3, sticky="w")
+        row += 1
+        if spec.description:
+            ttk.Label(body, text=spec.description, wraplength=520, justify="left").grid(
+                row=row, column=0, columnspan=3, sticky="w", pady=(2, 8))
+            row += 1
+        noun = spec.saved_label.strip()
+        self.saved_combo = None
+        if noun:
+            saved_frame = ttk.Frame(body)
+            saved_frame.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(0, 8))
+            saved_frame.columnconfigure(1, weight=1)
+            ttk.Label(saved_frame, text=f"Saved {noun}").grid(row=0, column=0, sticky="w")
+            self.saved_var = tk.StringVar()
+            self.saved_combo = ttk.Combobox(saved_frame, textvariable=self.saved_var,
+                                            state="readonly", width=34)
+            self.saved_combo.grid(row=0, column=1, sticky="ew", padx=(8, 6))
+            self.saved_combo.bind("<<ComboboxSelected>>", self._saved_selected)
+            self.save_saved_button = ttk.Button(
+                saved_frame, text=f"Save {noun}", command=self.save_definition)
+            self.save_saved_button.grid(row=0, column=2, padx=(0, 6))
+            self.delete_saved_button = ttk.Button(
+                saved_frame, text=f"Delete {noun}", command=self.delete_definition)
+            self.delete_saved_button.grid(row=0, column=3)
+            self._refresh_saved_combo()
+            row += 1
+        for field in spec.fields:
+            label_text = field.label + (" *" if field.required else "")
+            ttk.Label(body, text=label_text).grid(row=row, column=0, sticky="w",
+                                                  padx=(0, 10), pady=4)
+            var = tk.StringVar(value=field.default if field.kind != "select" else "")
+            self.vars[field.id] = var
+            if field.kind == "directory":
+                holder = ttk.Frame(body)
+                holder.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                holder.columnconfigure(0, weight=1)
+                entry = ttk.Entry(holder, textvariable=var, width=45)
+                entry.grid(row=0, column=0, sticky="ew")
+                ttk.Button(holder, text="Browse...",
+                           command=lambda f=field: self.browse_directory(f)).grid(
+                    row=0, column=1, padx=(6, 0))
+                self.entries[field.id] = entry
+            elif field.kind == "select":
+                display_to_value = {}
+                value_to_display = {}
+                displays = []
+                if not field.required:
+                    displays.append(field.empty_label)
+                    display_to_value[field.empty_label] = ""
+                    value_to_display[""] = field.empty_label
+                for option in field.options:
+                    display = option.label or option.id
+                    if display in display_to_value:
+                        continue
+                    displays.append(display)
+                    display_to_value[display] = option.id
+                    value_to_display[option.id] = display
+                combo = ttk.Combobox(body, textvariable=var, values=displays,
+                                     state="readonly", width=45)
+                combo.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                self.select_controls[field.id] = (combo, displays, display_to_value,
+                                                  value_to_display)
+                initial = field.default
+                if not initial and field.required and field.options:
+                    initial = field.options[0].id
+                if not field.required:
+                    var.set(field.empty_label)
+                if initial:
+                    self._set_field_value(field, initial)
+                elif field.required and displays:
+                    var.set(displays[0])
+                self.entries[field.id] = combo
+            else:
+                entry = ttk.Entry(body, textvariable=var, width=49)
+                entry.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+                self.entries[field.id] = entry
+            row += 1
+            if field.help:
+                ttk.Label(body, text=field.help, wraplength=520, justify="left").grid(
+                    row=row, column=1, columnspan=2, sticky="w", pady=(0, 4))
+                row += 1
+            if field.kind != "select":
+                value = field.default
+                if value:
+                    self._set_field_value(field, value)
+        buttons = ttk.Frame(body)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text=spec.submit_label or "Submit",
+                   command=self.submit).pack(side="left", padx=(0, 6))
+        ttk.Button(buttons, text="Cancel", command=self.cancel).pack(side="left")
+        first = next((self.entries[field.id] for field in spec.fields
+                      if field.id in self.entries), None)
+        if first is not None:
+            first.focus_set()
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+
+    def _field(self, field_id: str):
+        return next((field for field in self.spec.fields if field.id == field_id), None)
+
+    def _set_field_value(self, field: FormField, value: str) -> None:
+        if field.kind == "select":
+            control = self.select_controls.get(field.id)
+            if control is None:
+                return
+            combo, displays, display_to_value, value_to_display = control
+            if value not in value_to_display:
+                display = f"{value} (saved)" if value else field.empty_label
+                if display not in display_to_value:
+                    displays.append(display)
+                    combo.configure(values=displays)
+                display_to_value[display] = value
+                value_to_display[value] = display
+            self.vars[field.id].set(value_to_display[value])
+        else:
+            self.vars[field.id].set(value)
+
+    def _refresh_saved_combo(self, selected_id: str | None = None) -> None:
+        if self.saved_combo is None:
+            return
+        noun = self.spec.saved_label.strip()
+        displays = [f"New {noun}"]
+        self._saved_labels = displays
+        seen = {}
+        for entry in self.saved_entries:
+            label = entry["label"] or entry["id"]
+            count = seen.get(label, 0) + 1
+            seen[label] = count
+            displays.append(label if count == 1 else f"{label} ({count})")
+        self.saved_combo.configure(values=displays)
+        index = 0
+        if selected_id is not None:
+            for i, entry in enumerate(self.saved_entries, start=1):
+                if entry["id"] == selected_id:
+                    index = i
+                    break
+        self.saved_combo.current(index)
+
+    def _saved_selected(self, _event=None) -> None:
+        if self.saved_combo is None:
+            return
+        index = self.saved_combo.current()
+        if index <= 0:
+            for field in self.spec.fields:
+                if field.kind == "select":
+                    self._set_field_value(field, "")
+                else:
+                    self._set_field_value(field, field.default)
+            return
+        entry = self.saved_entries[index - 1]
+        for field in self.spec.fields:
+            self._set_field_value(field, entry["values"].get(field.id, ""))
+
+    def browse_directory(self, field: FormField) -> None:
+        current = self.vars[field.id].get().strip()
+        chosen = choose_directory(self, current, title=f"Choose {field.label.lower()}")
+        if chosen:
+            self.vars[field.id].set(chosen)
+
+    def _collect(self, require_existing_directory: bool) -> dict[str, str] | None:
+        values = {}
+        for field in self.spec.fields:
+            raw = self.vars[field.id].get()
+            if field.kind == "select":
+                control = self.select_controls.get(field.id)
+                if control is not None and raw in control[2]:
+                    value = control[2][raw]
+                else:
+                    value = "" if raw == field.empty_label else raw
+            else:
+                value = raw.strip()
+            if len(value) > max(1, int(field.max_length)):
+                messagebox.showwarning(
+                    "Form value too long",
+                    f"{field.label} must be at most {field.max_length} characters.",
+                    parent=self)
+                return None
+            if field.required and not value:
+                messagebox.showwarning("Incomplete form",
+                                       f"{field.label} is required.", parent=self)
+                return None
+            if (field.kind == "directory" and value and require_existing_directory):
+                try:
+                    exists = Path(value).expanduser().is_dir()
+                except OSError:
+                    exists = False
+                if not exists:
+                    messagebox.showwarning(
+                        "Directory unavailable",
+                        f"{field.label} must be an existing directory.", parent=self)
+                    return None
+            values[field.id] = value
+        return values
+
+    def save_definition(self) -> None:
+        if not self.spec.saved_label.strip():
+            return
+        values = self._collect(require_existing_directory=True)
+        if values is None:
+            return
+        label = next((values[field.id] for field in self.spec.fields
+                      if values.get(field.id)), "")
+        if not label:
+            label = f"Saved {self.spec.saved_label.strip()}"
+        index = self.saved_combo.current() if self.saved_combo is not None else 0
+        staged = [{"id": entry["id"], "label": entry["label"],
+                   "values": dict(entry["values"])} for entry in self.saved_entries]
+        if index > 0:
+            entry_id = staged[index - 1]["id"]
+            staged[index - 1] = {"id": entry_id, "label": label[:200],
+                                 "values": dict(values)}
+        else:
+            entry_id = uuid.uuid4().hex[:12]
+            staged.append({"id": entry_id, "label": label[:200],
+                           "values": dict(values)})
+        try:
+            self.save_callback(staged)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Save failed", str(exc), parent=self)
+            return
+        self.saved_entries = staged
+        self._refresh_saved_combo(entry_id)
+
+    def delete_definition(self) -> None:
+        if self.saved_combo is None:
+            return
+        index = self.saved_combo.current()
+        if index <= 0:
+            messagebox.showinfo("No saved selection",
+                                f"Select a saved {self.spec.saved_label.strip()} to delete.",
+                                parent=self)
+            return
+        entry = self.saved_entries[index - 1]
+        noun = self.spec.saved_label.strip()
+        if not messagebox.askyesno(
+                f"Delete saved {noun}",
+                f"Delete the saved {noun} definition '{entry['label']}'?\n\n"
+                "Only the MenuMenu definition is removed. Files and directories are not deleted.",
+                parent=self):
+            return
+        staged = [{"id": item["id"], "label": item["label"],
+                   "values": dict(item["values"])}
+                  for position, item in enumerate(self.saved_entries, start=1)
+                  if position != index]
+        try:
+            self.save_callback(staged)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Delete failed", str(exc), parent=self)
+            return
+        self.saved_entries = staged
+        self._refresh_saved_combo()
+
+    def submit(self) -> None:
+        values = self._collect(require_existing_directory=True)
+        if values is None:
+            return
+        self.result = values
+        self.destroy()
+
+    def cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+
+def show_form_dialog(parent, action_label: str, spec: FormSpec, saved_entries,
+                     save_callback) -> dict[str, str] | None:
+    dialog = FormDialog(parent, action_label, spec, saved_entries, save_callback)
+    try:
+        dialog.update_idletasks()
+        dialog.grab_set()
+    except tk.TclError:
+        pass
+    dialog.wait_window()
+    return dialog.result
 
 
 def show_choice_dialog(parent, action_label: str, choices, favorites, save_favorites,

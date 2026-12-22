@@ -1,6 +1,6 @@
 # Architecture — prototype milestones
 
-MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. Version 0.2.0 also includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md) and [visual skins](VISUAL_SKINS.md).
+MenuMenu is a software HMI: the controlled application owns capabilities and state; the user owns the visual layout. The 0.3.0 release candidate includes an editable multi-placement [task catalog](TASK_CATALOG.md), [personal panels](PERSONAL_PANELS.md), [visual skins](VISUAL_SKINS.md), and optional Visual Studio Code and Hermes Agent sibling integrations.
 
 ## Separation of concerns
 
@@ -9,6 +9,7 @@ MenuMenu is a software HMI: the controlled application owns capabilities and sta
 | `menumenu.model` | Immutable, versioned panel document and layout editing |
 | `menumenu.adapter` | Application-neutral catalog, status snapshot, action invocation and application registration |
 | `menumenu_vscode` | Optional sibling package with an external VS Code reference adapter and extension |
+| `menumenu_hermes` | Optional sibling package with the Hermes Agent read-only/confirmed-operation adapter |
 | `menumenu.runtime` | Bind controls to the adapter; determine availability and display values |
 | `menumenu.storage` | Validate and atomically save declarative JSON |
 | `menumenu.ui` | Native desktop panel and visual tree editor |
@@ -44,9 +45,37 @@ Actions may carry optional `related_state_fields` metadata naming declared state
 
 ### Choice actions and favorites
 
-An `Action` may declare `kind="choice"`. The UI then opens a generic searchable selection dialog instead of calling `Adapter.invoke(action_id)` directly. The adapter optionally supplies `choices(action_id) -> tuple[Choice, ...]` and performs the confirmed selection through `invoke_choice(action_id, choice_id) -> Result`. `Choice` carries an opaque stable ID, label, detail and optional group; the core validates and displays them, deduplicates IDs and shows the selected label/group/detail in a confirmation dialog before invoking. `favorites_only=True` restricts a choice action to user favorites.
+An `Action` may declare `kind="choice"`. The UI then opens a generic searchable selection dialog instead of calling `Adapter.invoke(action_id)` directly. The adapter optionally supplies `choices(action_id) -> tuple[Choice, ...]` and performs the confirmed selection through `invoke_choice(action_id, choice_id) -> Result`. An adapter that can distinguish an unavailable/incomplete inventory from a valid empty one may also implement `choice_inventory(action_id) -> ChoiceInventory(choices, available, complete)`; normal dialogs keep using `choices()`, while legacy-favorite migration consults `choice_inventory()` and accepts an inventory as evidence of absence only when it is both available and complete. `Choice` carries an opaque stable ID, label, detail and optional group; the core validates and displays them, deduplicates IDs and shows the selected label/group/detail in a confirmation dialog before invoking. `favorites_only=True` restricts a choice action to user favorites.
 
-Favorites are MenuMenu user preferences stored under `favorite_choices` by adapter ID (bounded and sanitized, never adapter configuration or extra permissions). The dialog lets users search choices (label/group/id), filter by choice group through a generic group selector, mark or unmark favorites, sorts favorites first and preserves saved favorite metadata so quick-access favorites remain available if an adapter's current inventory is temporarily empty. Choice actions work in catalog pages and personal panels; adapters that do not declare choice actions or methods remain unchanged. Inspection-only choice actions (for example sessions/profiles) may update adapter-local selection state without mutating the controlled application, while still using this shared dialog and confirmation path.
+Favorites are MenuMenu user preferences stored under `favorite_choices` by adapter ID and adapter-neutral favorite domain (`Action.favorite_domain`, falling back to the action ID when absent; related choice actions such as Choose Model and Use Favorite Model declare the same domain). Storage is bounded and sanitized (including control-character removal), never adapter configuration or extra permissions; domain isolation prevents unrelated choices from sharing favorites. Legacy adapter-level favorites are migrated only when the destination is unambiguous (a single current domain or membership in exactly one domain's choices); every current domain inventory must be complete, where an empty collection is valid evidence of absence but an exception/malformed result is unavailable and defers migration without rewriting legacy entries. Ambiguous or unknown entries are preserved in a private `_legacy` archive rather than guessed, migration overflow is archived instead of truncated, and deferred entries remain eligible for a later safe attempt. The dialog lets users search choices (label/group/id), filter by choice group through a generic group selector, mark or unmark favorites, sorts favorites first and preserves saved favorite metadata so quick-access favorites remain available if an adapter's current inventory is temporarily empty. Choice actions work in catalog pages and personal panels; adapters that do not declare choice actions or methods remain unchanged. Inspection-only choice actions (for example sessions/profiles) may update adapter-local selection state without mutating the controlled application, while still using this shared dialog and confirmation path.
+
+### Guarded resource inventories and optional controls
+
+Application adapters may expose independent catalog categories for optional
+resource management (for example Hermes Skills, Tools and MCP Servers). The core
+UI stays application-neutral: categories, action on-demand choice lists and
+selected-item state fields use the existing taxonomy, searchable/group-filtered
+generic choice dialog, compact rows, scrollable responsive pages and semantic
+tones. Read-only inspection choices carry no confirmation; state-changing
+choices use `Action.confirm_text` to confirm the target and scope.
+
+Discovery and mutations stay in the adapter behind fixed interfaces and bounded
+background workers so the Tk thread never performs filesystem scans, CLI calls or
+SQLite work. Adapters must never start a server, execute a tool, load third-party
+code or send prompts merely to populate a list; unknown runtime/connection or
+dependency state is shown explicitly instead of inferred. Mutation flows
+revalidate current state immediately before applying, change only the documented
+setting for the identified profile/scope, read actual persisted state back,
+report verified or unverified outcomes explicitly, preserve running sessions, and
+never retain or display credentials, URLs, arguments or environment values.
+Reusable helpers for these patterns live in application-specific modules (for
+example `menumenu_hermes/resources.py`) rather than in the core.
+
+### Form and directory-selection capabilities
+
+An `Action` may declare `kind="form"`. The core renders the generic compact `FormDialog` backed by `Adapter.form_spec(action_id) -> FormSpec` and submits validated field values through `Adapter.invoke_form(action_id, values) -> Result`. `FormSpec` declares ordered `FormField`s of kind `text`, `directory` (text entry plus the reusable `choose_directory` browser helper) or `select` (bounded `Choice` options with optional blank `empty_label`), required flags, defaults, bounds and help text. The core never interprets field values; adapters validate directory existence, profiles, tokens and executable paths on the background/action side and return results or sequenced notices.
+
+When `FormSpec.saved_label` is non-empty, the dialog can save, load, edit and remove named definitions in MenuMenu `preferences.json` under `saved_forms` (keyed by adapter ID and action ID, bounded and sanitized, rejecting credential-shaped field names). Removing a saved definition edits only MenuMenu preferences and never touches application files or directories. This capability is adapter-neutral and intended for future integrations such as scheduled-job creation/editing; application-specific validation and execution remain in the adapter. A form action's optional `Action.confirm_text` is used by the generic choice confirmation when an action needs tailored confirmation wording.
 
 Future external protocol proposals should preserve the contract while supporting asynchronous state updates, request IDs, errors, timeouts, version negotiation, and explicit local authentication. Expose only declared capabilities; imported layouts must never cause execution on load. Local IPC should be preferred initially. No LAN exposure by default.
 
@@ -88,7 +117,7 @@ The visual appearance must be replaceable without changing panel documents, adap
 - Store the selected skin as an application preference separate from panel files. Provide a safe default and fall back to it if a skin cannot be loaded or validated.
 - Allow future renderers to implement the same visual token semantics without depending on Tk-specific style names. The exact skin format, editor, and selection UI will be designed later.
 
-The 0.2.0 baseline implements built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
+The 0.2.0 baseline and 0.3.0 release candidate implement built-in Midnight and Daylight palettes, live selection and independent persisted preferences. A user-installed declarative skin format and editor remain deferred.
 
 ## Prior art
 

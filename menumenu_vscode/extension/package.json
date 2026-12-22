@@ -2,7 +2,7 @@
   "name": "menumenu-bridge",
   "displayName": "MenuMenu Bridge",
   "publisher": "menumenu",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local proof-of-concept bridge for MenuMenu on Linux.",
   "license": "MIT",
   "engines": {"vscode": "^1.74.0"},

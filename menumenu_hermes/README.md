@@ -7,12 +7,40 @@ inspection are read-only; the two model selection actions perform an explicit,
 confirmed, verified change to the **persistent default** in Hermes configuration,
 and three explicitly confirmed scheduled-job actions enable, disable or trigger
 run-now for an existing selected job through fixed Hermes CLI subcommands.
-Session and profile selection is inspection-only and changes only adapter-local
-MenuMenu view state; sessions are never resumed or switched, profiles are never
-switched, and the running Hermes environment is never changed or restarted. It
-uses the existing MenuMenu adapter contract, task-oriented command catalog, live
-search, personal panels and visual skins.
+**Inspect session...**/**Inspect profile...** remain inspection-only and change
+only adapter-local view state. **New session...** opens a reusable form with
+saved MenuMenu-local project definitions and launches Hermes chat in a new
+terminal window; **Resume session...** opens a historical inactive/completed
+session in a new terminal after fresh active-lease and duplicate-launch checks.
+Both terminal actions use validated executable paths and argument arrays without
+a shell, run asynchronously, preserve existing Hermes processes, never change
+persistent Hermes configuration or the default profile, and explicitly report
+terminal launch separately from unverified session startup. **Skills**,
+**Tools** and **MCP Servers** are separate read-only/searchable catalog sections
+with optional confirmed enable/disable controls where Hermes provides a reliable
+fixed interface; local profile skills are scanned without executing them, tool and
+MCP lists use non-probing fixed CLI commands, no server is started merely to
+populate a list, and credentials, URLs, arguments and environment values are never
+displayed. It uses the existing MenuMenu adapter contract, task-oriented command
+catalog, reusable form/directory capability, live search, personal panels and
+visual skins.
 No Hermes installation is required for the core or the simulator.
+
+MenuMenu 0.3.0 is an unpublished release candidate, not a production-ready release. See the
+[installation, upgrade and troubleshooting guide](../docs/INSTALL.md) for Linux prerequisites,
+optional Hermes setup, upgrading from 0.2.0 and legacy development-preference preservation.
+
+![Hermes Operations dashboard with live demo indicators](../assets/screenshots/menumenu-hermes-dashboard-1000x800.png)
+
+The Hermes Operations panel shows live scheduler, job-error, agent-activity, profile and
+context indicators. The same populated panel is shown in both skins in the
+[main README](../README.md) screenshots.
+
+![New Hermes session dialog with saved demo project](../assets/screenshots/menumenu-new-session-dialog.png)
+
+The reusable **New session…** form stores project definitions only in MenuMenu preferences and
+launches Hermes through validated terminal paths and argument arrays without a shell. These are
+genuine application captures using isolated, non-sensitive demonstration data.
 
 ## What the adapter exposes
 
@@ -23,6 +51,7 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | State field ID | Label | Source and meaning |
 | --- | --- | --- |
 | `hermes_version` | Hermes version | Gateway `identify.code_version` / `status.code_version`; otherwise the cached allowlisted `hermes --version` probe. |
+| `hermes_terminal_status` | Terminal integration | Validated terminal executable discovery (XFCE Terminal primary, then GNOME Terminal, Konsole and XTerm): `<name> ready` or `No supported terminal found`; the launch actions stay disabled without an executable terminal and Hermes CLI. |
 | `hermes_profile` | Profile | Gateway `identify.profile`. Shows `Unavailable` while the gateway is offline. |
 | `hermes_gateway` | Gateway status | Gateway `status.gateway_state` (fallback `identify.state`), e.g. `Running`, `Draining`, `Starting`; `Stopped` when the gateway is offline. |
 | `hermes_active_agents` | Active agents | Gateway `status.active_agents` (a bounded non-negative integer). |
@@ -79,12 +108,39 @@ Adapter ID: `hermes`. Application label: **Hermes Agent**.
 | `hermes_sessions_selected_context_limit` | Selected: context limit | Persisted `_context_route.context_length` for the selected session; `Unavailable` when missing. |
 | `hermes_sessions_selected_context_percent` | Selected: context utilization | Clamped 0–100% context utilization for the selected session with the reusable compact progress meter; `Unavailable` when usage/limit are missing (never `0%`). |
 | `hermes_sessions_selected_compressions` | Selected: compressions | Sum of `session_model_usage.api_call_count` rows with `task = 'compression'` for the selected session; `0` only when attribution rows exist with no compression; `Unavailable` when no attribution rows exist. |
+| `hermes_sessions_selected_profile` | Selected session profile | Owning profile name from the session row's validated `profile_name` metadata, or the profile owning this `HERMES_HOME` store (named profile directory or `default`); never inferred from the current environment default. |
+| `hermes_sessions_selected_project` | Selected session project | Project name resolved from reliable Hermes metadata only: `sessions.project_id` mapped through the guarded per-profile `projects.db`, or exact/ancestor `sessions.cwd` folder membership when no explicit id exists. Shows `No project` when metadata is readable and matches nothing, `Unavailable` for an unresolved explicit id or untrusted store; never invents or displays paths/ids. |
 | `hermes_profiles_overview` | Profiles overview | `N profile(s) · current: <name>` plus `(K more not inspected)` when the profile row cap is exceeded; `Unavailable` when the Hermes root/profile layout is untrusted or unreadable. |
 | `hermes_profiles_current` | Current profile | Current profile inferred from the active `HERMES_HOME` layout (`default`, a named profile under `profiles/<name>`, or the sticky `active_profile` file when the home is the default root); never changes that environment. |
 | `hermes_profiles_current_model` | Current profile model / provider | `<model> · <provider>` parsed safely from the current profile's `config.yaml` `model` block; `Not set` when absent, `Unavailable` for unreadable/unsupported values. |
 | `hermes_profiles_list` | Available profiles | Compact list of up to three profiles as `<name> [ (current)] · <model> · <provider>` plus `+N more`; includes the default profile and live named profile directories, excludes ghost/tombstoned directories and never reads `.env`, `auth.json` or other credential stores. |
 | `hermes_profiles_selected` | Selected profile (inspection only) | `None selected`, or `<name> · model <model> · provider <provider>` for the profile chosen in MenuMenu; `Selected profile is no longer available` if it disappeared. Selection never runs `hermes profile use` or changes the environment. |
 | `hermes_profiles_selected_status` | Selected profile status | `Same as current profile` or `Different from current profile — environment unchanged`; `None selected`/`Unavailable` otherwise. |
+| `hermes_skills_overview` | Skills overview | `N installed · X enabled · Y disabled [· Z unknown (status unavailable)] · Profile <name>`; `No installed skills` for an empty readable store; `Unavailable` for untrusted layout. |
+| `hermes_skills_list` | Installed skills | Compact top-3 `name · category · status` preview plus `+N more`; full searchable/filterable list is in **Inspect skill...**. |
+| `hermes_skills_scope` | Skills target and scope | `Profile <name> · skills.disabled (all platforms) · future sessions`; changes touch only the global `skills.disabled` list for the owning profile. |
+| `hermes_skills_selected` | Selected skill (inspection only) | `None selected`, `name · category · status[(essential; cannot be disabled)]`, `Selected skill is no longer available`, or `Unavailable`. |
+| `hermes_skills_selected_status` | Selected skill status | `Enabled`, `Disabled`, `Unknown`, `None selected` or `Unavailable`; essential skills remain enabled. |
+| `hermes_skills_selected_category` | Selected skill category | Frontmatter `metadata.hermes.category` (or first folder for nested skills), else `Uncategorized`. |
+| `hermes_skills_selected_source` | Selected skill source | `builtin` (bundled manifest), `hub:<safe source>` (hub lock provenance) or `local`; never a raw URL or path. |
+| `hermes_skills_selected_description` | Selected skill description | Bounded frontmatter/body description, `No description`, or `None selected`/`Unavailable`. |
+| `hermes_tools_overview` | Tools overview | `N toolsets (B built-in[, P plugin]) · X enabled · Y disabled · Profile <name>`; `No toolsets reported` for empty output; `Unavailable` on failure. |
+| `hermes_tools_list` | Available toolsets | Compact top-3 `name · status` preview plus `+N more`; full searchable/filterable list is in **Inspect toolset...**. |
+| `hermes_tools_scope` | Tools target and scope | `Profile <name> · CLI platform · platform_toolsets (config.yaml) · future sessions`. |
+| `hermes_tools_selected` | Selected toolset (inspection only) | `None selected`, `name · status`, or `Unavailable`. |
+| `hermes_tools_selected_status` | Selected toolset status | `Enabled`, `Disabled`, `None selected` or `Unavailable`. |
+| `hermes_tools_selected_kind` | Selected toolset kind | `Built-in`, `Plugin`, `None selected` or `Unavailable`. |
+| `hermes_tools_selected_description` | Selected toolset description | Concise description from Hermes `tools list`, `None selected` or `Unavailable`. |
+| `hermes_tools_selected_dependencies` | Selected toolset dependencies | `Not evaluated (managed by Hermes; may require credentials or optional components)`, `None selected` or `Unavailable`; MenuMenu never probes dependencies or runs tools. |
+| `hermes_mcp_overview` | MCP servers overview | `N configured · X enabled · Y disabled · runtime not probed · Profile <name>`; `No MCP servers configured` for empty config; `Unavailable` on failure. |
+| `hermes_mcp_list` | Configured MCP servers | Compact top-3 `name · transport · status` preview plus `+N more`; full searchable/filterable list is in **Inspect MCP server...**. |
+| `hermes_mcp_scope` | MCP target and scope | `Profile <name> · config.yaml mcp_servers · future sessions; no server is started`. |
+| `hermes_mcp_selected` | Selected MCP server (inspection only) | `None selected`, `name · transport · Enabled/Disabled`, or `Unavailable`. |
+| `hermes_mcp_selected_transport` | Selected MCP transport | `HTTP`, `stdio`, `Unknown`, `None selected` or `Unavailable`; target URL/command/arguments are never displayed. |
+| `hermes_mcp_selected_status` | Selected MCP configured state | `Enabled`, `Disabled`, `None selected` or `Unavailable`; configured state, not proof of a live connection. |
+| `hermes_mcp_selected_connection` | Selected MCP connection | `Not probed` (enabled), `Disabled (not running)` (disabled), `None selected` or `Unavailable`; MenuMenu never connects to populate the list. |
+| `hermes_mcp_selected_runtime` | Selected MCP runtime status | `Unknown (not probed)` (enabled), `Not running (disabled)` (disabled), `None selected` or `Unavailable`; runtime state is unknown because Hermes exposes no safe non-WebSocket read-only runtime status here. |
+| `hermes_mcp_selected_tools` | Selected MCP tools filter | Config-only summary: `All tools (no filter; live list not probed)`, `Included: <safe names>`, `Excluded: <safe names>`, `Unavailable`, or `None selected`; never probes/starts a server. |
 
 Configured values and live values are deliberately separate fields with distinct
 labels. An idle or unavailable live probe never displays the configured default as
@@ -111,8 +167,22 @@ session model, keeping selected, effective and configuration state distinct.
 
 | `hermes.refreshSessions` | Refresh sessions | Read-only local Hermes session store and active-session lease registry | Enabled while Hermes is connected and a trusted private `state.db` exists. Starts a bounded background read of recent-session metadata, active/inactive/completed classification and selected-session metrics, returns `Refreshing sessions...`, and publishes `Sessions refreshed.` or `Session data unavailable.` through `Snapshot.notice`. Never reads conversation content/titles/credentials, resumes sessions or starts inference. |
 | `hermes.selectSession` | Inspect session... | Generic searchable/filterable choice action over loaded recent sessions | Enabled while a trusted session store exists; opens the searchable list (filter by source/state group), confirms the selected reference and updates inspection fields only. An unchanged active session is kept distinct; MenuMenu never resumes or switches it. |
+| `hermes.newSession` | New session... | Generic form action (`kind="form"`); validated terminal + Hermes CLI argv | Enabled while Hermes CLI, a supported terminal and private `HERMES_HOME` exist. Opens a compact reusable form with project name, working directory (directory browser), existing profile selection, optional per-session model override and optional session name; saved project definitions live only in MenuMenu preferences (`saved_forms`). **Start** launches asynchronously in a new terminal window (XFCE Terminal primary) with explicit `hermes -p <profile> chat`, optional `-m <model> --provider <provider>` and optional `-c <name> --create-if-missing`; existing same-title sessions are refused in the background before launch. No shell, no persistent configuration/profile default change, existing processes preserved; notice distinguishes terminal launch from unverified session startup. |
+| `hermes.resumeSession` | Resume session... | Generic searchable choice action over historical sessions; validated terminal + Hermes CLI argv | Enabled while CLI, supported terminal and at least one resumable historical session exist. Excludes currently active and unknown-state sessions; fresh active-lease read, pending/process tracking and `--force-with-lease`-style refusal prevent duplicate attachment. Confirms, then launches `hermes -p <profile> chat --resume <session_id>` asynchronously in a new terminal (no model/provider overrides on resume because Hermes freezes the session route; no persistent config/default-profile change). Launch only; session startup is not verified. |
 | `hermes.refreshProfiles` | Refresh profiles | Read-only local profile directories/config model block | Enabled while `HERMES_HOME` is private. Starts a bounded background read of profile names, current profile and configured model/provider, returns `Refreshing profiles...`, and publishes `Profiles refreshed.` or `Profile data unavailable.`. Never switches profiles, touches `.env`/`auth.json`, restarts services or runs `hermes profile use`. |
 | `hermes.selectProfile` | Inspect profile... | Generic searchable/filterable choice action over loaded profiles | Enabled while `HERMES_HOME` is private; opens the searchable list (filter Current/Available), confirms the selected profile and updates inspection fields only. The running Hermes environment and `active_profile` are never changed. |
+| `hermes.refreshSkills` | Refresh skills | Read-only guarded local profile `skills/` scan | Enabled while `HERMES_HOME` is private. Starts a bounded background scan of installed `SKILL.md` metadata, bundled manifest and hub lock; publishes `Skills refreshed.` or `Skills unavailable.`. Never loads/executes skill code, installs/removes skills or changes config. |
+| `hermes.selectSkill` | Inspect skill... | Generic choice action over loaded skills | Searchable/filterable by name, description and `<category> · <status>` group; updates inspection fields only with no confirmation and no Hermes state change. |
+| `hermes.enableSkill` | Enable skill... | Generic choice action; fixed `hermes -p <profile> config set skills.disabled <json>` | Enabled when CLI exists and a disabled non-essential skill exists. Confirms profile and global `skills.disabled` scope, revalidates the fresh local list, removes only that skill from the disabled set, reads config back and verifies the result in the background. Essential skills stay enabled; skill files and running sessions are not changed. |
+| `hermes.disableSkill` | Disable skill... | Generic choice action; fixed `hermes -p <profile> config set skills.disabled <json>` | Enabled when CLI exists and an enabled non-essential skill exists. Confirms profile/scope, revalidates, adds only that skill to `skills.disabled`, reads config back and verifies. Never removes skill files or changes running sessions; essential skills cannot be disabled. |
+| `hermes.refreshTools` | Refresh tools | Fixed read-only `hermes -p <profile> tools list --platform cli` | Enabled when CLI and private profile exist. Background read of toolsets, status, kind and description; publishes `Tools refreshed.` or `Tools unavailable.`. Never runs tools or changes configuration. |
+| `hermes.selectTool` | Inspect toolset... | Generic choice action over loaded toolsets | Searchable/filterable by name, description and `<kind> · <status>` group; updates inspection fields only with no confirmation. |
+| `hermes.enableTool` | Enable toolset... | Generic choice action; fixed `hermes -p <profile> tools enable <name> --platform cli` | Enabled when CLI exists and a disabled toolset is listed. Confirms profile/CLI-platform scope, revalidates fresh list, runs the fixed command, re-reads list and verifies the toolset is enabled. Never installs dependencies or changes running sessions. |
+| `hermes.disableTool` | Disable toolset... | Generic choice action; fixed `hermes -p <profile> tools disable <name> --platform cli` | Enabled when CLI exists and an enabled toolset is listed. Confirms scope, revalidates, runs fixed command, re-reads list and verifies disabled state. Never uninstalls dependencies or changes running sessions. |
+| `hermes.refreshMcpServers` | Refresh MCP servers | Fixed non-probing `hermes -p <profile> mcp list --json` plus `mcp get <name> --json` (tools filter only) | Enabled when CLI and private profile exist. Background read of names, transport, enabled flag and configured tools filter; publishes `MCP servers refreshed.` or `MCP servers unavailable.`. Never starts/probes servers, never passes `--probe`, never displays URLs/commands/arguments/environment values/credentials. |
+| `hermes.selectMcpServer` | Inspect MCP server... | Generic choice action over loaded MCP servers | Searchable/filterable by name and `<transport> · <status>` group; updates inspection fields only with no confirmation; runtime/connection are explicitly `Unknown (not probed)`/`Not probed` (or disabled/not running). |
+| `hermes.enableMcpServer` | Enable MCP server... | Generic choice action; fixed `hermes -p <profile> mcp enable <name>` | Enabled when CLI exists and a disabled server is configured. Confirms profile/scope, revalidates via non-probing list, runs fixed command, re-reads list and verifies enabled state. Configuration only; never starts/stops a server or changes running sessions. |
+| `hermes.disableMcpServer` | Disable MCP server... | Generic choice action; fixed `hermes -p <profile> mcp disable <name>` | Enabled when CLI exists and an enabled server is configured. Confirms scope, revalidates, runs fixed command, re-reads list and verifies disabled state. Configuration only; never stops a server or changes running sessions. |
 
 The catalog is always visible, including when Hermes is not installed. A
 disconnected or unknown binding stays in the panel and is disabled, following the
@@ -121,9 +191,10 @@ adapter is still considered connected, so CLI-only actions remain enabled while
 the gateway indicator shows `Stopped` and profile/active-agent/live-session values
 show `Unavailable` (or `No active turn` when the gateway answered).
 
-The default task-oriented taxonomy has nine top-level categories: **Status**,
+The default task-oriented taxonomy has twelve top-level categories: **Status**,
 **Agent / Activity**, **Models**, **Usage & Context**, **Scheduled Jobs**,
-**Sessions**, **Profiles**, **Gateway** and **Diagnostics**. **Agent / Activity**
+**Sessions**, **Profiles**, **Skills**, **Tools**, **MCP Servers**, **Gateway**
+and **Diagnostics**. **Agent / Activity**
 contains **Refresh agent activity** together with the live agent, work-unit,
 model/activity, elapsed, pending-approval, last-activity, completion and gateway
 status fields. **Usage & Context** contains **Refresh usage and context** together
@@ -132,15 +203,25 @@ sessions-started-today tokens/cost/breakdowns, context metrics, and compressions
 (the existing dashboard is preserved unchanged). **Scheduled Jobs** places
 **Refresh scheduled jobs**, **Enable scheduled job...**, **Disable scheduled
 job...** and **Run scheduled job now...** on the same page as the seven
-schedule/overview/next/last/error/history fields. **Sessions** places **Refresh
+schedule/overview/next/last/error/history fields. **Sessions** places **New session...**, **Resume session...**, **Refresh
 sessions** and **Inspect session...** together with the overview, active-session,
 newest-first list and selected-session identity/state/activity/model/token/cost/
-context/compression fields. **Profiles** places **Refresh profiles** and
-**Inspect profile...** together with the profile overview, current profile/model,
-available profile list and selected-profile inspection/status fields. **Models**
-contains **Refresh model configuration**, **Choose default model...** and **Use
-favorite model...** together with the five model state fields; **Status**,
-**Gateway** and **Diagnostics** keep their related actions and state fields.
+context/compression/profile/project fields. **Profiles** places **New session...**,
+**Refresh profiles** and **Inspect profile...** together with the profile
+overview, current profile/model, available profile list and selected-profile
+inspection/status fields. **Skills** places **Refresh skills**, **Inspect skill...**,
+**Enable skill...** and **Disable skill...** together with the overview, compact
+list, target/scope and selected-skill status/category/source/description fields.
+**Tools** places **Refresh tools**, **Inspect toolset...**, **Enable toolset...**
+and **Disable toolset...** together with the overview, compact list, target/scope
+and selected-toolset status/kind/description/dependencies fields. **MCP Servers**
+places **Refresh MCP servers**, **Inspect MCP server...**, **Enable MCP server...**
+and **Disable MCP server...** together with the overview, compact list,
+target/scope and selected-server transport/configured-state/connection/runtime/
+tools-filter fields. **Models** contains **Refresh model configuration**, **Choose
+default model...** and **Use favorite model...** together with the five model state
+fields; **Status**, **Gateway** and **Diagnostics** keep their related actions and
+state fields.
 
 ## Live agent monitoring
 
@@ -384,17 +465,84 @@ counts from `session_model_usage` with `Unavailable` for missing attribution
 rather than invented zero. Selection never resumes the session, changes the
 active session, writes state.db, starts inference or invokes a CLI command.
 
-### Safe session resume investigation (v1.0.4)
+### Project-based session management and terminal launch (HERMES-008A)
 
-Verified interfaces: `hermes sessions` / `hermes sessions browse` are
-interactive terminal pickers (the bare command launches a resume picker with no
-non-interactive target), `hermes --resume <id>` starts/attaches an interactive
-terminal session, and gateway/TUI resume uses ticketed WebSocket/session-attach
-RPC. MenuMenu's fixed-argv/read-only contract does not permit spawning an
-interactive terminal, session tickets, WebSocket RPC or session-attach
-mutations. No safe, non-disruptive, non-interactive session resume interface was
-found, so session resumption is deliberately **not implemented**; the UI
-documents this limitation instead of simulating resume.
+Verified CLI options in Hermes v1.0.4 before implementation:
+
+- `hermes -p <profile> chat` explicitly selects a profile for this invocation
+  without writing `active_profile` or changing the persistent default profile.
+- `-m/--model <model>` and `--provider <provider>` on `hermes chat` are supported
+  per-invocation overrides; they do not change persistent model configuration
+  and are passed only for new sessions.
+- There is no dedicated `--session-title/--session-name` flag. The supported
+  title interface is `hermes chat -c <name> --create-if-missing`; it resolves an
+  existing session by exact session ID, exact title, or a `<name> #N` numbered
+  continuation (verified against Hermes v1.0.4 `resolve_session_by_title`), and
+  creates a fresh titled session only when none resolves. MenuMenu therefore
+  distinguishes `found`, `absent` and `unknown` for the target profile's guarded
+  store on the background launch worker: existing matches are refused, an
+  unreadable/locked/malformed/incompatible store (`unknown`) refuses named launch
+  without touching the terminal, and unnamed launch stays available. Pending and
+  live named launches for the same profile/name are also refused concurrently.
+  Session names are normalized like Hermes stored titles (control/zero-width/bidi
+  removed, whitespace collapsed, max 80 characters).
+- `hermes chat --resume <session_id>` resumes a historical session; Hermes
+  freezes the session launch route and rejects model/provider overrides on
+  resume, so MenuMenu passes none and uses the raw ID only internally from the
+  guarded session catalog (never displayed).
+- `hermes` accepts `-p/--profile` before the subcommand; it is consumed before
+  argparse and validated by Hermes' profile resolver.
+
+New session and resume actions:
+
+- **New session...** is a compact adapter-neutral form (project name, working
+  directory with reusable directory browser, existing profile select, optional
+  model override from local picker caches plus current default, optional session
+  name) with **Start**/**Cancel** and generic saved-definition controls. Saved
+  **project** definitions are stored only in MenuMenu `preferences.json` under
+  `saved_forms` (bounded/sanitized, no credential-named fields); MenuMenu never
+  stores credentials or conversation content. Selecting a saved project fills
+  the form for editing or starting; editing updates the definition; deleting a
+  saved definition only removes it from MenuMenu preferences and never touches
+  project files or directories. Stored definitions are capped at 100: adding a
+  101st is refused explicitly without dropping existing entries, while editing at
+  capacity still works. Form create/edit/delete stage their changes and publish
+  them to the in-memory list and selector only after preferences persistence
+  succeeds, so a failed write leaves the previous selection and definitions intact.
+- **Start** validates the existing accessible working directory (Unicode and
+  spaces allowed), a live profile, optional valid provider/model pair, session
+  name syntax/uniqueness and validated absolute Hermes/terminal executable
+  paths. It then builds an argument array without a shell and launches
+  asynchronously on a daemon worker:
+  `xfce4-terminal --disable-server --working-directory=<dir> --title=... --execute <hermes> -p <profile> chat [-m <model> --provider <provider>] [-c <name> --create-if-missing]`.
+  XFCE Terminal is the primary target; GNOME Terminal, Konsole and XTerm are
+  supported with their safe argv forms. Popen uses `shell=False`,
+  `start_new_session=True`, isolated stdio and the selected working directory.
+  Existing Hermes processes are never killed or interrupted; persistent Hermes
+  configuration and `active_profile` are never modified. Notices say that the
+  terminal was launched using the existing or a different profile (persistent
+  default unchanged) and that **session startup is not verified**.
+- **Resume session...** lists only safely resumable historical sessions
+  (`Inactive` or `Completed`, excluding `Active` and `Unknown`), with profile
+  and state in labels/details/group for generic search/group filtering. Before
+  launching it re-reads the guarded active-session lease registry (refusing
+  when untrusted or when the session became active), rejects unavailable
+  profiles, and tracks pending launches plus live launched terminal processes to
+  refuse duplicate attachment. It launches
+  `hermes -p <profile> chat --resume <session_id>` in a new terminal, preferring
+  the session's recorded working directory when it still exists and is accessible
+  (Hermes v1.0.4 also restores a recorded session cwd when present), otherwise
+  opening the home directory and saying so in the launch notice. It reports
+  launch separately from unverified startup. Completed/inactive sessions are
+  not resumed automatically; only the explicitly confirmed action launches.
+- Session rows read optional `profile_name`, `project_id` and `cwd` metadata in
+  addition to existing safe fields. `profile_name` (validated) or the profile
+  owning the store supplies the profile filter value; `project_id` is resolved
+  through the guarded per-profile `projects.db` and `cwd` through Hermes'
+  longest-folder ownership rule. No path, project id, raw session id or title is
+  displayed, and missing/untrusted metadata becomes `Unavailable`/`No project`
+  rather than an invented association. Sessions from the current profile store
+  are listed; other profile stores are not enumerated (documented limitation).
 
 ## Profiles inspection
 
@@ -499,6 +647,83 @@ verified by reading the model block back: the notice reports either
 `previous configuration restored and verified.` or explicitly
 `recovery could not be verified; check Hermes configuration manually.`
 
+## Skills, tools and MCP management (HERMES-009)
+
+Verified against installed Hermes Agent v1.0.4 (2026.9.24, local commit
+`3158e0779add`) before implementation. Three independent catalog categories keep
+optional complexity discoverable without adding anything to the default Status
+page.
+
+### Data availability and scope
+
+- **Skills** are listed offline from the guarded local profile
+  `$HERMES_HOME/skills` directory: each regular `SKILL.md` is read (bounded,
+  owner-checked, symlinks skipped) only for frontmatter name, description,
+  category and safe provenance from `skills/.bundled_manifest` and
+  `skills/.hub/lock.json`. Enabled/disabled state comes from the profile's
+  `config.yaml` `skills.disabled` list, which is also read locally. No skill
+  code, scripts or Python modules are imported or executed. Essential
+  `hermes-agent` cannot be disabled. The scan shows the profile owning this
+  `HERMES_HOME` (`default` or a named profile directory); only that profile's
+  local skills directory is scanned (project-local/external dirs are not listed).
+- **Tools** come from the fixed read-only CLI command
+  `hermes -p <profile> tools list --platform cli` on a bounded worker. Hermes
+  exposes configurable toolsets (built-in and plugin) and MCP tool filters at
+  this interface, not a JSON per-tool table. Toolset kind, enabled/disabled state
+  and concise description are shown; configuration scope is the owning profile's
+  CLI platform (`platform_toolsets`/disabled-toolset configuration in
+  `config.yaml`). Dependency/setup status is deliberately not evaluated and is
+  shown as `Not evaluated (managed by Hermes; may require credentials or optional
+  components)` rather than guessing; no tool, provider probe or network call is
+  run to populate the list.
+- **MCP servers** come from the fixed non-probing
+  `hermes -p <profile> mcp list --json` and `mcp get <name> --json` commands
+  (never `--probe`, `mcp test` or login). Only name, HTTP/stdio transport,
+  configured `enabled` flag and the configured `tools.include`/`tools.exclude`
+  filter (safe tool names only) are retained from the JSON; target URLs, command
+  lines, arguments and environment values are discarded immediately and never
+  displayed, stored or included in notices. Hermes' non-WebSocket control socket
+  does not expose MCP runtime connection state, and MenuMenu never starts or
+  connects to a server merely to populate the list. Enabled servers therefore
+  show connection `Not probed` and runtime `Unknown (not probed)`; disabled
+  servers show `Disabled (not running)` / `Not running (disabled)`. Live tools per
+  server are not enumerated without probing; the configured include/exclude
+  filter is shown where present.
+- All list changes affect only the target profile's future sessions. Running
+  sessions, servers and other configuration are not changed by MenuMenu; MCP
+  enable/disable updates configuration only and never starts or stops a server.
+
+### Skills, tools and MCP actions
+
+- **Skills** — **Refresh skills** scans locally. **Inspect skill...** is a
+  read-only searchable choice list (search by name/description, filter by
+  `<category> · <status>`) that updates selected-skill fields without a
+  confirmation. **Enable skill...**/**Disable skill...** list only eligible
+  non-essential skills, confirm the profile and global `skills.disabled` scope,
+  revalidate a fresh local scan immediately before applying, update only the
+  disabled list via fixed `hermes -p <profile> config set skills.disabled <json>`
+  argv (no shell), read `config.yaml` back and report verified/not-verified.
+  Other disabled entries are preserved. A malformed/unreadable config yields
+  `Unknown` status and disables toggles instead of guessing.
+- **Tools** — **Refresh tools** reads the CLI list. **Inspect toolset...** is a
+  read-only choice list filtered by `<kind> · <status>`. **Enable toolset...**
+  and **Disable toolset...** confirm the profile and CLI-platform scope,
+  revalidate the fresh list, run fixed `hermes -p <profile> tools enable|disable
+  <name> --platform cli`, re-read the list and verify the toolset's actual state.
+- **MCP Servers** — **Refresh MCP servers** reads the list/filter commands.
+  **Inspect MCP server...** is a read-only choice list filtered by `<transport> ·
+  <status>` and shows configured state, connection/runtime unknown state and
+  configured tools filter. **Enable MCP server...**/**Disable MCP server...**
+  confirm profile and scope, revalidate the non-probing list, run fixed
+  `hermes -p <profile> mcp enable|disable <name>`, re-read the list and verify the
+  configured `enabled` state. No server is probed or started at any point.
+- Skill/tool/MCP list caches refresh on bounded daemon workers (five-second
+  default TTL, configurable); toggles run on a single serialized daemon worker
+  with a pending notice and explicit verified/failed/stale notice. Stale
+  selections (removed skill/server, changed external state, CLI that exits
+  successfully without changing state) are rejected or reported as not verified,
+  never as success.
+
 ## Local interface used
 
 ### Read-only control socket
@@ -556,6 +781,33 @@ verified by reading the model block back: the notice reports either
   snapshots never block on SQLite I/O. The dedicated action `hermes.refreshUsage`
   triggers one explicit background reread and publishes a completion notice.
 
+### Skills, tools and MCP discovery
+
+- Skills: guarded recursive scan of `$HERMES_HOME/skills` (owner-owned regular
+  files/directories, no symlinks, no world-write, bounded depth/files/size) and
+  guarded reads of `config.yaml` (`skills.disabled`), `skills/.bundled_manifest`
+  and `skills/.hub/lock.json`. No skill body beyond frontmatter/fallback
+  description is retained; no third-party code is imported.
+- MCP: fixed argv `hermes -p <profile> mcp list --json` and
+  `hermes -p <profile> mcp get <name> --json` (name validated against the listed
+  set, never `--probe`), plus fixed `mcp enable|disable <name>` for confirmed
+  toggles. Only `name`, `transport`, `enabled` and valid `tools.include`/
+  `tools.exclude` names are parsed from JSON; all other fields are discarded.
+- Tools: fixed argv `hermes -p <profile> tools list --platform cli` plus fixed
+  `tools enable|disable <name> --platform cli`. Output is parsed for status,
+  validated toolset key, kind and description; no tool execution or dependency
+  probing is performed.
+- Skills toggles use fixed argv `hermes -p <profile> config set skills.disabled
+  <sorted JSON list>` and local `config.yaml` read-back verification; only the
+  `skills.disabled` list is changed. All resource CLI calls run without a shell
+  in bounded background workers (`RESOURCE_COMMAND_TIMEOUT = 15` s default) with
+  `HERMES_HOME` forwarded when explicit; no MCP `--probe`, login, reset or
+  network action is ever invoked.
+- Skills refresh can work offline from local files; tools/MCP listing and all
+  three toggle operations require the Hermes CLI (which can be used while the
+  gateway is offline). Unavailable/untrusted data shows `Unavailable`; malformed
+  skill disabled config shows `Unknown` status and disables toggles.
+
 ### Read-only local cron store (scheduled jobs)
 
 - Paths: `$HERMES_HOME/cron/jobs.json`, `$HERMES_HOME/cron/executions.db`,
@@ -595,6 +847,13 @@ verified by reading the model block back: the notice reports either
   liveness metadata are consumed. Missing registry/file means no active sessions;
   malformed/untrusted registry means active status `Unavailable` rather than
   guessing.
+- **Session project association**: the per-profile `projects.db` is read only
+  after private-directory/regular-file/ownership/no-group-or-world-write and
+  sidecar checks using SQLite `mode=ro`; only `projects(id,name,archived)` and
+  `project_folders(project_id,path)` are read for display-name resolution and
+  longest matching folder ownership. Missing `projects.db` is an empty project
+  store; malformed/untrusted stores yield `Unavailable` rather than guessed
+  associations. No CLI project writes or mutations are performed.
 - **Profiles**: the Hermes root, `profiles` directory and live profile
   directories are read with owner/regular-file/no-symlink/no-world-write guards
   and bounded scans; profile `config.yaml` is read as bounded UTF-8 bytes and
@@ -680,6 +939,11 @@ are 15 s for pause/resume and 120 s for run-now, with the shared output cap.
   actions update adapter-local inspection state immediately. `auto_refresh_sessions=False`
   and `auto_refresh_profiles=False` disable automatic loading in tests while
   explicit refresh actions still work.
+- Terminal launches (new session and resume) run on bounded daemon workers
+  (`_terminal_worker`) with sequenced notices; form validation and saved project
+  definition reads/storage keep SQLite and CLI work off the Tk thread. Saved
+  form definitions live under `saved_forms` in MenuMenu `preferences.json`
+  (bounded/sanitized) and are never adapter configuration.
 - A pending model default change runs on its own daemon worker, publishes an
   `Applying default model ... and verifying...` notice, rejects concurrent
   model changes, prevents an older background refresh from overwriting its result,
@@ -791,10 +1055,11 @@ Without Hermes installed the catalog remains visible and every action is disable
   are never queried or shown. Active/inactive/completed classification uses only
   persisted end markers and the live active-session lease registry; an untrusted
   registry yields `Unknown`/`Unavailable`, never an inferred inactive/active
-  state. Session resume is not implemented because only interactive/TTY,
-  attach/ticket or WebSocket RPC resume paths were found. Profile selection is
-  inspection-only; profile switching (`hermes profile use`) and any CLI mutation
-  are excluded. Profile model/provider parsing supports simple `config.yaml`
+  state. Historical inactive/completed sessions can be opened only through the
+  explicitly confirmed **Resume session...** terminal launch (fixed `hermes chat
+  --resume <id>`, fresh active-lease and duplicate-launch checks; active/unknown
+  sessions excluded; startup not verified). Profile selection is inspection-only;
+  profile switching (`hermes profile use`) and any CLI mutation are excluded. Profile model/provider parsing supports simple `config.yaml`
   `model` mappings; unsupported YAML forms become `Unavailable`. The generic
   choice dialog now offers a group filter in addition to search (reused by all
   adapters).
@@ -819,17 +1084,52 @@ Without Hermes installed the catalog remains visible and every action is disable
   or displayed; only whitelisted configuration fields are parsed from
   `hermes config get --json` (which masks secrets on the Hermes side as well).
   Provider changes are refused when inline/endpoint-bound credentials are present.
+- Skills are listed only from the owning profile's local `skills/` directory;
+  project-local/external dirs and plugin-provided skills are not enumerated, and
+  descriptions/categories come from bounded frontmatter parsing. Skill toggles
+  only update global `skills.disabled` for the owning profile (not per-platform
+  `platform_disabled`) and cannot individually enable an ambiguous duplicate whose
+  declared name is disabled; that case is refused rather than guessing. The
+  guarded `skills.disabled` YAML reader accepts both block-sequence indentation
+  forms and simple flow lists, ignores nested sibling `disabled` keys, and refuses
+  duplicate direct keys, conflicting top-level `skills` keys, tabs, flow mappings
+  and malformed/ambiguous structure as `Unknown` instead of guessing. Before a
+  toggle writes, the list is re-read and compared with the revalidated snapshot;
+  a concurrent edit is reported as a conflict without writing. After the CLI
+  command the entire resulting disabled set is read back and compared, so an
+  incomplete write or unrelated-entry loss is reported as unverified/conflict
+  rather than success. The installed Hermes `config set skills.disabled` command
+  emits a non-fatal "not a recognized config key" notice for this runtime key,
+  but saves the list and the skill loader reads it; MenuMenu verifies the actual
+  file contents.
+- Tools are listed at Hermes' configurable toolset granularity (the official
+  `tools list` interface; plugin toolsets included) with concise descriptions;
+  individual built-in tool membership and dependency/setup availability are not
+  probed. Toolset toggles apply to the CLI platform of the owning profile only.
+- MCP server runtime connection status and live tool lists are not available
+  through Hermes' safe read-only control socket without probing or WebSocket RPC;
+  MenuMenu shows configured enabled/disabled state and configured tool filters,
+  marks connection `Not probed` and runtime `Unknown (not probed)` (or disabled/not
+  running), and never starts a server to populate the list. MCP enable/disable is
+  configuration-only and does not stop a server already running in the gateway.
 - Session model switching is intentionally not implemented in HERMES-004; see the
   verified interface notes above. The live provider/reasoning may differ from
   configured values and are not inferred.
 - One local profile is inspected at a time: `HERMES_HOME` (default `~/.hermes`).
   Named profiles can be targeted by launching MenuMenu with a different
   `HERMES_HOME`; explicit `hermes_home` constructor values are forwarded to CLI
-  subprocesses.
+  subprocesses. Resource, model and scheduled-job CLI commands pass the owning
+  profile explicitly with `-p <profile>` so a sticky `active_profile` in the root
+  home cannot redirect writes or verification to another profile. When the
+  discovered sticky/current profile differs from the owning resource target, both
+  are shown explicitly in scope/overview values, resource choice details and
+  notices; confirmation, execution and read-back keep using the same captured
+  target profile.
 - The CLI version probe runs on a bounded background worker with cached display
   (`Loading...` before first result, `Unavailable` on failure); model
   configuration loading/changes, activity polling, usage polling, scheduled-job
-  polling and job actions use bounded background workers. Gateway control-socket
+  polling and job actions, skills scanning, tool/MCP discovery and all
+  skill/tool/MCP toggles use bounded background workers. Gateway control-socket
   probes in `snapshot()` and direct refresh/version actions remain synchronous but
   hard-bounded by short socket/command timeouts (documented as a maintenance
   limitation in `docs/reports/HERMES-007A.md`).
@@ -838,8 +1138,8 @@ Without Hermes installed the catalog remains visible and every action is disable
   guessed at, while CLI version and model actions continue to work.
 - Available model inventory comes from local Hermes picker caches plus current
   configuration and MenuMenu favorites, not a live network catalog refresh.
-- This module is an experimental prototype integration, consistent with MenuMenu
-  0.2.0; no production plugin discovery or transport layer is introduced.
+- This module is an experimental prototype integration, consistent with the MenuMenu 0.3.0
+  release candidate; no production plugin discovery or transport layer is introduced.
 
 ## Tests
 
@@ -879,7 +1179,25 @@ profile discovery/current-profile resolution/sticky active_profile/named-home
 detection, safe model/provider parsing and malformed-config degradation,
 inspection-only selection preserving files/CLI/environment, generic choice group
 filtering, responsive reflow of Sessions and Profiles pages at 730×650 and
-1000×800 in both skins, and the 1000×800 Scheduled Jobs page
-fit/scroll/personal-panel check. Model
+1000×800 in both skins, generic form/dialog directory browsing/saved project
+definition storage/edit/delete safety, fake terminal executable launch argv
+(including spaces/Unicode paths, profile isolation, model/provider/session-name
+overrides, resume argv and no shell), validation failures for missing
+directories/unavailable profiles/duplicate titles/invalid model values,
+active-lease and in-flight duplicate-attachment prevention, reliable
+project/profile association and no-invention checks, and the 1000×800 Scheduled
+Jobs page fit/scroll/personal-panel check. Model
 changes were also exercised manually against a disposable `HERMES_HOME` profile
 with the real Hermes CLI; no paid inference request was made.
+
+HERMES-009 resource tests use an isolated fake CLI plus fixture skills,
+toolsets and MCP servers with decoy secrets in raw CLI JSON. They cover skill
+inventory/category/status/source/scope/selection, essential-skill protection,
+enable/disable fixed argv and config read-back verification, stale and failed
+toggles, malformed config `Unknown` state, toolset descriptions/scope/dependency
+unknown/availability and toggle verification, MCP privacy (no URLs/arguments/
+environment values in values, choices or notices), non-probed runtime/connection
+states, MCP toggle verification and failure, empty and unavailable states across
+all three categories, and both skins/resizing of the Skills, Tools and MCP Servers
+pages with searchable/group-filtered choice dialogs. No real Hermes configuration
+is modified by automated tests.

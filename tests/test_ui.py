@@ -27,6 +27,17 @@ class UiTests(unittest.TestCase):
         self.window = PanelWindow(self.root, Path(self.temp.name) / "panel.json",
                                   Path(self.temp.name) / "preferences.json")
         self.root.update_idletasks()
+        self.assertTrue(self.window.wait_for_status())
+
+    def wait_status(self, window=None):
+        target = window or self.window
+        self.assertTrue(target.wait_for_commands())
+        self.assertTrue(target.wait_for_status())
+
+    def refresh_status(self, window=None):
+        target = window or self.window
+        target.request_status_refresh()
+        self.wait_status(target)
 
     def test_widgets_stay_in_place_during_state_changes(self):
         self.window.open_personal_panel()
@@ -35,12 +46,14 @@ class UiTests(unittest.TestCase):
         self.assertFalse(widgets["start-button"].instate(["disabled"]))
         widgets["start-button"].invoke()
         self.root.update_idletasks()
+        self.wait_status()
         self.assertTrue(widgets["start-button"].instate(["disabled"]))
         self.assertFalse(widgets["complete-button"].instate(["disabled"]))
         self.assertEqual(widgets["phase-field"].cget("text"), "Running")
         self.assertEqual(self.window.widgets, widgets)
         self.assertEqual(positions, {key: widget.grid_info() for key, widget in widgets.items() if widget.winfo_manager() == "grid"})
         self.window.toggle_connection()
+        self.wait_status()
         self.assertTrue(widgets["complete-button"].instate(["disabled"]))
         self.assertEqual(widgets["phase-field"].cget("text"), "Unavailable")
 
@@ -132,6 +145,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.adapter.snapshot(), before)
         self.window.catalog_views[key][1]["action:start"].invoke()
         self.assertEqual(self.window.adapter.phase, "Running")
+        self.wait_status()
         self.assertEqual(self.window.widgets["phase-field"].cget("text"), "Running")
         self.window.workspace.close(key)
         self.assertNotIn(key, self.window.workspace.tabs)
@@ -184,6 +198,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(self.window.widgets, {})
         self.assertFalse(self.window.path.exists())
         self.window.toggle_connection()
+        self.wait_status()
         self.window.open_personal_panel()
         self.assertTrue(self.window.widgets["start-button"].instate(["disabled"]))
 
@@ -332,6 +347,32 @@ class UiTests(unittest.TestCase):
         workspace.close("about")
         self.assertNotIn("about", workspace.tabs)
 
+    def test_about_reuses_images_and_releases_closed_widget_references(self):
+        self.window.open_about()
+        logo_image = self.window.about_logo_image
+        dot_image = self.window.theme_dot_image
+        self.window.workspace.close("about")
+        self.assertNotIn("about", self.window.workspace.tabs)
+        self.assertIsNone(self.window.about_logo_label)
+        self.assertIsNone(self.window.theme_button)
+        self.assertIs(self.window.about_logo_image, logo_image)
+        self.assertIs(self.window.theme_dot_image, dot_image)
+        self.window.skin_id.set("light")
+        self.window.change_skin()
+        self.root.update_idletasks()
+        self.window.open_about()
+        self.assertIs(self.window.about_logo_image, logo_image)
+        self.assertIs(self.window.theme_dot_image, dot_image)
+        logo = self.window.about_logo_image
+        dot = self.window.theme_dot_image
+        label = self.window.about_logo_label
+        button = self.window.theme_button
+        assert logo is not None and dot is not None and label is not None and button is not None
+        self.assertEqual((logo.width(), logo.height()), (280, 104))
+        self.assertEqual((dot.width(), dot.height()), (24, 24))
+        self.assertTrue(label.cget("image"))
+        self.assertTrue(button.cget("image"))
+
     def test_branding_assets_and_readme_references(self):
         repo = Path(__file__).resolve().parent.parent
         branding = repo / "menumenu" / "assets" / "branding"
@@ -422,6 +463,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "other.json",
                              Path(self.temp.name) / "other-preferences.json",
                              applications=(Application("Example application", adapter),))
+        self.wait_status(window)
         button = next(w for w in window.workspace.home.winfo_children()
                       if isinstance(w, ttk.Button) and w.cget("text") == "Example application")
         button.invoke()
@@ -435,9 +477,10 @@ class UiTests(unittest.TestCase):
         self.assertTrue(widget.instate(["disabled"]))
         self.assertEqual(adapter.invoked, [])
         adapter.connected = True
-        window.refresh()
+        self.refresh_status(window)
         self.assertFalse(widget.instate(["disabled"]))
         widget.invoke()
+        self.assertTrue(window.wait_for_commands())
         self.assertEqual(adapter.invoked, ["start"])
         self.assertEqual(window.adapter.phase, "Idle")
         window.open_catalog()
@@ -480,6 +523,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "note-panel.json",
                              Path(self.temp.name) / "note-preferences.json",
                              applications=(Application("Visual Studio Code", adapter),))
+        self.wait_status(window)
         window.open_catalog("vscode")
         command_id = "workbench.action.terminal.toggleTerminal"
         expected = next(action.note for action in COMMANDS if action.id == command_id)
@@ -501,10 +545,12 @@ class UiTests(unittest.TestCase):
             self.assertEqual(int(second.grid_info()["row"]), int(first.grid_info()["row"]) + 1)
             self.assertEqual(second.cget("text"), "Toggle Panel (Ctrl+J)")
             with patch.object(adapter, "snapshot", return_value=Snapshot(True, frozenset({command_id, related_id}), {})), \
-                 patch.object(adapter, "invoke", return_value=Result(True, "Executed")) as invoke:
-                window.refresh()
+                 patch.object(adapter, "invoke_bound", return_value=Result(True, "Executed")) as invoke:
+                self.refresh_status(window)
                 second.invoke()
-                invoke.assert_called_once_with(related_id)
+                self.wait_status(window)
+                invoke.assert_called_once()
+                self.assertEqual(invoke.call_args.args[0], related_id)
         window.open_catalog_node("placement:p-explorer", "vscode")
         page = window.workspace.tabs[window.workspace.active].page
         self.assertFalse(any(isinstance(child, ttk.Label) and "Ctrl+J" in child.cget("text")
@@ -522,6 +568,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "bridge-panel.json",
                              Path(self.temp.name) / "bridge-preferences.json",
                              applications=(Application("Visual Studio Code", adapter),))
+        self.wait_status(window)
         window.open_catalog("vscode")
         reload_id, start_id = "workbench.action.reloadWindow", "menumenu.startBridge"
         nodes = window.catalog_nodes["vscode"]
@@ -537,19 +584,23 @@ class UiTests(unittest.TestCase):
         ready = Snapshot(True, frozenset({start_id}), {}, "Bridge ready — start required")
         active = Snapshot(True, frozenset({reload_id}), {})
         with patch.object(adapter, "snapshot", return_value=ready) as snapshot, \
-             patch.object(adapter, "invoke", return_value=Result(True, "Accepted")) as invoke:
-            window.refresh()
+             patch.object(adapter, "invoke_bound", return_value=Result(True, "Accepted")) as invoke:
+            self.refresh_status(window)
             self.assertTrue(reload.instate(["disabled"]))
             self.assertFalse(start.instate(["disabled"]))
             self.assertEqual(window.catalog_status[key][1].cget("text"), ready.connection_label)
             start.invoke()
-            invoke.assert_called_once_with(start_id)
+            self.assertTrue(window.wait_for_commands())
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0], start_id)
             snapshot.return_value = active
-            window.refresh()
+            self.refresh_status(window)
             self.assertFalse(reload.instate(["disabled"]))
             self.assertTrue(start.instate(["disabled"]))
             reload.invoke()
-            self.assertEqual(invoke.call_args.args, (reload_id,))
+            self.assertTrue(window.wait_for_commands())
+            self.assertEqual(invoke.call_args.args[0], reload_id)
+            self.wait_status(window)
             window.open_catalog_node("placement:p-reload-window", "vscode")
             leaf, _ = window.catalog_views[window.workspace.active]
             self.assertEqual([c.binding for c in leaf.groups[0].controls], [reload_id, start_id])
@@ -657,6 +708,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "related-panel.json",
                              Path(self.temp.name) / "related-preferences.json",
                              applications=(Application("Related demo", RelatedAdapter()),))
+        self.wait_status(window)
         window.open_catalog("related")
         window.open_catalog_node("category:cat-a", "related")
         key = window.workspace.active
@@ -690,6 +742,7 @@ class UiTests(unittest.TestCase):
         vs_window = PanelWindow(vs_root, Path(self.temp.name) / "vs-panel.json",
                                 Path(self.temp.name) / "vs-preferences.json",
                                 applications=(Application("Visual Studio Code", vscode),))
+        self.wait_status(vs_window)
         vs_window.open_catalog("vscode")
         vs_window.open_catalog_node("category:workspace-window", "vscode")
         vs_panel, _ = vs_window.catalog_views[vs_window.workspace.active]
@@ -732,19 +785,21 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "notice-panel.json",
                              Path(self.temp.name) / "notice-preferences.json",
                              applications=(Application("Notice demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("notice")
         window.open_catalog_node("action:refresh", "notice")
         key = "catalog:notice:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshing...")
         adapter.notice = "Refreshed."
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         window.status.set("Unrelated feedback")
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_fast_background_completion_notice_is_not_lost_before_first_refresh(self):
@@ -771,16 +826,18 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "fast-panel.json",
                              Path(self.temp.name) / "fast-preferences.json",
                              applications=(Application("Fast demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("fast")
         window.open_catalog_node("action:refresh", "fast")
         key = "catalog:fast:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshed fast.")
         window.status.set("Unrelated feedback")
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_consecutive_identical_completion_notices_with_revisions_are_not_lost(self):
@@ -813,28 +870,31 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "rev-panel.json",
                              Path(self.temp.name) / "rev-preferences.json",
                              applications=(Application("Revision demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("rev")
         window.open_catalog_node("action:refresh", "rev")
         key = "catalog:rev:action:refresh"
         widget = window.catalog_views[key][1]["action:refresh"]
-        window.refresh()
+        self.refresh_status(window)
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshing...")
         adapter.revision += 1
         adapter.notice = "Refreshed."
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         # Second action completes with the identical text before the first refresh:
         # revision change must still replace the pending progress text.
         adapter.fast = True
         widget.invoke()
+        self.wait_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Refreshed.")
         window.status.set("Unrelated feedback")
         adapter.revision += 1
         adapter.notice = "Later notice"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(window.status.get(), "Unrelated feedback")
 
     def test_favorite_choice_preferences_are_bounded_and_preserve_other_settings(self):
@@ -911,6 +971,113 @@ class UiTests(unittest.TestCase):
         self.assertEqual(favorite_only._rows, {})
         favorite_only.cancel()
 
+    def test_designer_traces_and_dialog_references_release_on_all_close_paths(self):
+        import gc
+        from weakref import ref
+        base_commands = len(self.root.tk.call("info", "commands"))
+        refs = []
+        saved = []
+        for index in range(20):
+            editor = Designer(self.root, self.window.panel, self.window.adapter.catalog(),
+                              lambda draft: saved.append(draft) or True)
+            self.root.update()
+            editor.panel_title.set(f"Dialog title {index}")
+            self.assertEqual(editor.preview_title.cget("text"), f"Dialog title {index}")
+            editor.columns.set("1")
+            self.assertEqual(editor.preview_message.cget("text"), "")
+            editor.columns.set("")
+            self.assertTrue(editor.preview_message.cget("text"))
+            editor.columns.set("1")
+            refs.append(ref(editor))
+            path = index % 4
+            if path == 0:
+                editor.cancel()
+            elif path == 1:
+                editor.panel_title.set(f"Saved title {index}")
+                editor.save()
+                self.assertEqual(saved[-1].title, f"Saved title {index}")
+            elif path == 2:
+                protocol = editor.protocol("WM_DELETE_WINDOW")
+                self.assertTrue(protocol)
+                editor.tk.call(protocol)
+            else:
+                editor.destroy()
+            self.root.update()
+            self.assertEqual(editor._trace_ids, [])
+            del editor
+            gc.collect()
+        self.assertTrue(all(item() is None for item in refs))
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
+        editor = self.window.edit("panel")
+        self.root.update()
+        editor_ref = ref(editor)
+        editor.cancel()
+        self.root.update()
+        self.assertIsNone(self.window.designer)
+        del editor
+        gc.collect()
+        self.assertIsNone(editor_ref())
+
+        if "simulator" in self.window.applications:
+            taxonomy = self.window.edit_taxonomy("simulator")
+            self.root.update()
+            taxonomy_ref = ref(taxonomy)
+            protocol = taxonomy.protocol("WM_DELETE_WINDOW")
+            self.assertTrue(protocol)
+            taxonomy.tk.call(protocol)
+            self.root.update()
+            self.assertIsNone(self.window.taxonomy_editor)
+            del taxonomy
+            gc.collect()
+            self.assertIsNone(taxonomy_ref())
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
+    def test_choice_action_dialog_traces_and_references_release_on_all_close_paths(self):
+        import gc
+        from weakref import ref
+        from menumenu.adapter import Choice
+        from menumenu.ui import ChoiceActionDialog
+        choices = [
+            Choice("p1", "alpha/model", "Detail alpha", "prov-a"),
+            Choice("p2", "beta/model", "Detail beta", "prov-b"),
+            Choice("p3", "gamma/model", "Detail gamma", "prov-a"),
+        ]
+        base_commands = len(self.root.tk.call("info", "commands"))
+        refs = []
+        for index in range(20):
+            dialog = ChoiceActionDialog(self.root, "Choose model...", choices, (), lambda _entries: None)
+            self.root.update()
+            dialog.query.set("gamma")
+            self.assertEqual([choice.id for choice in dialog._rows.values()], ["p3"])
+            dialog.query.set("")
+            dialog.group_filter.set("prov-a")
+            self.assertEqual([choice.id for choice in dialog._rows.values()], ["p1", "p3"])
+            dialog.group_filter.set("All groups")
+            refs.append(ref(dialog))
+            path = index % 4
+            if path == 0:
+                dialog.cancel()
+            elif path == 1:
+                first = dialog.tree.get_children()[0]
+                dialog.tree.selection_set(first)
+                dialog.confirm()
+                self.assertIsNotNone(dialog.result)
+            elif path == 2:
+                protocol = dialog.protocol("WM_DELETE_WINDOW")
+                self.assertTrue(protocol)
+                dialog.tk.call(protocol)
+                self.assertIsNone(dialog.result)
+            else:
+                dialog.destroy()
+                self.assertIsNone(dialog.result)
+            self.root.update()
+            self.assertEqual(dialog._trace_ids, [])
+            del dialog
+            gc.collect()
+        self.assertTrue(all(item() is None for item in refs))
+        self.assertEqual(len(self.root.tk.call("info", "commands")), base_commands)
+
     def test_window_choice_action_confirms_scope_and_reuses_favorites(self):
         from unittest.mock import patch
         from menumenu.adapter import Action, Application, Catalog, Choice, Result, Snapshot
@@ -923,9 +1090,10 @@ class UiTests(unittest.TestCase):
 
             def catalog(self):
                 return Catalog("choice", (
-                    Action("choose", "Choose model...", category=("Pick",), kind="choice"),
+                    Action("choose", "Choose model...", category=("Pick",), kind="choice",
+                           favorite_domain="choices"),
                     Action("favorite", "Use favorite...", category=("Pick",), kind="choice",
-                           favorites_only=True),
+                           favorites_only=True, favorite_domain="choices"),
                 ), ())
 
             def snapshot(self):
@@ -945,6 +1113,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "choice-panel.json",
                              Path(self.temp.name) / "choice-preferences.json",
                              applications=(Application("Choice demo", adapter),))
+        self.wait_status(window)
         window.open_catalog("choice")
         window.open_catalog_node("action:choose", "choice")
         key = window.workspace.active
@@ -961,6 +1130,7 @@ class UiTests(unittest.TestCase):
         with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             widget.invoke()
+            self.wait_status(window)
             self.assertEqual(adapter.invoked, [("choose", "p1")])
             self.assertEqual(window.status.get(), "Chosen p1")
 
@@ -974,11 +1144,12 @@ class UiTests(unittest.TestCase):
             self.assertEqual(adapter.invoked, [("choose", "p1")])
         save_favorite_choices(window.settings_path, "choice", [
             {"id": "p2", "label": "Model B", "detail": "Scope: persistent default (test)",
-             "group": "prov-b"}])
+             "group": "prov-b"}], "choices")
         with patch("menumenu.ui.show_choice_dialog", return_value=Choice(
                 "p2", "Model B", "Scope: persistent default (test)", "prov-b")) as chooser, \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             fav_widget.invoke()
+            self.wait_status(window)
             self.assertEqual(chooser.call_args.kwargs["favorites_only"], True)
             self.assertIn(("favorite", "p2"), adapter.invoked)
 
@@ -991,6 +1162,7 @@ class UiTests(unittest.TestCase):
         with patch("menumenu.ui.show_choice_dialog", return_value=selected), \
              patch("menumenu.ui.messagebox.askokcancel", return_value=True):
             window.invoke("choose", personal_key)
+            self.wait_status(window)
         self.assertEqual(adapter.invoked[-1], ("choose", "p1"))
 
     def test_generic_status_tone_metadata_colors_catalog_and_personal_values(self):
@@ -1019,6 +1191,7 @@ class UiTests(unittest.TestCase):
         window = PanelWindow(root, Path(self.temp.name) / "tones-panel.json",
                              Path(self.temp.name) / "tones-preferences.json",
                              applications=(Application("Tone demo", ToneAdapter()),))
+        self.wait_status(window)
         window.open_catalog("tones")
         window.open_catalog_node("action:refresh", "tones")
         key = window.workspace.active
@@ -1358,6 +1531,7 @@ class UiTests(unittest.TestCase):
                              applications=(Application("Progress demo", adapter),))
         root.geometry("780x540")
         root.update()
+        self.wait_status(window)
         window.open_catalog("progress")
         window.open_catalog_node("action:refresh", "progress")
         root.update()
@@ -1382,14 +1556,14 @@ class UiTests(unittest.TestCase):
         self.assertLessEqual(meter.winfo_x() - (widget.winfo_x() + widget.winfo_width()), 8)
 
         adapter.value = "96%"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(widget.cget("text"), "96%")
         self.assertEqual(str(widget.cget("foreground")), window.palette.warning)
         self.assertEqual(float(meter.cget("value")), 96.0)
         self.assertEqual(str(meter.cget("style")), "Warning.Meter.Horizontal.TProgressbar")
 
         adapter.value = "Unavailable"
-        window.refresh()
+        self.refresh_status(window)
         self.assertEqual(widget.cget("text"), "Unavailable")
         self.assertEqual(str(widget.cget("foreground")), window.palette.muted)
         self.assertEqual(float(meter.cget("value")), 0.0)
@@ -1404,7 +1578,7 @@ class UiTests(unittest.TestCase):
         target = Path(self.temp.name) / "progress-personal.json"
         save_panel(target, personal)
         personal_key = window.open_panel(target)
-        window.refresh()
+        self.refresh_status(window)
         view = window.personal_views[personal_key]
         self.assertEqual(view.widgets["pct"].cget("text"), "42%")
         personal_meter = getattr(view.widgets["pct"], "_menumenu_meter", None)
@@ -1424,3 +1598,284 @@ class UiTests(unittest.TestCase):
         self.assertEqual(str(view.widgets["pct"].cget("foreground")), window.palette.info)
         self.assertEqual(str(personal_meter.cget("style")),
                          "Info.Meter.Horizontal.TProgressbar")
+
+
+    def test_generic_form_dialog_directory_browser_saved_definitions_and_delete_safety(self):
+        from unittest.mock import patch
+        from menumenu.adapter import Choice, FormField, FormSpec
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import FormDialog
+
+        prefs = Path(self.temp.name) / "form-preferences.json"
+        directory = Path(self.temp.name) / "Project Space Ünïcode 東京"
+        directory.mkdir()
+        spec = FormSpec(
+            "New demo entry",
+            (
+                FormField("name", "Name", "text", required=True, max_length=40),
+                FormField("folder", "Working directory", "directory", required=True),
+                FormField("profile", "Profile", "select", required=True,
+                          options=(Choice("default", "default (current profile)"),
+                                   Choice("work", "work (different profile)"))),
+                FormField("note", "Note", "text", required=False),
+            ),
+            description="Compact reusable form.",
+            submit_label="Start", saved_label="project")
+
+        dialog = FormDialog(self.root, "New...", spec, [], lambda entries: save_saved_forms(
+            prefs, "demo", "new", entries))
+        self.root.update_idletasks(); self.root.update()
+        self.assertLessEqual(dialog.winfo_reqwidth(), 760)
+        self.assertLessEqual(dialog.winfo_reqheight(), 620)
+        self.assertEqual(dialog.vars["profile"].get(), "default (current profile)")
+        dialog.vars["folder"].set(str(directory))
+        with patch("menumenu.ui.filedialog.askdirectory", return_value=str(directory)) as choose:
+            dialog.browse_directory(spec.fields[1])
+            choose.assert_called_once()
+            self.assertTrue(choose.call_args.kwargs["mustexist"])
+            self.assertEqual(choose.call_args.kwargs["initialdir"], str(directory))
+        self.assertEqual(dialog.vars["folder"].get(), str(directory))
+        dialog.vars["name"].set("Saved Demo")
+        dialog.vars["profile"].set("work (different profile)")
+        dialog.vars["note"].set("Unicode note")
+        dialog.save_definition()
+        self.root.update()
+        saved = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["label"], "Saved Demo")
+        self.assertEqual(saved[0]["values"],
+                         {"name": "Saved Demo", "folder": str(directory),
+                          "profile": "work", "note": "Unicode note"})
+        self.assertTrue(directory.is_dir())
+        # Selecting the saved entry populates every field again for editing.
+        dialog.vars["name"].set("")
+        dialog.saved_combo.current(1)
+        dialog._saved_selected()
+        self.assertEqual(dialog.vars["name"].get(), "Saved Demo")
+        self.assertEqual(dialog.vars["profile"].get(), "work (different profile)")
+        # Editing updates the existing entry instead of duplicating it.
+        dialog.vars["name"].set("Edited Demo")
+        dialog.save_definition()
+        saved = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["label"], "Edited Demo")
+        # Deleting only removes the MenuMenu definition; files/directories remain.
+        marker = directory / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        with patch("menumenu.ui.messagebox.askyesno", return_value=True) as confirm:
+            dialog.delete_definition()
+            confirm.assert_called_once()
+        self.assertEqual(load_saved_forms(prefs, "demo", "new"), [])
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(dialog.saved_combo.current(), 0)
+        # Missing directory is rejected before submission; valid values submit.
+        dialog.vars["name"].set("Final Demo")
+        dialog.vars["folder"].set(str(Path(self.temp.name) / "missing"))
+        with patch("menumenu.ui.messagebox.showwarning") as warn:
+            dialog.submit()
+            warn.assert_called_once()
+            self.assertIn("existing directory", " ".join(str(c) for c in warn.call_args.args))
+        self.assertEqual(dialog.result, None)
+        dialog.vars["folder"].set(str(directory))
+        dialog.vars["profile"].set("default (current profile)")
+        dialog.submit()
+        self.assertEqual(dialog.result["folder"], str(directory))
+        self.assertEqual(dialog.result["profile"], "default")
+        self.assertEqual(dialog.result["name"], "Final Demo")
+
+    def test_generic_form_action_dispatch_saved_storage_limits_and_secret_rejection(self):
+        from unittest.mock import patch
+        from menumenu.adapter import (Action, Application, Catalog, Choice, FormField,
+                                      FormSpec, Result, Snapshot)
+        from menumenu.model import Control, Group, Panel
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import PanelWindow
+
+        class FormAdapter:
+            def __init__(self):
+                self.submitted = None
+
+            def catalog(self):
+                return Catalog("formapp", (
+                    Action("formapp.new", "New entry...", kind="form", confirm_text=""),), ())
+
+            def snapshot(self):
+                return Snapshot(True, frozenset({"formapp.new"}), {})
+
+            def invoke(self, action_id):
+                return Result(False, "not used")
+
+            def form_spec(self, action_id):
+                if action_id != "formapp.new":
+                    return None
+                return FormSpec("New entry", (
+                    FormField("name", "Name", "text", required=True),
+                    FormField("folder", "Folder", "directory", required=True),
+                    FormField("choice", "Choice", "select", required=False,
+                              options=(Choice("a", "Option A"), Choice("b", "Option B"))),
+                ), submit_label="Start", saved_label="project")
+
+            def invoke_form(self, action_id, values):
+                self.submitted = (action_id, dict(values))
+                return Result(True, "Form submitted.")
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            adapter = FormAdapter()
+            panel_path = Path(self.temp.name) / "form-panel.json"
+            settings = Path(self.temp.name) / "form-dispatch-prefs.json"
+            window = PanelWindow(root, panel_path, settings, applications=(
+                Application("Form Demo", adapter),))
+            self.assertTrue(window.wait_for_status())
+            panel = Panel("Form panel", "formapp", 1, (
+                Group("g", "Group", (
+                    Control("form-control", "New entry...", "action", "formapp.new"),)),)).validated()
+            with patch("menumenu.ui.show_form_dialog",
+                       return_value={"name": "Demo", "folder": self.temp.name, "choice": "b"}) as form:
+                result = window.perform_invoke(panel, "form-control")
+            self.assertTrue(result.ok)
+            self.assertEqual(adapter.submitted,
+                             ("formapp.new", {"name": "Demo", "folder": self.temp.name,
+                                              "choice": "b"}))
+            form.assert_called_once()
+            self.assertEqual(form.call_args.args[2].saved_label, "project")
+
+            prefs = Path(self.temp.name) / "saved-form-prefs.json"
+            save_saved_forms(prefs, "formapp", "formapp.new", [
+                {"id": "p1", "label": "One", "values": {"name": "One", "folder": "/tmp"}},
+                {"id": "p1", "label": "Duplicate", "values": {"name": "Dup"}},
+                {"id": "bad", "label": "Secret", "values": {"api_key": "nope"}},
+                {"id": "p2", "label": "Two", "values": {"name": "Two"}},
+            ])
+            loaded = load_saved_forms(prefs, "formapp", "formapp.new")
+            self.assertEqual([entry["id"] for entry in loaded], ["p1", "p2"])
+            self.assertEqual(loaded[0]["values"]["name"], "One")
+            # Malformed preferences never break loading.
+            prefs.write_text("not json", encoding="utf-8")
+            self.assertEqual(load_saved_forms(prefs, "formapp", "formapp.new"), [])
+        finally:
+            root.destroy()
+
+    def test_saved_form_capacity_and_failed_persistence_stage_changes(self):
+        from unittest.mock import patch
+        from menumenu.adapter import FormField, FormSpec
+        from menumenu.storage import load_saved_forms, save_saved_forms
+        from menumenu.ui import FormDialog
+
+        prefs = Path(self.temp.name) / "capacity-preferences.json"
+        entries = [{"id": f"p{i}", "label": f"Project {i}",
+                    "values": {"name": f"Project {i}", "folder": self.temp.name}}
+                   for i in range(100)]
+        save_saved_forms(prefs, "demo", "new", entries)
+        self.assertEqual(len(load_saved_forms(prefs, "demo", "new")), 100)
+        before = prefs.read_bytes()
+        extra = entries + [{"id": "p100", "label": "Overflow",
+                            "values": {"name": "Overflow", "folder": self.temp.name}}]
+        with self.assertRaises(ValueError) as raised:
+            save_saved_forms(prefs, "demo", "new", extra)
+        self.assertIn("limited to 100", str(raised.exception))
+        self.assertEqual(prefs.read_bytes(), before)
+        self.assertEqual(len(load_saved_forms(prefs, "demo", "new")), 100)
+        # Editing at capacity is allowed and persists without adding an entry.
+        edited = [dict(entry) for entry in entries]
+        edited[0] = {"id": "p0", "label": "Edited at capacity",
+                     "values": {"name": "Edited at capacity", "folder": self.temp.name}}
+        save_saved_forms(prefs, "demo", "new", edited)
+        loaded = load_saved_forms(prefs, "demo", "new")
+        self.assertEqual(len(loaded), 100)
+        self.assertEqual(loaded[0]["label"], "Edited at capacity")
+        self.assertTrue(Path(self.temp.name).is_dir())
+
+        prefs2 = Path(self.temp.name) / "dialog-preferences.json"
+        directory = Path(self.temp.name) / "Saved Project"
+        directory.mkdir()
+        spec = FormSpec("New demo entry", (
+            FormField("name", "Name", "text", required=True, max_length=40),
+            FormField("folder", "Folder", "directory", required=True),
+        ), submit_label="Start", saved_label="project")
+        initial = [{"id": "p1", "label": "First",
+                    "values": {"name": "First", "folder": str(directory)}}]
+        save_saved_forms(prefs2, "demo", "new", initial)
+        dialog = FormDialog(self.root, "New...", spec,
+                            load_saved_forms(prefs2, "demo", "new"),
+                            lambda rows: save_saved_forms(prefs2, "demo", "new", rows))
+        self.root.update()
+        try:
+            dialog.vars["name"].set("Failed Create")
+            dialog.vars["folder"].set(str(directory))
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(dialog.saved_entries[0]["label"], "First")
+            self.assertEqual(dialog.saved_combo.current(), 0)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+            # Retry succeeds after the persistence failure.
+            dialog.save_definition()
+            self.assertEqual(len(dialog.saved_entries), 2)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 2)
+            # Failed edit leaves the old definition in place; retry updates it.
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            dialog.vars["name"].set("Edit Attempt")
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            self.assertEqual(dialog.saved_entries[0]["label"], "First")
+            self.assertEqual(load_saved_forms(prefs2, "demo", "new")[0]["label"], "First")
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            dialog.save_definition()
+            loaded = load_saved_forms(prefs2, "demo", "new")
+            self.assertEqual(loaded[0]["label"], "Edit Attempt")
+            self.assertEqual(len(loaded), 2)
+        finally:
+            dialog.destroy()
+
+        dialog = FormDialog(self.root, "New...", spec,
+                            load_saved_forms(prefs2, "demo", "new"),
+                            lambda rows: save_saved_forms(prefs2, "demo", "new", rows))
+        self.root.update()
+        try:
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            with patch("menumenu.ui.messagebox.askyesno", return_value=True), \
+                    patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.delete_definition()
+                error.assert_called_once()
+            self.assertEqual(len(dialog.saved_entries), 2)
+            self.assertEqual(dialog.saved_entries[0]["label"], "Edit Attempt")
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 2)
+            # Retry deletes only the selected definition; directory remains intact.
+            with patch("menumenu.ui.messagebox.askyesno", return_value=True):
+                dialog.delete_definition()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+            self.assertEqual(dialog.saved_combo.current(), 0)
+            self.assertTrue(directory.is_dir())
+            # Cancelled delete changes nothing.
+            dialog.saved_combo.current(1)
+            dialog._saved_selected()
+            with patch("menumenu.ui.messagebox.askyesno", return_value=False):
+                dialog.delete_definition()
+            self.assertEqual(len(dialog.saved_entries), 1)
+            self.assertEqual(dialog.saved_combo.current(), 1)
+            # Failed create followed by cancel publishes no staged state.
+            dialog.saved_combo.current(0)
+            dialog.vars["name"].set("Cancelled Create")
+            dialog.vars["folder"].set(str(directory))
+            with patch("menumenu.ui.messagebox.showerror") as error, \
+                    patch("menumenu.storage._atomic_write", side_effect=OSError("disk full")):
+                dialog.save_definition()
+                error.assert_called_once()
+            dialog.cancel()
+            self.assertIsNone(dialog.result)
+            self.assertEqual(len(load_saved_forms(prefs2, "demo", "new")), 1)
+        finally:
+            if dialog.winfo_exists():
+                dialog.destroy()

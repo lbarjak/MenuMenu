@@ -33,10 +33,13 @@ import subprocess
 import threading
 import time
 from datetime import datetime, timedelta
+from functools import wraps
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from menumenu.adapter import Action, Catalog, Choice, Result, Snapshot, StateField
+from menumenu.adapter import (Action, Catalog, Choice, ChoiceInventory, Result, Snapshot,
+                              StateField)
+from menumenu_hermes import resources as _res
 from menumenu_hermes.taxonomy import HERMES_TAXONOMY
 
 ADAPTER_ID = "hermes"
@@ -74,14 +77,45 @@ DISABLE_JOB_ACTION = "hermes.disableScheduledJob"
 RUN_JOB_ACTION = "hermes.runScheduledJobNow"
 SESSIONS_ACTION = "hermes.refreshSessions"
 SELECT_SESSION_ACTION = "hermes.selectSession"
+NEW_SESSION_ACTION = "hermes.newSession"
+RESUME_SESSION_ACTION = "hermes.resumeSession"
 PROFILES_ACTION = "hermes.refreshProfiles"
 SELECT_PROFILE_ACTION = "hermes.selectProfile"
+SKILLS_ACTION = "hermes.refreshSkills"
+SELECT_SKILL_ACTION = "hermes.selectSkill"
+ENABLE_SKILL_ACTION = "hermes.enableSkill"
+DISABLE_SKILL_ACTION = "hermes.disableSkill"
+TOOLS_ACTION = "hermes.refreshTools"
+SELECT_TOOL_ACTION = "hermes.selectTool"
+ENABLE_TOOL_ACTION = "hermes.enableTool"
+DISABLE_TOOL_ACTION = "hermes.disableTool"
+MCP_ACTION = "hermes.refreshMcpServers"
+SELECT_MCP_ACTION = "hermes.selectMcpServer"
+ENABLE_MCP_ACTION = "hermes.enableMcpServer"
+DISABLE_MCP_ACTION = "hermes.disableMcpServer"
 MODEL_CHOICE_ACTIONS = frozenset({CHOOSE_ACTION, FAVORITE_ACTION})
 JOB_CHOICE_ACTIONS = frozenset({ENABLE_JOB_ACTION, DISABLE_JOB_ACTION, RUN_JOB_ACTION})
-SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION})
+SESSIONS_CHOICE_ACTIONS = frozenset({SELECT_SESSION_ACTION, RESUME_SESSION_ACTION})
 PROFILES_CHOICE_ACTIONS = frozenset({SELECT_PROFILE_ACTION})
+SKILLS_CHOICE_ACTIONS = frozenset({SELECT_SKILL_ACTION, ENABLE_SKILL_ACTION,
+                                   DISABLE_SKILL_ACTION})
+TOOLS_CHOICE_ACTIONS = frozenset({SELECT_TOOL_ACTION, ENABLE_TOOL_ACTION,
+                                  DISABLE_TOOL_ACTION})
+MCP_CHOICE_ACTIONS = frozenset({SELECT_MCP_ACTION, ENABLE_MCP_ACTION,
+                                DISABLE_MCP_ACTION})
+RESOURCE_SELECT_ACTIONS = frozenset({SELECT_SKILL_ACTION, SELECT_TOOL_ACTION,
+                                     SELECT_MCP_ACTION})
+RESOURCE_TOGGLE_ACTIONS = frozenset({ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION,
+                                     ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION,
+                                     ENABLE_MCP_ACTION, DISABLE_MCP_ACTION})
+SKILL_TOGGLE_ACTIONS = frozenset({ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION})
+TOOL_TOGGLE_ACTIONS = frozenset({ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION})
+MCP_TOGGLE_ACTIONS = frozenset({ENABLE_MCP_ACTION, DISABLE_MCP_ACTION})
+FORM_ACTIONS = frozenset({NEW_SESSION_ACTION})
 CHOICE_ACTIONS = frozenset({*MODEL_CHOICE_ACTIONS, *JOB_CHOICE_ACTIONS,
-                            *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS})
+                            *SESSIONS_CHOICE_ACTIONS, *PROFILES_CHOICE_ACTIONS,
+                            *SKILLS_CHOICE_ACTIONS, *TOOLS_CHOICE_ACTIONS,
+                            *MCP_CHOICE_ACTIONS})
 
 MAX_INVENTORY_CHOICES = 2000
 MAX_INVENTORY_FILE_BYTES = 2 * 1024 * 1024
@@ -149,6 +183,10 @@ MAX_SESSION_CHOICES = 200
 MAX_SESSION_TEXT = 120
 MAX_SESSION_BRIEF = 60
 MAX_SESSIONS_LIST = 2
+_SESSION_TITLE_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufffc\ufff9-\ufffb]")
+_SESSION_TITLE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SESSION_TITLE_MAX = 80
+
 SESSION_REF_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SESSIONS_STATE_IDS = (
     "hermes_sessions_overview",
@@ -167,6 +205,8 @@ SESSIONS_STATE_IDS = (
     "hermes_sessions_selected_context_limit",
     "hermes_sessions_selected_context_percent",
     "hermes_sessions_selected_compressions",
+    "hermes_sessions_selected_profile",
+    "hermes_sessions_selected_project",
 )
 MAX_PROFILES_TEXT = 120
 MAX_PROFILE_CHOICES = 200
@@ -185,6 +225,12 @@ PROFILES_STATE_IDS = (
     "hermes_profiles_selected",
     "hermes_profiles_selected_status",
 )
+SKILLS_STATE_IDS = _res.SKILLS_STATE_IDS
+TOOLS_STATE_IDS = _res.TOOLS_STATE_IDS
+MCP_STATE_IDS = _res.MCP_STATE_IDS
+MAX_RESOURCE_CHOICES = 500
+RESOURCE_CACHE_SECONDS = 5.0
+RESOURCE_COMMAND_TIMEOUT = 15.0
 # Fixed read-only configuration probes. No user input, paths or panel bindings
 # are ever added to these argv tuples.
 MODEL_PROBES = (
@@ -710,6 +756,130 @@ def _session_reference(raw_id: str) -> str:
     return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:12]
 
 
+def _owning_profile_name(home: Path) -> str:
+    """Return the profile whose home contains this HERMES_HOME directory."""
+    try:
+        resolved = home.expanduser().resolve()
+        if resolved.parent.name == "profiles" and PROFILE_NAME_PATTERN.fullmatch(resolved.name):
+            return resolved.name
+    except OSError:
+        pass
+    return "default"
+
+
+def _verified_projects_db(home: Path) -> Path | None:
+    if not private_path(home, stat.S_ISDIR):
+        return None
+    database = home / "projects.db"
+    if not private_path(database, stat.S_ISREG):
+        return None
+    for suffix in ("-wal", "-shm"):
+        sidecar = home / f"projects.db{suffix}"
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not private_path(sidecar, stat.S_ISREG):
+            return None
+    return database
+
+
+def _read_hermes_projects(home: Path) -> dict | None:
+    """Read Hermes project names/folders from the guarded per-profile projects.db.
+
+    Returns None when a present store is untrusted or unreadable; a missing file
+    is a valid empty store (no projects). Only project ids, names and folder
+    paths used for reliable session association are read; nothing is exposed.
+    """
+    database = _verified_projects_db(home)
+    if database is None:
+        try:
+            (home / "projects.db").lstat()
+        except FileNotFoundError:
+            return {"projects": {}, "folders": []}
+        except OSError:
+            return None
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True,
+                                     timeout=1.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 500")
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "projects" not in tables:
+            return None
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(projects)")}
+        if not {"id", "name"} <= columns:
+            return None
+        projects = {}
+        archived_col = "archived" if "archived" in columns else "0 AS archived"
+        for row in connection.execute(f"SELECT id, name, {archived_col} FROM projects"):
+            project_id = row["id"]
+            name = _clean_text(row["name"], 80)
+            if isinstance(project_id, str) and project_id and name:
+                projects[project_id] = {"name": name, "archived": bool(row["archived"])}
+        folders = []
+        if "project_folders" in tables:
+            folder_columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(project_folders)")}
+            if {"project_id", "path"} <= folder_columns:
+                for row in connection.execute(
+                        "SELECT project_id, path FROM project_folders"):
+                    project_id, path = row["project_id"], row["path"]
+                    if (isinstance(project_id, str) and project_id
+                            and isinstance(path, str) and path and len(path) <= 4096):
+                        folders.append((project_id, path))
+        return {"projects": projects, "folders": folders}
+    except sqlite3.Error:
+        return None
+    finally:
+        try:
+            connection.close()
+        except Exception:
+            pass
+
+
+def _resolve_hermes_project(store: dict | None, project_id, cwd) -> str:
+    """Resolve a session's project from reliable metadata, never by guessing."""
+    if store is None:
+        return "Unavailable"
+    projects = store.get("projects", {})
+    if isinstance(project_id, str) and project_id.strip():
+        record = projects.get(project_id.strip())
+        if record is None or record.get("archived"):
+            return "Unavailable"
+        return _clean_text(record.get("name"), 80) or "Unavailable"
+    if project_id == "":
+        return "No project"
+    if not isinstance(cwd, str) or not cwd.strip() or len(cwd) > 4096:
+        return "Unavailable"
+    try:
+        target = os.path.abspath(os.path.expanduser(cwd.strip())).rstrip("/\\") or "/"
+    except (OSError, ValueError):
+        return "Unavailable"
+    owners = []
+    for owner_id, folder in store.get("folders", []):
+        record = projects.get(owner_id)
+        if record is None or record.get("archived"):
+            continue
+        try:
+            norm = os.path.abspath(os.path.expanduser(folder)).rstrip("/\\") or "/"
+        except (OSError, ValueError):
+            continue
+        if target == norm or target.startswith(norm + os.sep):
+            owners.append((len(norm), owner_id))
+    if not owners:
+        return "No project"
+    owner_id = max(owners)[1]
+    return _clean_text(projects[owner_id]["name"], 80) or "Unavailable"
+
+
 def _extract_context_from_model_config(model_config) -> tuple[int | None, int | None]:
     """Read only the numeric persisted provider anchor and context length."""
     if not isinstance(model_config, str) or not model_config:
@@ -870,7 +1040,7 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
                          "billing_provider", "input_tokens", "output_tokens",
                          "cache_read_tokens", "cache_write_tokens", "estimated_cost_usd",
                          "actual_cost_usd", "cost_status", "model_config", "message_count",
-                         "hidden", "archived"):
+                         "hidden", "archived", "profile_name", "project_id", "cwd"):
             if optional in columns:
                 select_columns.append(optional)
         conditions = []
@@ -896,6 +1066,8 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
             return result
         truncated = max(0, len(raw_rows) - MAX_SESSION_ROWS)
         raw_rows = raw_rows[:MAX_SESSION_ROWS]
+        owning_profile = _owning_profile_name(home)
+        project_store = _read_hermes_projects(home)
 
         def build_row(raw: dict) -> dict | None:
             raw_id = raw.get("id")
@@ -921,11 +1093,21 @@ def _read_sessions_store(database: Path, selected_id: str | None = None,
             percent = None
             if context_used is not None and context_limit is not None:
                 percent = min(100, max(0, round(context_used / context_limit * 100)))
+            profile_meta = _clean_text(raw.get("profile_name"), 64)
+            if profile_meta and not PROFILE_NAME_PATTERN.fullmatch(profile_meta):
+                profile_meta = None
+            profile_name = profile_meta or owning_profile
+            project_name = _resolve_hermes_project(
+                project_store, raw.get("project_id"), raw.get("cwd"))
+            raw_cwd = raw.get("cwd")
+            safe_cwd = raw_cwd if (isinstance(raw_cwd, str) and raw_cwd
+                                   and len(raw_cwd) <= 4096) else None
             return {
                 "id": raw_id, "ref": _session_reference(raw_id), "source": source,
                 "started": started, "last_activity": last_activity,
                 "ended_at": ended_at, "end_reason": end_reason, "completed": completed,
                 "model": model, "provider": provider,
+                "profile": profile_name, "project": project_name, "cwd": safe_cwd,
                 "input_tokens": _int_nonneg(raw.get("input_tokens")),
                 "output_tokens": _int_nonneg(raw.get("output_tokens")),
                 "cached_tokens": cached,
@@ -1161,6 +1343,8 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
     model_unsupported = provider_unsupported = False
     in_model = False
     found_model = False
+    child_indent = None
+    irregular_indent = False
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -1182,6 +1366,16 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
             continue
         if indent == 0:
             break
+        if child_indent is None:
+            child_indent = indent
+        elif indent < child_indent:
+            irregular_indent = True
+            continue
+        # Only direct children of the top-level model mapping are authoritative;
+        # nested mappings (for example routing.default) must never overwrite the
+        # configured model/provider values.
+        if indent != child_indent:
+            continue
         match = re.match(r"^\s+(default|model|provider)\s*:\s*(.*)$", line)
         if not match:
             continue
@@ -1198,6 +1392,8 @@ def _read_profile_model(profile_dir: Path) -> tuple[str, str]:
             else:
                 provider_present = True
                 provider_raw = value
+    if irregular_indent:
+        model_unsupported = provider_unsupported = True
 
     def finalize(present: bool, value, unsupported: bool, limit: int) -> str:
         if unsupported:
@@ -1343,9 +1539,19 @@ def _read_profiles_store(home: Path, now: float | None = None) -> dict:
 
 
 _JOB_SECRET_PATTERNS = (
-    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=:-]{8,}"),
+    re.compile(r"(?i)(authorization\s*[:=]\s*(?:basic|bearer|token)\s+)\S+"),
+    re.compile(r"(?i)(https?://api\.telegram\.org/bot\d+:)[A-Za-z0-9_-]+"),
+    re.compile(r"(?i)(https?://(?:discord|discordapp)\.com/api/webhooks/\d+/)[A-Za-z0-9_-]+"),
+    re.compile(r"(?i)(https?://hooks\.slack\.com/services/)[A-Za-z0-9/_-]+"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"),
-    re.compile(r"(?i)\b(api[_-]?key|token|secret|password)\s*[=:]\s*\S+"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
+    re.compile(r"(?i)\b((?:[a-z0-9]+[_-])*(?:api[_-]?key|token|secret|password|passwd|"
+               r"credential|authorization|auth))\s*[=:]\s*\S+"),
     re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@"),
     re.compile(r"\blocal-[0-9a-fA-F]{8,}\b"),
     re.compile(r"\b[0-9a-fA-F]{24,}\b"),
@@ -1360,7 +1566,7 @@ def _safe_cli_text(value, limit: int = 80) -> str | None:
         return None
     for pattern in _JOB_SECRET_PATTERNS:
         text = pattern.sub(lambda match: (match.group(1) + "[redacted]")
-                           if match.groups() else "[redacted]", text)
+                           if match.lastindex else "[redacted]", text)
     return _clean_text(text, limit)
 
 
@@ -1946,22 +2152,34 @@ def _load_manifest():
             raise ValueError(f"Invalid related_state_fields for Hermes action {action_id}.")
         kind = item.get("kind", "action")
         favorites_only = item.get("favorites_only", False)
-        if kind not in {"action", "choice"} or not isinstance(favorites_only, bool):
+        favorite_domain = item.get("favorite_domain", "")
+        if kind not in {"action", "choice", "form"} or not isinstance(favorites_only, bool):
             raise ValueError(f"Invalid action kind metadata for Hermes action {action_id}.")
         if favorites_only and kind != "choice":
             raise ValueError(f"Only choice actions may be favorites_only: {action_id}.")
+        if (not isinstance(favorite_domain, str) or len(favorite_domain) > 120
+                or (favorite_domain and not all(
+                    ch.isascii() and (ch.isalnum() or ch in "_.:/-") for ch in favorite_domain))
+                or (favorite_domain and not favorite_domain[0].isalnum())):
+            raise ValueError(f"Invalid favorite_domain for Hermes action {action_id}.")
+        if favorite_domain and kind != "choice":
+            raise ValueError(f"Only choice actions may declare favorite_domain: {action_id}.")
         if transport == "cli":
             if kind != "action" or not argv:
                 raise ValueError(f"CLI action {action_id} needs a fixed argv.")
             argv_by_id[action_id] = tuple(argv)
         elif transport in {"control", "model_config", "activity", "usage", "jobs",
-                           "sessions", "profiles"}:
+                           "sessions", "profiles", "skills", "tools", "mcp"}:
             if kind != "action" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
         elif transport in {"choice", "job_action"}:
             if kind != "choice" or argv:
                 raise ValueError(f"{transport} action {action_id} cannot carry argv.")
+            argv_by_id[action_id] = None
+        elif transport == "form":
+            if kind != "form" or argv:
+                raise ValueError(f"form action {action_id} cannot carry argv.")
             argv_by_id[action_id] = None
         else:
             raise ValueError(f"Unknown transport for Hermes action {action_id}.")
@@ -1970,7 +2188,9 @@ def _load_manifest():
                               note=item.get("note", ""),
                               related_actions=tuple(item.get("related_actions", ())),
                               related_state_fields=tuple(related_state),
-                              kind=kind, favorites_only=favorites_only))
+                              kind=kind, favorites_only=favorites_only,
+                              favorite_domain=favorite_domain,
+                              confirm_text=item.get("confirm_text", "")))
     if (argv_by_id.get(VERSION_ACTION) != ("--version",)
             or argv_by_id.get(CONTROL_ACTION) is not None
             or argv_by_id.get(MODELS_ACTION) is not None
@@ -1984,8 +2204,22 @@ def _load_manifest():
             or argv_by_id.get(RUN_JOB_ACTION) is not None
             or argv_by_id.get(SESSIONS_ACTION) is not None
             or argv_by_id.get(SELECT_SESSION_ACTION) is not None
+            or argv_by_id.get(NEW_SESSION_ACTION) is not None
+            or argv_by_id.get(RESUME_SESSION_ACTION) is not None
             or argv_by_id.get(PROFILES_ACTION) is not None
             or argv_by_id.get(SELECT_PROFILE_ACTION) is not None
+            or argv_by_id.get(SKILLS_ACTION) is not None
+            or argv_by_id.get(SELECT_SKILL_ACTION) is not None
+            or argv_by_id.get(ENABLE_SKILL_ACTION) is not None
+            or argv_by_id.get(DISABLE_SKILL_ACTION) is not None
+            or argv_by_id.get(TOOLS_ACTION) is not None
+            or argv_by_id.get(SELECT_TOOL_ACTION) is not None
+            or argv_by_id.get(ENABLE_TOOL_ACTION) is not None
+            or argv_by_id.get(DISABLE_TOOL_ACTION) is not None
+            or argv_by_id.get(MCP_ACTION) is not None
+            or argv_by_id.get(SELECT_MCP_ACTION) is not None
+            or argv_by_id.get(ENABLE_MCP_ACTION) is not None
+            or argv_by_id.get(DISABLE_MCP_ACTION) is not None
             or transport_by_id.get(CONTROL_ACTION) != "control"
             or transport_by_id.get(MODELS_ACTION) != "model_config"
             or transport_by_id.get(CHOOSE_ACTION) != "choice"
@@ -1998,14 +2232,35 @@ def _load_manifest():
             or transport_by_id.get(RUN_JOB_ACTION) != "job_action"
             or transport_by_id.get(SESSIONS_ACTION) != "sessions"
             or transport_by_id.get(SELECT_SESSION_ACTION) != "choice"
+            or transport_by_id.get(NEW_SESSION_ACTION) != "form"
+            or transport_by_id.get(RESUME_SESSION_ACTION) != "choice"
             or transport_by_id.get(PROFILES_ACTION) != "profiles"
             or transport_by_id.get(SELECT_PROFILE_ACTION) != "choice"
+            or transport_by_id.get(SKILLS_ACTION) != "skills"
+            or transport_by_id.get(SELECT_SKILL_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_SKILL_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_SKILL_ACTION) != "choice"
+            or transport_by_id.get(TOOLS_ACTION) != "tools"
+            or transport_by_id.get(SELECT_TOOL_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_TOOL_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_TOOL_ACTION) != "choice"
+            or transport_by_id.get(MCP_ACTION) != "mcp"
+            or transport_by_id.get(SELECT_MCP_ACTION) != "choice"
+            or transport_by_id.get(ENABLE_MCP_ACTION) != "choice"
+            or transport_by_id.get(DISABLE_MCP_ACTION) != "choice"
             or set(argv_by_id) != {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                                    CHOOSE_ACTION, FAVORITE_ACTION, ACTIVITY_ACTION,
                                    USAGE_ACTION, JOBS_ACTION, ENABLE_JOB_ACTION,
                                    DISABLE_JOB_ACTION, RUN_JOB_ACTION,
                                    SESSIONS_ACTION, SELECT_SESSION_ACTION,
-                                   PROFILES_ACTION, SELECT_PROFILE_ACTION}):
+                                   NEW_SESSION_ACTION, RESUME_SESSION_ACTION,
+                                   PROFILES_ACTION, SELECT_PROFILE_ACTION,
+                                   SKILLS_ACTION, SELECT_SKILL_ACTION,
+                                   ENABLE_SKILL_ACTION, DISABLE_SKILL_ACTION,
+                                   TOOLS_ACTION, SELECT_TOOL_ACTION,
+                                   ENABLE_TOOL_ACTION, DISABLE_TOOL_ACTION,
+                                   MCP_ACTION, SELECT_MCP_ACTION,
+                                   ENABLE_MCP_ACTION, DISABLE_MCP_ACTION}):
         raise ValueError("Hermes command manifest does not match the allowlisted adapter actions.")
     return tuple(actions), argv_by_id, transport_by_id
 
@@ -2014,6 +2269,10 @@ ACTIONS, ACTION_ARGV, ACTION_TRANSPORT = _load_manifest()
 ACTION_IDS = frozenset(ACTION_ARGV)
 STATE_FIELDS = (
     StateField("hermes_version", "Hermes version"),
+    StateField("hermes_terminal_status", "Terminal integration", (
+        ("*ready", "success"), ("No supported terminal*", "warning"),
+        ("Unavailable", "muted"),
+    )),
     StateField("hermes_profile", "Profile"),
     StateField("hermes_gateway", "Gateway status", (
         ("Running", "success"), ("Starting", "warning"), ("Draining", "warning"),
@@ -2134,6 +2393,12 @@ STATE_FIELDS = (
     StateField("hermes_sessions_selected_compressions", "Selected: compressions", (
         ("Unavailable", "muted"), ("None selected", "muted"),
     )),
+    StateField("hermes_sessions_selected_profile", "Selected session profile", (
+        ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
+    StateField("hermes_sessions_selected_project", "Selected session project", (
+        ("No project", "muted"), ("Unavailable", "muted"), ("None selected", "muted"),
+    )),
     StateField("hermes_profiles_overview", "Profiles overview", (
         ("No profiles found", "muted"), ("Unavailable", "muted"),
     )),
@@ -2153,6 +2418,101 @@ STATE_FIELDS = (
     StateField("hermes_profiles_selected_status", "Selected profile status", (
         ("Same as current profile", "info"),
         ("Different from current profile*", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_overview", "Skills overview", (
+        ("No installed skills*", "muted"), ("*Unknown*", "warning"),
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_list", "Installed skills", (
+        ("No installed skills", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_scope", "Skills target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_selected", "Selected skill (inspection only)", (
+        ("None selected", "muted"), ("Selected skill is no longer available", "warning"),
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_skills_selected_status", "Selected skill status", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("Unknown", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_category", "Selected skill category", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_source", "Selected skill source", (
+        ("local", "muted"), ("builtin", "muted"), ("hub:*", "info"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_skills_selected_description", "Selected skill description", (
+        ("No description", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_overview", "Tools overview", (
+        ("No toolsets reported*", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_list", "Available toolsets", (
+        ("No toolsets reported", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_scope", "Tools target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_selected", "Selected toolset (inspection only)", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_tools_selected_status", "Selected toolset status", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_kind", "Selected toolset kind", (
+        ("Built-in", "info"), ("Plugin", "info"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_description", "Selected toolset description", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_tools_selected_dependencies", "Selected toolset dependencies", (
+        ("Not evaluated*", "warning"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_overview", "MCP servers overview", (
+        ("No MCP servers configured*", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_list", "Configured MCP servers", (
+        ("No MCP servers configured", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_scope", "MCP target and scope", (
+        ("Unavailable", "muted"), ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_selected", "Selected MCP server (inspection only)", (
+        ("None selected", "muted"), ("Unavailable", "muted"),
+        ("Loading...", "muted"), ("Not loaded", "muted"),
+    )),
+    StateField("hermes_mcp_selected_transport", "Selected MCP transport", (
+        ("HTTP", "info"), ("stdio", "info"), ("Unknown", "warning"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_status", "Selected MCP configured state", (
+        ("Enabled", "success"), ("Disabled", "muted"), ("None selected", "muted"),
+        ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_connection", "Selected MCP connection", (
+        ("Not probed", "muted"), ("Not running (disabled)", "muted"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_runtime", "Selected MCP runtime status", (
+        ("Unknown (not probed)", "warning"), ("Not running (disabled)", "muted"),
+        ("None selected", "muted"), ("Unavailable", "muted"),
+    )),
+    StateField("hermes_mcp_selected_tools", "Selected MCP tools filter", (
+        ("All tools*", "muted"), ("Included:*", "info"), ("Excluded:*", "info"),
         ("None selected", "muted"), ("Unavailable", "muted"),
     )),
 )
@@ -2417,6 +2777,14 @@ def _model_change_restorable(config: dict, provider_changed: bool,
             return False, "model.base_url contains credentials and cannot be restored safely"
     return True, ""
 
+def _synchronized_adapter_call(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class HermesAdapter:
     """Expose read-only Hermes state, allowlisted CLI probes and model configuration."""
 
@@ -2438,9 +2806,21 @@ class HermesAdapter:
                  auto_refresh_sessions: bool = True,
                  sessions_ttl: float = SESSIONS_CACHE_SECONDS,
                  auto_refresh_profiles: bool = True,
-                 profiles_ttl: float = PROFILES_CACHE_SECONDS):
+                 profiles_ttl: float = PROFILES_CACHE_SECONDS,
+                 auto_refresh_skills: bool = True,
+                 skills_ttl: float = RESOURCE_CACHE_SECONDS,
+                 auto_refresh_tools: bool = True,
+                 tools_ttl: float = RESOURCE_CACHE_SECONDS,
+                 auto_refresh_mcp: bool = True,
+                 mcp_ttl: float = RESOURCE_CACHE_SECONDS,
+                 resource_command_timeout: float = RESOURCE_COMMAND_TIMEOUT,
+                 terminal: str | Path | None = None,
+                 terminal_kind: str | None = None):
         self.hermes_home = Path(hermes_home) if hermes_home is not None else None
+        self._state_lock = threading.RLock()
         self.binary = str(binary) if binary is not None else None
+        self.terminal = str(terminal) if terminal is not None else None
+        self.terminal_kind = terminal_kind
         self.snapshot_ttl = max(0.0, float(snapshot_ttl))
         self.version_ttl = max(0.0, float(version_ttl))
         self.socket_timeout = max(0.01, float(socket_timeout))
@@ -2462,6 +2842,13 @@ class HermesAdapter:
         self.sessions_ttl = max(0.0, float(sessions_ttl))
         self.auto_refresh_profiles = bool(auto_refresh_profiles)
         self.profiles_ttl = max(0.0, float(profiles_ttl))
+        self.auto_refresh_skills = bool(auto_refresh_skills)
+        self.skills_ttl = max(0.0, float(skills_ttl))
+        self.auto_refresh_tools = bool(auto_refresh_tools)
+        self.tools_ttl = max(0.0, float(tools_ttl))
+        self.auto_refresh_mcp = bool(auto_refresh_mcp)
+        self.mcp_ttl = max(0.0, float(mcp_ttl))
+        self.resource_command_timeout = max(0.01, float(resource_command_timeout))
         self._cached = Snapshot(False, frozenset(), {})
         self._checked = float("-inf")
         self._gateway_info = None
@@ -2505,6 +2892,40 @@ class HermesAdapter:
         self._profiles_total = 0
         self._profiles_truncated = 0
         self._selected_profile_name = None
+        self._skills_lock = threading.Lock()
+        self._skills_thread = None
+        self._skills_loading = False
+        self._skills_loaded = False
+        self._skills_checked = float("-inf")
+        self._skills_values = {}
+        self._skills_catalog = ()
+        self._skills_available = False
+        self._skills_truncated = False
+        self._skills_disabled_state = "unavailable"
+        self._selected_skill_name = None
+        self._tools_lock = threading.Lock()
+        self._tools_thread = None
+        self._tools_loading = False
+        self._tools_loaded = False
+        self._tools_checked = float("-inf")
+        self._tools_values = {}
+        self._tools_catalog = ()
+        self._tools_available = False
+        self._tools_truncated = False
+        self._selected_tool_name = None
+        self._mcp_lock = threading.Lock()
+        self._mcp_thread = None
+        self._mcp_loading = False
+        self._mcp_loaded = False
+        self._mcp_checked = float("-inf")
+        self._mcp_values = {}
+        self._mcp_catalog = ()
+        self._mcp_available = False
+        self._mcp_truncated = False
+        self._selected_mcp_name = None
+        self._resource_action_lock = threading.Lock()
+        self._resource_action_thread = None
+        self._resource_action_running = False
         self._jobs_lock = threading.Lock()
         self._jobs_thread = None
         self._jobs_loading = False
@@ -2536,9 +2957,48 @@ class HermesAdapter:
         self._apply_thread = None
         self._apply_running = False
         self._model_generation = 0
+        self._model_probe_threads = ()
         self._notice_lock = threading.Lock()
         self._notice_revision = 0
         self._notice_token = 0
+        self._launch_lock = threading.Lock()
+        self._launch_threads = []
+        self._terminal_processes = []
+        self._resumed_processes = {}
+        self._pending_resumes = set()
+        self._pending_title_launches = set()
+        self._named_processes = {}
+
+    def wait_for_background_workers(self, timeout: float = 10.0) -> bool:
+        """Join every background worker and launch thread before shutdown/tests.
+
+        No sleeps are used: joins run with the remaining deadline and new
+        threads spawned by workers are collected until none remain alive.
+        Returns False if a worker is still alive at the deadline.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        current = threading.current_thread()
+        while True:
+            alive: dict[int, threading.Thread] = {}
+            for value in list(self.__dict__.values()):
+                candidates = value if isinstance(value, (list, tuple, set)) else (value,)
+                for item in candidates:
+                    if isinstance(item, threading.Thread) and item is not current \
+                            and item.is_alive():
+                        alive[id(item)] = item
+            if not alive:
+                return True
+            now = time.monotonic()
+            if now >= deadline:
+                return False
+            remaining = deadline - now
+            for thread in list(alive.values()):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                thread.join(remaining)
+                if not thread.is_alive():
+                    continue
 
     def catalog(self) -> Catalog:
         return Catalog(ADAPTER_ID, ACTIONS, STATE_FIELDS, taxonomy=HERMES_TAXONOMY)
@@ -2578,9 +3038,13 @@ class HermesAdapter:
 
     def _resolve_binary(self) -> str | None:
         if self.binary is not None:
-            return self.binary if self._usable_binary(self.binary) else None
+            candidate = os.path.abspath(os.path.expanduser(self.binary))
+            return candidate if self._usable_binary(candidate) else None
         candidate = os.environ.get("HERMES_BIN") or shutil.which("hermes")
-        return candidate if candidate and self._usable_binary(candidate) else None
+        if not candidate:
+            return None
+        resolved = os.path.abspath(os.path.expanduser(candidate))
+        return resolved if self._usable_binary(resolved) else None
 
     @staticmethod
     def _usable_binary(candidate: str) -> bool:
@@ -2880,6 +3344,10 @@ class HermesAdapter:
             display["hermes_sessions_selected_context_percent"] = f"{row['context_percent']}%"
         if row["compressions"] is not None:
             display["hermes_sessions_selected_compressions"] = row["compressions"]
+        display["hermes_sessions_selected_profile"] = _clean_text(
+            row.get("profile"), 64) or "Unavailable"
+        display["hermes_sessions_selected_project"] = _clean_text(
+            row.get("project"), 80) or "Unavailable"
         return display
 
     def _sessions_display_values(self, available: bool) -> dict[str, str]:
@@ -3037,38 +3505,36 @@ class HermesAdapter:
                                  else "Profile data unavailable.", notice_token)
         self._checked = float("-inf")
 
-    def _session_choices(self) -> tuple[Choice, ...]:
+    def _session_inventory(self) -> ChoiceInventory:
         with self._sessions_lock:
             if not self._sessions_loaded or not self._sessions_available:
-                return ()
-            catalog = self._sessions_catalog
+                return ChoiceInventory((), False, False)
+            loading = self._sessions_loading
+            catalog = tuple(self._sessions_catalog)
             total = self._sessions_total
+            truncated_rows = self._sessions_truncated
             active_state = self._sessions_active_state
             active_ids = set(self._sessions_active_ids)
         choices = []
         for row in catalog[:MAX_SESSION_CHOICES]:
-            if row["completed"]:
-                state = "Completed"
-            elif active_state != "ok":
-                state = "Unknown"
-            elif row["id"] in active_ids:
-                state = "Active"
-            else:
-                state = "Inactive"
+            state = self._session_row_state(row, active_state, active_ids)
+            profile = row.get("profile") or "Unavailable"
             label = _clean_text(
-                f"ref {row['ref']} · {row['model']} · {row['source']} · {state}", 80) \
+                f"ref {row['ref']} · {row['model']} · {profile} · {state}", 80) \
                 or f"ref {row['ref']}"
-            group = _clean_text(f"{row['source']} · {state}", 40) or "Session"
+            group = _clean_text(f"{profile} · {state}", 40) or "Session"
             started = _format_epoch_local(row["started"]) or "Unavailable"
             last = (_format_epoch_local(row["last_activity"])
                     if row["last_activity"] is not None else "Unavailable")
             detail = _clean_text(
-                f"Started {started} · last activity {last} · provider {row['provider']}. "
-                "Selecting only inspects this session; it is not resumed and the active "
-                "session is unchanged.", 200) or ""
+                f"Profile {profile} · project {row.get('project', 'Unavailable')} · "
+                f"source {row['source']} · provider {row['provider']} · started {started} "
+                f"· last activity {last}. Selecting only inspects this session; it is not "
+                "resumed and the active session is unchanged.", 200) or ""
             choices.append(Choice(row["ref"], label, detail, group))
         hidden = max(0, total - len(choices))
-        if hidden or len(catalog) > MAX_SESSION_CHOICES:
+        truncated_choices = bool(hidden or len(catalog) > MAX_SESSION_CHOICES)
+        if truncated_choices:
             label = _clean_text(
                 f"{hidden} older sessions not listed (limit {MAX_SESSION_ROWS})"
                 if hidden else "More sessions exist beyond the limit", 80) or "More sessions"
@@ -3076,13 +3542,19 @@ class HermesAdapter:
                 f"{hidden} older sessions were not inspected; use Hermes CLI for older "
                 f"history. Total stored sessions: {total}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or truncated_choices or truncated_rows
+                        or total > len(catalog))
+        return ChoiceInventory(tuple(choices), not loading, complete)
 
-    def _profile_choices(self) -> tuple[Choice, ...]:
+    def _session_choices(self) -> tuple[Choice, ...]:
+        return self._session_inventory().choices
+
+    def _profile_inventory(self) -> ChoiceInventory:
         with self._profiles_lock:
             if not self._profiles_loaded or not self._profiles_available:
-                return ()
-            profiles = self._profiles_catalog
+                return ChoiceInventory((), False, False)
+            loading = self._profiles_loading
+            profiles = tuple(self._profiles_catalog)
             current = self._profiles_current
             total = self._profiles_total
             truncated = self._profiles_truncated
@@ -3099,7 +3571,8 @@ class HermesAdapter:
                       "environment and active_profile are not changed.")
             choices.append(Choice(record["name"], label, detail, group))
         hidden = max(0, total - len(choices))
-        if hidden or truncated or len(profiles) > MAX_PROFILE_CHOICES:
+        truncated_choices = bool(hidden or truncated or len(profiles) > MAX_PROFILE_CHOICES)
+        if truncated_choices:
             label = _clean_text(
                 f"{hidden + truncated} profiles not listed (limit {MAX_PROFILE_ROWS})"
                 if hidden + truncated else "More profiles exist beyond the limit", 80) \
@@ -3108,7 +3581,12 @@ class HermesAdapter:
                 "Additional profiles were not inspected; use Hermes CLI for the full list. "
                 f"Total discovered profiles: {total + truncated}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or truncated_choices or hidden or truncated
+                        or len(profiles) > MAX_PROFILE_CHOICES)
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _profile_choices(self) -> tuple[Choice, ...]:
+        return self._profile_inventory().choices
 
     def _invoke_session_selection(self, choice_id: str) -> Result:
         if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
@@ -3145,6 +3623,569 @@ class HermesAdapter:
         self._checked = float("-inf")
         return Result(True, _message(
             f"Inspecting profile {choice_id}; the running Hermes environment was not changed."))
+
+    @staticmethod
+    def _session_row_state(row: dict, active_state: str, active_ids: set[str]) -> str:
+        if row.get("completed"):
+            return "Completed"
+        if active_state != "ok":
+            return "Unknown"
+        if row.get("id") in active_ids:
+            return "Active"
+        return "Inactive"
+
+    def _resumable_session_count(self) -> int:
+        with self._sessions_lock:
+            if not self._sessions_loaded or not self._sessions_available:
+                return 0
+            catalog = self._sessions_catalog
+            active_state = self._sessions_active_state
+            active_ids = set(self._sessions_active_ids)
+        if active_state != "ok":
+            return 0
+        count = 0
+        for row in catalog:
+            state = self._session_row_state(row, active_state, active_ids)
+            if state in {"Inactive", "Completed"} and row.get("id") not in active_ids:
+                count += 1
+        return count
+
+    # ── guarded terminal launch / project form (HERMES-008A) ──────────────
+
+    _TERMINAL_LABELS = {
+        "xfce4-terminal": "XFCE Terminal ready",
+        "gnome-terminal": "GNOME Terminal ready",
+        "konsole": "Konsole ready",
+        "xterm": "XTerm ready",
+    }
+
+    @staticmethod
+    def _terminal_kind_for(path: str) -> str | None:
+        name = Path(path).name.lower()
+        if "xfce4-terminal" in name or "xfce-terminal" in name:
+            return "xfce4-terminal"
+        if "gnome-terminal" in name:
+            return "gnome-terminal"
+        if "konsole" in name:
+            return "konsole"
+        if name == "xterm" or name.startswith("xterm"):
+            return "xterm"
+        return None
+
+    def _resolve_terminal_info(self) -> tuple[str, str] | None:
+        if self.terminal is not None:
+            candidate = os.path.abspath(os.path.expanduser(self.terminal))
+            if not self._usable_binary(candidate):
+                return None
+            kind = self.terminal_kind or self._terminal_kind_for(candidate) or "xfce4-terminal"
+            if kind not in self._TERMINAL_LABELS:
+                return None
+            return candidate, kind
+        for name in ("xfce4-terminal", "gnome-terminal", "konsole", "xterm"):
+            candidate = shutil.which(name)
+            if not candidate:
+                continue
+            path = os.path.abspath(candidate)
+            if not self._usable_binary(path):
+                continue
+            kind = self._terminal_kind_for(path)
+            if kind in self._TERMINAL_LABELS:
+                return path, kind
+        return None
+
+    def _terminal_status_value(self) -> str:
+        info = self._resolve_terminal_info()
+        if info is None:
+            return "No supported terminal found"
+        return self._TERMINAL_LABELS[info[1]]
+
+    @staticmethod
+    def _terminal_argv(terminal: str, kind: str, workdir: str, title: str,
+                       command: list[str]) -> list[str]:
+        if kind == "xfce4-terminal":
+            return [terminal, "--disable-server", f"--working-directory={workdir}",
+                    f"--title={title}", "--execute", *command]
+        if kind == "gnome-terminal":
+            return [terminal, f"--working-directory={workdir}", f"--title={title}",
+                    "--", *command]
+        if kind == "konsole":
+            return [terminal, "--workdir", workdir, "--new-tab", "--", *command]
+        if kind == "xterm":
+            return [terminal, "-T", title, "-e", *command]
+        raise ValueError("Unsupported terminal.")
+
+    def _profile_home_for(self, profile: str) -> Path | None:
+        state = _read_profiles_store(self._home())
+        if not state.get("available"):
+            return None
+        record = next((item for item in state.get("profiles", ())
+                       if item["name"] == profile), None)
+        if record is None:
+            return None
+        root, _current = _profiles_root_and_current(self._home())
+        if profile == "default":
+            return root
+        return root / "profiles" / profile
+
+    def _session_title_status(self, profile: str, title: str) -> str:
+        """Return found / absent / unknown for the title (and CLI -c matching).
+
+        Hermes v1.0.4 resolves ``--resume``/``-c`` by exact session id, exact
+        title, or a ``<title> #N`` continuation (escaped LIKE). Any store that
+        exists but cannot be verified conservatively reports unknown; only a
+        missing store in an existing private profile establishes absence.
+        """
+        if not title:
+            return "absent"
+        profile_home = self._profile_home_for(profile)
+        if profile_home is None or not private_path(profile_home, stat.S_ISDIR):
+            return "unknown"
+        database_path = profile_home / "state.db"
+        try:
+            database_path.lstat()
+        except FileNotFoundError:
+            for suffix in ("-wal", "-shm"):
+                try:
+                    (profile_home / f"state.db{suffix}").lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return "unknown"
+                return "unknown"
+            return "absent"
+        except OSError:
+            return "unknown"
+        database = _validated_state_db(profile_home)
+        if database is None:
+            return "unknown"
+        try:
+            connection = sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True,
+                                         timeout=1.0)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout = 500")
+        except sqlite3.Error:
+            return "unknown"
+        try:
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if "sessions" not in tables:
+                return "unknown"
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(sessions)")}
+            if not {"id", "title"} <= columns:
+                return "unknown"
+            escaped = title.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            row = connection.execute(
+                "SELECT 1 FROM sessions WHERE id = ? OR title = ? "
+                "OR title LIKE ? ESCAPE '\\' LIMIT 1",
+                (title, title, f"{escaped} #%")).fetchone()
+            return "found" if row is not None else "absent"
+        except sqlite3.Error:
+            return "unknown"
+        finally:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _sanitize_session_title(raw) -> str | None:
+        """Mirror Hermes stored-title cleanup; empty input is not a name."""
+        if not isinstance(raw, str):
+            return None
+        if not raw:
+            return ""
+        text = _SESSION_TITLE_INVISIBLE_RE.sub(
+            "", _SESSION_TITLE_CONTROL_RE.sub("", raw))
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            return None
+        if len(text) > _SESSION_TITLE_MAX:
+            return None
+        return text
+
+    @staticmethod
+    def _clean_form_text(value, limit: int) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = "".join(ch if ch.isprintable() else " " for ch in value).strip()
+        if len(text) > limit:
+            return None
+        return text
+
+    def form_spec(self, action_id: str):
+        if action_id != NEW_SESSION_ACTION:
+            return None
+        from menumenu.adapter import FormField, FormSpec
+        profiles = _read_profiles_store(self._home())
+        profile_options = []
+        current_profile = profiles.get("current") if profiles.get("available") else None
+        if profiles.get("available"):
+            for record in profiles.get("profiles", ()):
+                is_current = record["name"] == current_profile
+                label = (f"{record['name']} (current profile)" if is_current
+                         else f"{record['name']} (different profile)")
+                profile_options.append(Choice(
+                    record["name"], label,
+                    "Existing profile; persistent default profile is not changed.", ""))
+        model_options = []
+        seen = set()
+        current_default, current_provider = self._cached_config_pair()
+        candidates = []
+        if current_default and current_provider:
+            candidates.append(Choice(_choice_id(current_provider, current_default),
+                                     f"{current_default} · {current_provider}", "", current_provider))
+        candidates.extend(self._inventory_choices())
+        for choice in candidates:
+            if choice.id in seen:
+                continue
+            seen.add(choice.id)
+            label = (f"{choice.label} · {choice.group}" if choice.group else choice.label)
+            model_options.append(Choice(choice.id, _clean_text(label, 100) or choice.label,
+                                        choice.detail, choice.group))
+            if len(model_options) >= 150:
+                break
+        fields = (
+            FormField("project_name", "Project name", "text", required=True,
+                      max_length=80, help="A local project label; saved only in MenuMenu preferences."),
+            FormField("working_directory", "Working directory", "directory", required=True,
+                      max_length=1024, help="Hermes starts in this existing directory."),
+            FormField("profile", "Profile", "select", required=True,
+                      default=current_profile or "",
+                      options=tuple(profile_options), max_length=64,
+                      help="The session uses explicit -p <profile>; the persistent default profile and running sessions are not changed."),
+            FormField("model", "Model override", "select", required=False, default="",
+                      options=tuple(model_options), max_length=400,
+                      empty_label="Use profile default",
+                      help="Optional per-session Hermes -m/--provider override; no persistent model configuration is changed."),
+            FormField("session_name", "Session name", "text", required=False,
+                      max_length=80,
+                      help="Optional Hermes title via -c <name> --create-if-missing; an existing title is refused to avoid accidental attachment."),
+        )
+        return FormSpec(
+            title="New Hermes session",
+            fields=fields,
+            description=("Start Hermes in a new terminal window. Projects are stored only in "
+                         "MenuMenu preferences (never credentials or conversations); deleting a "
+                         "saved project never deletes files or directories. Terminal launch is "
+                         "not verified session startup."),
+            submit_label="Start", saved_label="project")
+
+    def _validate_new_session_values(self, values) -> tuple[dict | None, str]:
+        if not isinstance(values, dict):
+            return None, "Invalid session form data."
+        project_name = self._clean_form_text(values.get("project_name", ""), 80)
+        if not project_name:
+            return None, "Project name is required."
+        directory_raw = self._clean_form_text(values.get("working_directory", ""), 1024)
+        if not directory_raw:
+            return None, "Working directory is required."
+        try:
+            workdir_path = Path(directory_raw).expanduser()
+            if not workdir_path.is_dir() or not os.access(workdir_path, os.R_OK | os.X_OK):
+                return None, "Working directory does not exist or is not accessible."
+            workdir = str(workdir_path.resolve())
+        except (OSError, ValueError):
+            return None, "Working directory does not exist or is not accessible."
+        profile = values.get("profile", "")
+        profiles = _read_profiles_store(self._home())
+        if not profiles.get("available"):
+            return None, "Profile data is unavailable; session was not launched."
+        if (not isinstance(profile, str)
+                or profile not in {item["name"] for item in profiles.get("profiles", ())}):
+            return None, "Selected profile is unavailable; session was not launched."
+        model_value = values.get("model", "")
+        model_pair = None
+        if model_value:
+            model_pair = _choice_pair(model_value)
+            if model_pair is None:
+                return None, "Selected model override is invalid; session was not launched."
+        raw_session_name = values.get("session_name", "")
+        if not isinstance(raw_session_name, str):
+            return None, "Session name is invalid or too long."
+        if len(raw_session_name) > 160:
+            return None, "Session name is invalid or too long."
+        session_name = self._sanitize_session_title(raw_session_name)
+        if session_name is None:
+            return None, "Session name contains no usable characters or is too long."
+        if session_name.startswith("-"):
+            return None, "Session name cannot start with '-'."
+        return {"project_name": project_name, "workdir": workdir, "profile": profile,
+                "model_pair": model_pair, "session_name": session_name,
+                "profile_is_current": profile == profiles.get("current"),
+                "current_profile": profiles.get("current")}, ""
+
+    def _resume_launch_busy(self, session_id: str) -> bool:
+        with self._launch_lock:
+            if session_id in self._pending_resumes:
+                return True
+            process = self._resumed_processes.get(session_id)
+            if process is not None:
+                if process.poll() is None:
+                    return True
+                self._resumed_processes.pop(session_id, None)
+            return False
+
+    def _start_terminal_launch(self, key: str | None, argv: list[str], workdir: str,
+                               pending: str, success: str,
+                               title_check: tuple[str, str] | None = None,
+                               title_key: tuple[str, str] | None = None) -> bool:
+        if not all(isinstance(arg, str) and "\x00" not in arg for arg in argv):
+            return False
+        if not all(part for part in argv) or not os.path.isdir(workdir):
+            return False
+        token = self._begin_notice(pending)
+        thread = threading.Thread(
+            target=self._terminal_worker,
+            args=(key, argv, workdir, success, token, title_check, title_key),
+            name="menumenu-hermes-terminal", daemon=True)
+        with self._launch_lock:
+            self._launch_threads = [item for item in self._launch_threads if item.is_alive()]
+            self._launch_threads.append(thread)
+        try:
+            thread.start()
+        except Exception:
+            with self._launch_lock:
+                if key is not None:
+                    self._pending_resumes.discard(key)
+                if title_key is not None:
+                    self._pending_title_launches.discard(title_key)
+            self._publish_notice("Terminal launch could not be started; nothing was verified.",
+                                 token)
+            self._checked = float("-inf")
+            return False
+        self._checked = float("-inf")
+        return True
+
+    def _terminal_worker(self, key: str | None, argv: list[str], workdir: str,
+                         success: str, notice_token: int,
+                         title_check: tuple[str, str] | None = None,
+                         title_key: tuple[str, str] | None = None) -> None:
+        process = None
+        notice = success
+        if title_check is not None:
+            status = self._session_title_status(*title_check)
+            if status == "found":
+                notice = ("A Hermes session with this name already exists (or resolves to this "
+                          "name) in this profile; nothing was launched.")
+            elif status == "unknown":
+                notice = ("Could not verify whether this session name already exists in this "
+                          "profile (store unreadable, locked or incompatible); named launch was "
+                          "refused. Leave Session name empty to launch without a name.")
+        if notice is success:
+            try:
+                process = subprocess.Popen(
+                    argv, cwd=workdir, shell=False, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    close_fds=True, start_new_session=True)
+                if process.poll() is not None and process.returncode not in (0, None):
+                    notice = ("Terminal launcher exited with an error; no Hermes session "
+                              "startup was verified.")
+            except Exception:
+                process = None
+                notice = "Terminal could not be launched; no Hermes session startup was verified."
+        with self._launch_lock:
+            if key is not None:
+                self._pending_resumes.discard(key)
+                if process is not None:
+                    self._resumed_processes[key] = process
+            if title_key is not None:
+                self._pending_title_launches.discard(title_key)
+                if process is not None:
+                    self._named_processes[title_key] = process
+            if process is not None:
+                self._terminal_processes.append(process)
+                self._terminal_processes = [item for item in self._terminal_processes
+                                            if item.poll() is None or item is process][-32:]
+        self._publish_notice(notice, notice_token)
+        self._checked = float("-inf")
+
+    @_synchronized_adapter_call
+    def invoke_form(self, action_id: str, values) -> Result:
+        if action_id != NEW_SESSION_ACTION:
+            return Result(False, "Unknown Hermes form action.")
+        parsed, error = self._validate_new_session_values(values)
+        if parsed is None:
+            return Result(False, _message(error))
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable; session was not launched.")
+        terminal_info = self._resolve_terminal_info()
+        if terminal_info is None:
+            return Result(False, "No supported terminal is available; session was not launched.")
+        terminal, kind = terminal_info
+        profile = parsed["profile"]
+        command = [binary, "-p", profile, "chat"]
+        if parsed["model_pair"] is not None:
+            provider, model = parsed["model_pair"]
+            command.extend(["-m", model, "--provider", provider])
+        if parsed["session_name"]:
+            command.extend(["-c", parsed["session_name"], "--create-if-missing"])
+        title = _clean_text(f"Hermes — {parsed['project_name']}", 80) or "Hermes"
+        try:
+            argv = self._terminal_argv(terminal, kind, parsed["workdir"], title, command)
+        except ValueError:
+            return Result(False, "Terminal launch is unavailable.")
+        pending = "Opening Hermes in a new terminal..."
+        if parsed["profile_is_current"]:
+            success = (f"Terminal launched using existing profile {profile}. "
+                       "Session startup is not verified.")
+        else:
+            success = (f"Terminal launched using different profile {profile}; persistent "
+                       "default profile unchanged. Session startup is not verified.")
+        title_check = ((profile, parsed["session_name"])
+                       if parsed["session_name"] else None)
+        title_key = title_check
+        if title_key is not None:
+            with self._launch_lock:
+                if title_key in self._pending_title_launches:
+                    return Result(False, "A launch with this session name is already in progress.")
+                process = self._named_processes.get(title_key)
+                if process is not None:
+                    if process.poll() is None:
+                        return Result(False, "A terminal launch with this session name is already "
+                                             "running or open.")
+                    self._named_processes.pop(title_key, None)
+                self._pending_title_launches.add(title_key)
+        if not self._start_terminal_launch(None, argv, parsed["workdir"], pending,
+                                           _message(success), title_check=title_check,
+                                           title_key=title_key):
+            with self._launch_lock:
+                if title_key is not None:
+                    self._pending_title_launches.discard(title_key)
+            return Result(False, "Terminal launch could not be started.")
+        return Result(True, pending)
+
+    def _resume_session_inventory(self) -> ChoiceInventory:
+        if self._resolve_terminal_info() is None:
+            return ChoiceInventory((), False, False)
+        with self._sessions_lock:
+            if not self._sessions_loaded or not self._sessions_available:
+                return ChoiceInventory((), False, False)
+            loading = self._sessions_loading
+            catalog = tuple(self._sessions_catalog)
+            total = self._sessions_total
+            truncated_rows = self._sessions_truncated
+            cached_state = self._sessions_active_state
+            cached_active_ids = set(self._sessions_active_ids)
+        if cached_state != "ok":
+            return ChoiceInventory((), False, False)
+        active_state, active_map = _read_active_sessions(self._home())
+        if active_state != "ok":
+            return ChoiceInventory((), False, False)
+        active_ids = cached_active_ids | set(active_map)
+        choices = []
+        for row in catalog[:MAX_SESSION_CHOICES]:
+            state = self._session_row_state(row, active_state, active_ids)
+            if state not in {"Inactive", "Completed"} or row.get("id") in active_ids:
+                continue
+            profile = row.get("profile") or "Unavailable"
+            model = row.get("model") or "Unavailable"
+            label = _clean_text(
+                f"ref {row['ref']} · {profile} · {model} · {state}", 80) or f"ref {row['ref']}"
+            group = _clean_text(f"{profile} · {state}", 40) or state
+            started = _format_epoch_local(row["started"]) or "Unavailable"
+            last = (_format_epoch_local(row["last_activity"])
+                    if row["last_activity"] is not None else "Unavailable")
+            detail = _clean_text(
+                f"Profile {profile} · project {row.get('project', 'Unavailable')} · "
+                f"started {started} · last activity {last}. Resumes via hermes chat "
+                "--resume in a new terminal; startup is not verified.", 200) or ""
+            choices.append(Choice(row["ref"], label, detail, group))
+        complete = not (loading or truncated_rows or len(catalog) > MAX_SESSION_CHOICES
+                        or total > len(catalog))
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _resume_session_choices(self) -> tuple[Choice, ...]:
+        return self._resume_session_inventory().choices
+
+    def _invoke_resume_session(self, choice_id: str) -> Result:
+        if not isinstance(choice_id, str) or not SESSION_REF_PATTERN.fullmatch(choice_id):
+            return Result(False, "Invalid session selection.")
+        with self._sessions_lock:
+            if not self._sessions_loaded:
+                return Result(False, "Sessions are still loading; try again.")
+            if not self._sessions_available:
+                return Result(False, "Session data is unavailable.")
+            if self._sessions_active_state != "ok":
+                return Result(False, "Active session status is unavailable; refusing to risk "
+                                     "duplicate attachment.")
+            row = next((item for item in self._sessions_catalog
+                        if item["ref"] == choice_id), None)
+            active_ids = set(self._sessions_active_ids)
+        if row is None:
+            return Result(False, "Session is no longer in the recent list.")
+        if row.get("id") in active_ids:
+            return Result(False, "Session is currently active; duplicate attachment was refused.")
+        state = self._session_row_state(row, "ok", active_ids)
+        if state not in {"Inactive", "Completed"}:
+            return Result(False, "Only historical inactive or completed sessions can be resumed.")
+        fresh_state, fresh_active = _read_active_sessions(self._home())
+        if fresh_state != "ok":
+            return Result(False, "Active session status is unavailable; refusing to risk "
+                                 "duplicate attachment.")
+        if row.get("id") in fresh_active:
+            return Result(False, "Session became active; duplicate attachment was refused.")
+        if self._resume_launch_busy(row.get("id", "")):
+            return Result(False, "A terminal launch for this session is already running or open.")
+        profile = row.get("profile")
+        profiles = _read_profiles_store(self._home())
+        if (not isinstance(profile, str) or not profiles.get("available")
+                or profile not in {item["name"] for item in profiles.get("profiles", ())}):
+            return Result(False, "Session profile is unavailable; nothing was launched.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable; nothing was launched.")
+        terminal_info = self._resolve_terminal_info()
+        if terminal_info is None:
+            return Result(False, "No supported terminal is available; nothing was launched.")
+        terminal, kind = terminal_info
+        command = [binary, "-p", profile, "chat", "--resume", row["id"]]
+        title = _clean_text(f"Hermes — resume {choice_id}", 80) or "Hermes"
+        recorded_cwd = row.get("cwd")
+        workdir_path = None
+        recorded_usable = False
+        if isinstance(recorded_cwd, str) and recorded_cwd.startswith("/"):
+            try:
+                candidate = Path(recorded_cwd)
+                if candidate.is_dir() and os.access(candidate, os.R_OK | os.X_OK):
+                    workdir_path = candidate
+                    recorded_usable = True
+            except (OSError, ValueError):
+                workdir_path = None
+        if workdir_path is None:
+            workdir_path = Path.home()
+            if not workdir_path.is_dir():
+                workdir_path = self._home().parent
+        try:
+            workdir = str(workdir_path.resolve())
+            argv = self._terminal_argv(terminal, kind, workdir, title, command)
+        except (OSError, ValueError):
+            return Result(False, "Terminal launch is unavailable.")
+        with self._launch_lock:
+            if (row["id"] in self._pending_resumes
+                    or (row["id"] in self._resumed_processes
+                        and self._resumed_processes[row["id"]].poll() is None)):
+                return Result(False, "A terminal launch for this session is already running or open.")
+            self._pending_resumes.add(row["id"])
+        pending = "Opening session in a new terminal..."
+        if recorded_usable:
+            cwd_note = "Recorded working directory used."
+        elif recorded_cwd:
+            cwd_note = "Recorded directory unavailable; opened home directory."
+        else:
+            cwd_note = "No recorded directory; opened home directory."
+        success = _message(
+            f"Terminal launched to resume ref {choice_id} in profile {profile}; "
+            f"session startup is not verified. {cwd_note}")
+        if not self._start_terminal_launch(row["id"], argv, workdir, pending, success):
+            with self._launch_lock:
+                self._pending_resumes.discard(row["id"])
+            return Result(False, "Terminal launch could not be started.")
+        with self._sessions_lock:
+            self._selected_session_id = row["id"]
+            self._sessions_selected_row = row
+        self._checked = float("-inf")
+        return Result(True, pending)
 
     # ── background scheduled-jobs polling (read-only local cron store) ──
 
@@ -3211,6 +4252,294 @@ class HermesAdapter:
         if any(job["status"] == "Enabled" for job in jobs):
             available.add(RUN_JOB_ACTION)
         return available
+
+    # ── skills, tools and MCP resource caches (background workers) ───────
+
+    def _resource_profile(self) -> str:
+        return _owning_profile_name(self._home())
+
+    def _current_hermes_profile(self) -> str | None:
+        try:
+            _root, current = _profiles_root_and_current(self._home())
+            return current if isinstance(current, str) and current else None
+        except Exception:
+            return None
+
+    def _resource_profile_context(self) -> tuple[str, str | None]:
+        """Return (target profile for this HERMES_HOME, Hermes sticky current profile)."""
+        return self._resource_profile(), self._current_hermes_profile()
+
+    def _resource_notice_profile(self, profile: str, current: str | None = None) -> str:
+        label = f"profile {profile}"
+        if isinstance(current, str) and current and current != profile:
+            label += f" (Hermes current profile {current})"
+        return label
+
+    def _resource_target_note(self, profile: str, current: str | None) -> str:
+        return f" · target {_res.profile_scope_text(profile, current)}"
+
+    @staticmethod
+    def _unavailable_resource_values(state_ids) -> dict[str, str]:
+        return {key: "Unavailable" for key in state_ids}
+
+    def _apply_skills_state(self, state: dict) -> None:
+        with self._skills_lock:
+            self._skills_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                   for key in SKILLS_STATE_IDS}
+            self._skills_catalog = tuple(state.get("rows", ()))
+            self._skills_available = bool(state.get("available"))
+            self._skills_truncated = bool(state.get("truncated"))
+            self._skills_disabled_state = str(state.get("disabled_state", "unavailable"))
+            self._skills_loaded = True
+            self._skills_loading = False
+            self._skills_checked = time.monotonic()
+
+    def _apply_tools_state(self, state: dict) -> None:
+        with self._tools_lock:
+            self._tools_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                  for key in TOOLS_STATE_IDS}
+            self._tools_catalog = tuple(state.get("rows", ()))
+            self._tools_available = bool(state.get("available"))
+            self._tools_truncated = bool(state.get("truncated"))
+            self._tools_loaded = True
+            self._tools_loading = False
+            self._tools_checked = time.monotonic()
+
+    def _apply_mcp_state(self, state: dict) -> None:
+        with self._mcp_lock:
+            self._mcp_values = {key: state.get("values", {}).get(key, "Unavailable")
+                                for key in MCP_STATE_IDS}
+            self._mcp_catalog = tuple(state.get("rows", ()))
+            self._mcp_available = bool(state.get("available"))
+            self._mcp_truncated = bool(state.get("truncated"))
+            self._mcp_loaded = True
+            self._mcp_loading = False
+            self._mcp_checked = time.monotonic()
+
+    def _skills_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(SKILLS_STATE_IDS)
+        with self._skills_lock:
+            if not self._skills_loaded:
+                state = "Loading..." if self._skills_loading else "Not loaded"
+                return {key: state for key in SKILLS_STATE_IDS}
+            values = {key: self._skills_values.get(key, "Unavailable")
+                      for key in SKILLS_STATE_IDS}
+            catalog = self._skills_catalog
+            selected = self._selected_skill_name
+        values.update(_res.skill_selection_values(catalog, selected))
+        return values
+
+    def _tools_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(TOOLS_STATE_IDS)
+        with self._tools_lock:
+            if not self._tools_loaded:
+                state = "Loading..." if self._tools_loading else "Not loaded"
+                return {key: state for key in TOOLS_STATE_IDS}
+            values = {key: self._tools_values.get(key, "Unavailable")
+                      for key in TOOLS_STATE_IDS}
+            catalog = self._tools_catalog
+            selected = self._selected_tool_name
+        values.update(_res.tool_selection_values(catalog, selected,
+                                                 values.get("hermes_tools_scope", "Unavailable")))
+        return values
+
+    def _mcp_display_values(self, home_private: bool) -> dict[str, str]:
+        if not home_private:
+            return self._unavailable_resource_values(MCP_STATE_IDS)
+        with self._mcp_lock:
+            if not self._mcp_loaded:
+                state = "Loading..." if self._mcp_loading else "Not loaded"
+                return {key: state for key in MCP_STATE_IDS}
+            values = {key: self._mcp_values.get(key, "Unavailable")
+                      for key in MCP_STATE_IDS}
+            catalog = self._mcp_catalog
+            selected = self._selected_mcp_name
+        values.update(_res.mcp_selection_values(catalog, selected,
+                                                values.get("hermes_mcp_scope", "Unavailable")))
+        return values
+
+    def _start_skills_refresh(self, *, force: bool = False, announce: bool = False,
+                              pending_message: str | None = None) -> bool:
+        with self._skills_lock:
+            if self._skills_loading:
+                return False
+            now = time.monotonic()
+            if not force and self._skills_loaded and now - self._skills_checked < self.skills_ttl:
+                return False
+            self._skills_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._skills_worker, args=(token,),
+                                      name="menumenu-hermes-skills", daemon=True)
+            self._skills_thread = thread
+        thread.start()
+        return True
+
+    def _skills_worker(self, notice_token: int | None = None) -> None:
+        try:
+            state = _res.scan_skills(self._home(), self._resource_profile(), self._current_hermes_profile())
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(SKILLS_STATE_IDS)}
+        self._apply_skills_state(state)
+        if notice_token is not None:
+            self._publish_notice("Skills refreshed." if state.get("available")
+                                 else "Skills unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _load_tools_state(self, binary: str, profile: str | None = None) -> dict:
+        profile = profile or self._resource_profile()
+        current_profile = self._current_hermes_profile()
+        try:
+            code, stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "tools", "list", "--platform", "cli"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        if code != 0:
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        text = stdout.decode("utf-8", "replace")
+        return _res.parse_tools_output(text, profile, current_profile)
+
+    def _start_tools_refresh(self, now: float, binary: str, *, force: bool = False,
+                             announce: bool = False, pending_message: str | None = None) -> bool:
+        with self._tools_lock:
+            if self._tools_loading:
+                return False
+            if not force and self._tools_loaded and now - self._tools_checked < self.tools_ttl:
+                return False
+            self._tools_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._tools_worker, args=(binary, token),
+                                      name="menumenu-hermes-tools", daemon=True)
+            self._tools_thread = thread
+        thread.start()
+        return True
+
+    def _tools_worker(self, binary: str, notice_token: int | None = None) -> None:
+        try:
+            state = self._load_tools_state(binary)
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(TOOLS_STATE_IDS)}
+        self._apply_tools_state(state)
+        if notice_token is not None:
+            self._publish_notice("Tools refreshed." if state.get("available")
+                                 else "Tools unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _load_mcp_state(self, binary: str, profile: str | None = None) -> dict:
+        profile = profile or self._resource_profile()
+        current_profile = self._current_hermes_profile()
+        try:
+            code, stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "mcp", "list", "--json"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        if code != 0:
+            return {"available": False, "rows": (),
+                    "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        state = _res.parse_mcp_list(stdout.decode("utf-8", "replace"), profile, current_profile)
+        if not state.get("available") or not state.get("rows"):
+            return state
+        rows = []
+        for item in state["rows"]:
+            row = dict(item)
+            try:
+                code2, stdout2, _stderr2 = self._run_bounded(
+                    [binary, "-p", profile, "mcp", "get", row["name"], "--json"],
+                    self.resource_command_timeout, self.output_limit)
+                row["tools"] = (_res.parse_mcp_tools(stdout2.decode("utf-8", "replace"))
+                                if code2 == 0 else "Unavailable")
+            except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+                row["tools"] = "Unavailable"
+            rows.append(row)
+        state = dict(state)
+        state["rows"] = tuple(rows)
+        return state
+
+    def _start_mcp_refresh(self, now: float, binary: str, *, force: bool = False,
+                           announce: bool = False, pending_message: str | None = None) -> bool:
+        with self._mcp_lock:
+            if self._mcp_loading:
+                return False
+            if not force and self._mcp_loaded and now - self._mcp_checked < self.mcp_ttl:
+                return False
+            self._mcp_loading = True
+            token = self._begin_notice(pending_message) if announce else None
+            thread = threading.Thread(target=self._mcp_worker, args=(binary, token),
+                                      name="menumenu-hermes-mcp", daemon=True)
+            self._mcp_thread = thread
+        thread.start()
+        return True
+
+    def _mcp_worker(self, binary: str, notice_token: int | None = None) -> None:
+        try:
+            state = self._load_mcp_state(binary)
+        except Exception:
+            state = {"available": False, "rows": (),
+                     "values": self._unavailable_resource_values(MCP_STATE_IDS)}
+        self._apply_mcp_state(state)
+        if notice_token is not None:
+            self._publish_notice("MCP servers refreshed." if state.get("available")
+                                 else "MCP servers unavailable.", notice_token)
+        self._checked = float("-inf")
+
+    def _available_skill_actions(self) -> set[str]:
+        with self._skills_lock:
+            if self._resource_action_running or not self._skills_loaded \
+                    or not self._skills_available:
+                return set()
+            rows = self._skills_catalog
+        available = set()
+        if any(row["status"] == "Disabled" and not row["essential"] for row in rows):
+            available.add(ENABLE_SKILL_ACTION)
+        if any(row["status"] == "Enabled" and not row["essential"] for row in rows):
+            available.add(DISABLE_SKILL_ACTION)
+        return available
+
+    def _available_tool_actions(self) -> set[str]:
+        with self._tools_lock:
+            if self._resource_action_running or not self._tools_loaded \
+                    or not self._tools_available:
+                return set()
+            rows = self._tools_catalog
+        available = set()
+        if any(row["status"] == "Disabled" for row in rows):
+            available.add(ENABLE_TOOL_ACTION)
+        if any(row["status"] == "Enabled" for row in rows):
+            available.add(DISABLE_TOOL_ACTION)
+        return available
+
+    def _available_mcp_actions(self) -> set[str]:
+        with self._mcp_lock:
+            if self._resource_action_running or not self._mcp_loaded \
+                    or not self._mcp_available:
+                return set()
+            rows = self._mcp_catalog
+        available = set()
+        if any(not row["enabled"] for row in rows):
+            available.add(ENABLE_MCP_ACTION)
+        if any(row["enabled"] for row in rows):
+            available.add(DISABLE_MCP_ACTION)
+        return available
+
+    def _resource_actions_enabled(self, binary: str | None, home_private: bool) -> set[str]:
+        enabled: set[str] = set()
+        if not home_private:
+            return enabled
+        enabled.update((SKILLS_ACTION, SELECT_SKILL_ACTION))
+        if binary is not None:
+            enabled.update((TOOLS_ACTION, SELECT_TOOL_ACTION, MCP_ACTION, SELECT_MCP_ACTION))
+            enabled.update(self._available_skill_actions())
+            enabled.update(self._available_tool_actions())
+            enabled.update(self._available_mcp_actions())
+        return enabled
 
     # ── allowlisted CLI probes ───────────────────────────────────────────
 
@@ -3374,13 +4703,14 @@ class HermesAdapter:
     def _model_worker(self, binary: str, notice_token: int | None = None) -> None:
         results = {}
         results_lock = threading.Lock()
+        profile = self._resource_profile()
         with self._model_lock:
             start_generation = self._model_generation
 
         def probe(key: str, argv: tuple[str, ...]) -> None:
             try:
-                outcome = self._run_bounded([binary, *argv], self.model_command_timeout,
-                                            self.output_limit)
+                outcome = self._run_bounded([binary, "-p", profile, *argv],
+                                            self.model_command_timeout, self.output_limit)
             except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
                 outcome = None
             with results_lock:
@@ -3392,8 +4722,10 @@ class HermesAdapter:
             for key, argv in MODEL_PROBES:
                 thread = threading.Thread(target=probe, args=(key, argv), daemon=True,
                                           name=f"menumenu-hermes-model-{key}")
-                thread.start()
                 threads.append(thread)
+            self._model_probe_threads = tuple(threads)
+            for thread in threads:
+                thread.start()
             deadline = time.monotonic() + self.model_command_timeout + 0.5
             for thread in threads:
                 remaining = deadline - time.monotonic()
@@ -3456,28 +4788,35 @@ class HermesAdapter:
                     return value
         return "Unavailable"
 
-    def _read_inventory_json(self, relative: str):
+    def _inventory_json_state(self, relative: str):
         home = self._home()
         if not private_path(home, stat.S_ISDIR):
-            return None
+            return False, None
         path = home / relative
         try:
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_size > MAX_INVENTORY_FILE_BYTES):
-                return None
+                return False, None
             with path.open("rb") as stream:
                 raw = stream.read(MAX_INVENTORY_FILE_BYTES + 1)
         except OSError:
-            return None
+            return False, None
         if len(raw) > MAX_INVENTORY_FILE_BYTES:
-            return None
+            return False, None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return True, json.loads(raw.decode("utf-8"))
         except (UnicodeError, ValueError, RecursionError):
-            return None
+            return False, None
 
-    def _inventory_choices(self) -> tuple[Choice, ...]:
+    def _read_inventory_json(self, relative: str):
+        return self._inventory_json_state(relative)[1]
+
+    def _inventory_inventory(self) -> ChoiceInventory:
+        with self._model_lock:
+            model_loading = self._model_loading
+            model_loaded = self._model_loaded
+            model_values = dict(self._model_values)
         current_default, current_provider = self._cached_config_pair()
         current_text = (f"Current default: {current_default} ({current_provider or 'unknown'})"
                         if current_default else "Current default: not loaded")
@@ -3485,10 +4824,11 @@ class HermesAdapter:
                   f"Live session: {self._cached_live_model()}. Running sessions are not changed.")
         choices = []
         seen = set()
+        truncated = False
+        malformed = False
 
         def add(provider, model):
-            if len(choices) >= MAX_INVENTORY_CHOICES:
-                return
+            nonlocal truncated
             prov = _safe_token(provider, 80)
             mod = _safe_token(model, 160)
             if prov is None or mod is None:
@@ -3496,45 +4836,77 @@ class HermesAdapter:
             choice_id = _choice_id(prov, mod)
             if choice_id in seen:
                 return
+            if len(choices) >= MAX_INVENTORY_CHOICES:
+                truncated = True
+                return
             seen.add(choice_id)
             choices.append(Choice(choice_id, mod, detail, prov))
 
-        catalog = self._read_inventory_json("cache/model_catalog.json")
-        if isinstance(catalog, dict) and isinstance(catalog.get("providers"), dict):
-            for provider, block in catalog["providers"].items():
-                if not isinstance(block, dict):
-                    continue
-                models = block.get("models")
-                if not isinstance(models, list):
-                    continue
-                for item in models:
-                    if isinstance(item, dict):
-                        add(provider, item.get("id"))
-                    elif isinstance(item, str):
-                        add(provider, item)
-        cache = self._read_inventory_json("provider_models_cache.json")
-        if isinstance(cache, dict):
+        catalog_ok, catalog = self._inventory_json_state("cache/model_catalog.json")
+        if catalog_ok and isinstance(catalog, dict):
+            providers = catalog.get("providers", {})
+            if isinstance(providers, dict):
+                for provider, block in providers.items():
+                    if not isinstance(block, dict):
+                        malformed = True
+                        continue
+                    models = block.get("models")
+                    if models is not None and not isinstance(models, list):
+                        malformed = True
+                        continue
+                    for item in models or ():
+                        if isinstance(item, dict):
+                            if not isinstance(item.get("id"), str):
+                                malformed = True
+                            add(provider, item.get("id"))
+                        elif isinstance(item, str):
+                            add(provider, item)
+                        else:
+                            malformed = True
+            elif "providers" in catalog:
+                malformed = True
+        cache_ok, cache = self._inventory_json_state("provider_models_cache.json")
+        if cache_ok and isinstance(cache, dict):
             for provider, block in cache.items():
                 if not isinstance(block, dict):
+                    malformed = True
                     continue
                 models = block.get("models")
-                if not isinstance(models, list):
+                if models is not None and not isinstance(models, list):
+                    malformed = True
                     continue
-                for item in models:
+                for item in models or ():
                     if isinstance(item, dict):
+                        if not isinstance(item.get("id"), str):
+                            malformed = True
                         add(provider, item.get("id"))
                     elif isinstance(item, str):
                         add(provider, item)
+                    else:
+                        malformed = True
         add(current_provider, current_default)
-        return tuple(choices)
+        default_value = model_values.get("hermes_default_model")
+        provider_value = model_values.get("hermes_provider")
+        config_ready = (model_loaded and not model_loading
+                        and default_value not in (None, "Unavailable", "Loading...", "Not loaded")
+                        and provider_value not in (None, "Unavailable", "Loading...", "Not loaded"))
+        files_ready = (catalog_ok and isinstance(catalog, dict)
+                       and cache_ok and isinstance(cache, dict))
+        available = bool(config_ready and files_ready and not malformed)
+        return ChoiceInventory(tuple(choices), available, available and not truncated)
 
-    def _job_choices(self, action_id: str) -> tuple[Choice, ...]:
+    def _inventory_choices(self) -> tuple[Choice, ...]:
+        return self._inventory_inventory().choices
+
+    def _job_inventory(self, action_id: str) -> ChoiceInventory:
         with self._jobs_lock:
             if self._job_action_running or not self._jobs_loaded or not self._jobs_available:
-                return ()
+                return ChoiceInventory((), False, False)
+            loading = self._jobs_loading
             jobs = self._jobs_catalog
             total_jobs = self._jobs_total
             truncated_jobs = self._jobs_truncated
+            invalid_jobs = self._jobs_invalid
         eligible = [job for job in jobs
                     if self._job_action_eligible(action_id, job["status"])]
         choices = []
@@ -3556,12 +4928,478 @@ class HermesAdapter:
                 f"records beyond limit {MAX_JOB_RECORDS} were not inspected; use Hermes CLI "
                 f"or reduce the inventory. Total stored jobs: {total_jobs}.", 200) or ""
             choices.append(Choice("__truncated__", label, detail, ""))
-        return tuple(choices)
+        complete = not (loading or remaining > 0 or truncated_jobs > 0 or invalid_jobs > 0)
+        return ChoiceInventory(tuple(choices), not loading, complete)
+
+    def _job_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._job_inventory(action_id).choices
+
+    def _apply_skill_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile, current_profile = self._resource_profile_context()
+        profile_note = self._resource_notice_profile(profile, current_profile)
+        verb = "enable" if action_id == ENABLE_SKILL_ACTION else "disable"
+        state = _res.scan_skills(self._home(), profile, current_profile)
+        if not state.get("available") or state.get("disabled_state") != "ok":
+            return _message("Skill change failed: skills or current disabled list could not be "
+                            "revalidated; no action was taken.")
+        row = next((item for item in state["rows"] if item["id"] == choice_id), None)
+        if row is None:
+            return _message("Skill change failed: selected skill is no longer installed; no "
+                            "action was taken.")
+        if action_id == DISABLE_SKILL_ACTION and row["essential"]:
+            return _message("Skill change refused: essential skills cannot be disabled.")
+        if action_id == ENABLE_SKILL_ACTION and row["status"] == "Enabled":
+            self._apply_skills_state(state)
+            return _message(f"Skill {row['name']} is already enabled for {profile_note}.")
+        if action_id == DISABLE_SKILL_ACTION and row["status"] == "Disabled":
+            self._apply_skills_state(state)
+            return _message(f"Skill {row['name']} is already disabled for {profile_note}.")
+        if action_id == ENABLE_SKILL_ACTION and row["status"] != "Disabled":
+            return _message("Skill change failed: current skill state could not be verified; no "
+                            "action was taken.")
+        if action_id == DISABLE_SKILL_ACTION and row["status"] != "Enabled":
+            return _message("Skill change failed: current skill state could not be verified; no "
+                            "action was taken.")
+        current = set(state["disabled_names"])
+        # Re-read the authoritative disabled list immediately before writing so a
+        # concurrent edit is refused instead of being overwritten.
+        pre_state, pre_names = _res.read_disabled_skills(self._home())
+        if pre_state != "ok":
+            return _message(f"Skill {verb} failed: the disabled list could not be revalidated "
+                            "immediately before writing; no action was taken.")
+        if pre_names != current:
+            return _message(f"Skill {verb} conflict: skills.disabled changed while preparing "
+                            "the change; no action was taken. Refresh Skills and retry.")
+        if action_id == DISABLE_SKILL_ACTION:
+            updated = current | {row["id"]}
+        else:
+            if row["id"] != row["name"] and row["name"] in current:
+                return _message("Skill change refused: this skill shares its declared name with "
+                                "another installed skill; enable it in the native Hermes skill "
+                                "configuration to avoid changing both.")
+            updated = current - {row["id"], row["name"]}
+        expected = sorted(updated)
+        value = json.dumps(expected, separators=(",", ":"))
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "config", "set", "skills.disabled", value],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        read_state, read_names = _res.read_disabled_skills(self._home())
+        if read_state == "ok" and read_names == updated:
+            try:
+                self._apply_skills_state(
+                    _res.scan_skills(self._home(), profile, current_profile))
+            except Exception:
+                pass
+            verb_past = "enabled" if action_id == ENABLE_SKILL_ACTION else "disabled"
+            extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+            return _message(f"Skill {row['name']} {verb_past} for {profile_note} and verified "
+                            f"(global skills.disabled scope; all unrelated entries preserved). "
+                            f"Running sessions were not changed.{extra}")
+        if read_state == "ok" and read_names == current:
+            return _message(f"Skill {verb} failed: the change could not be verified; Hermes CLI "
+                            "returned without changing the saved disabled list; check Hermes "
+                            "config.yaml skills.disabled manually.")
+        if read_state == "ok":
+            return _message(f"Skill {verb} conflict: the change could not be verified because the "
+                            "saved disabled list does not match the expected resulting set "
+                            "(concurrent edit or incomplete write); no retry was attempted. "
+                            "Refresh Skills and check Hermes config.yaml skills.disabled manually.")
+        return _message(f"Skill {verb} failed: the change could not be verified; the saved disabled "
+                        "list could not be read back; check Hermes config.yaml skills.disabled "
+                        "manually.")
+
+    def _apply_tool_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile, current_profile = self._resource_profile_context()
+        profile_note = self._resource_notice_profile(profile, current_profile)
+        verb = "enable" if action_id == ENABLE_TOOL_ACTION else "disable"
+        wanted = "Enabled" if action_id == ENABLE_TOOL_ACTION else "Disabled"
+        fresh = self._load_tools_state(binary, profile)
+        if not fresh.get("available"):
+            return _message("Toolset change failed: tools could not be revalidated; no action "
+                            "was taken.")
+        row = next((item for item in fresh["rows"] if item["name"] == choice_id), None)
+        if row is None:
+            return _message("Toolset change failed: selected toolset is no longer listed; no "
+                            "action was taken.")
+        if row["status"] == wanted:
+            self._apply_tools_state(fresh)
+            return _message(f"Toolset {row['name']} is already {wanted.lower()} for "
+                            f"{profile_note} (CLI platform).")
+        if row["status"] != ("Enabled" if action_id == DISABLE_TOOL_ACTION else "Disabled"):
+            return _message("Toolset change failed: current toolset state is not eligible; no "
+                            "action was taken.")
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "tools", verb, row["name"], "--platform", "cli"],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        post = self._load_tools_state(binary, profile)
+        post_row = next((item for item in post.get("rows", ())
+                         if item["name"] == row["name"]), None) if post.get("available") else None
+        if post_row is None or post_row["status"] != wanted:
+            return _message(f"Toolset {verb} failed: the change could not be verified; check "
+                            "Hermes tools configuration manually.")
+        self._apply_tools_state(post)
+        extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+        return _message(f"Toolset {row['name']} {wanted.lower()} for {profile_note} (CLI "
+                        f"platform) and verified. Running sessions were not changed.{extra}")
+
+    def _apply_mcp_toggle(self, binary: str, action_id: str, choice_id: str) -> str:
+        profile, current_profile = self._resource_profile_context()
+        profile_note = self._resource_notice_profile(profile, current_profile)
+        verb = "enable" if action_id == ENABLE_MCP_ACTION else "disable"
+        wanted = True if action_id == ENABLE_MCP_ACTION else False
+        fresh = self._load_mcp_state(binary, profile)
+        if not fresh.get("available"):
+            return _message("MCP server change failed: server list could not be revalidated; "
+                            "no action was taken.")
+        row = next((item for item in fresh["rows"] if item["name"] == choice_id), None)
+        if row is None:
+            return _message("MCP server change failed: selected server is no longer configured; "
+                            "no action was taken.")
+        if row["enabled"] == wanted:
+            self._apply_mcp_state(fresh)
+            return _message(f"MCP server {row['name']} is already {verb}d for {profile_note}.")
+        if row["enabled"] != (not wanted):
+            return _message("MCP server change failed: current configured state is not eligible; "
+                            "no action was taken.")
+        try:
+            code, _stdout, _stderr = self._run_bounded(
+                [binary, "-p", profile, "mcp", verb, row["name"]],
+                self.resource_command_timeout, self.output_limit)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            code = None
+        post = self._load_mcp_state(binary, profile)
+        post_row = next((item for item in post.get("rows", ())
+                         if item["name"] == row["name"]), None) if post.get("available") else None
+        if post_row is None or post_row["enabled"] != wanted:
+            return _message(f"MCP server {verb} failed: the change could not be verified; check "
+                            "Hermes mcp_servers configuration manually.")
+        with self._mcp_lock:
+            previous = {item["name"]: item.get("tools", "Unavailable")
+                        for item in self._mcp_catalog}
+        rows = []
+        for item in post["rows"]:
+            row_copy = dict(item)
+            if previous.get(row_copy["name"]) not in (None, "Unavailable"):
+                row_copy["tools"] = previous[row_copy["name"]]
+            rows.append(row_copy)
+        post = dict(post)
+        post["rows"] = tuple(rows)
+        self._apply_mcp_state(post)
+        extra = " Hermes CLI reported an error." if code not in (0, None) else ""
+        return _message(f"MCP server {row['name']} {verb}d for {profile_note} and verified. "
+                        "Configuration only: no server was started or stopped and running "
+                        f"sessions were not changed.{extra}")
+
+    def _resource_action_worker(self, binary: str, action_id: str, choice_id: str,
+                                notice_token: int | None = None) -> None:
+        notice = None
+        try:
+            if action_id in SKILL_TOGGLE_ACTIONS:
+                notice = self._apply_skill_toggle(binary, action_id, choice_id)
+            elif action_id in TOOL_TOGGLE_ACTIONS:
+                notice = self._apply_tool_toggle(binary, action_id, choice_id)
+            elif action_id in MCP_TOGGLE_ACTIONS:
+                notice = self._apply_mcp_toggle(binary, action_id, choice_id)
+        except Exception:
+            notice = _message("Resource change failed unexpectedly; state could not be verified.")
+        finally:
+            with self._resource_action_lock:
+                self._resource_action_running = False
+            if notice is None:
+                notice = _message("Resource change failed unexpectedly; state could not be verified.")
+            self._publish_notice(notice, notice_token)
+            self._checked = float("-inf")
+
+    def _skill_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
+        with self._skills_lock:
+            if not self._skills_loaded or not self._skills_available:
+                return ChoiceInventory((), False, False)
+            loading = self._skills_loading
+            rows = list(self._skills_catalog)
+            truncated = self._skills_truncated
+            disabled_state = self._skills_disabled_state
+        if action_id == ENABLE_SKILL_ACTION:
+            rows = [row for row in rows if row["status"] == "Disabled" and not row["essential"]]
+        elif action_id == DISABLE_SKILL_ACTION:
+            rows = [row for row in rows if row["status"] == "Enabled" and not row["essential"]]
+        target = self._resource_target_note(*self._resource_profile_context())
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.skill_choice(row)
+            label = row["name"]
+            if identifier != row["name"]:
+                label = f"{row['name']} ({identifier})"
+            choices.append(Choice(identifier, _clean_text(label, 80) or row["name"],
+                                  _clean_text(detail + target, 240) or "", group))
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = (available and not truncated and not truncated_choices
+                    and disabled_state == "ok")
+        return ChoiceInventory(tuple(choices), available, complete)
+
+    def _skill_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._skill_inventory(action_id).choices
+
+    def _tool_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
+        with self._tools_lock:
+            if not self._tools_loaded or not self._tools_available:
+                return ChoiceInventory((), False, False)
+            loading = self._tools_loading
+            rows = list(self._tools_catalog)
+            truncated = self._tools_truncated
+        if action_id == ENABLE_TOOL_ACTION:
+            rows = [row for row in rows if row["status"] == "Disabled"]
+        elif action_id == DISABLE_TOOL_ACTION:
+            rows = [row for row in rows if row["status"] == "Enabled"]
+        target = self._resource_target_note(*self._resource_profile_context())
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.tool_choice(row)
+            choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
+                                  _clean_text(detail + target, 240) or "", group))
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = available and not truncated and not truncated_choices
+        return ChoiceInventory(tuple(choices), available, complete)
+
+    def _tool_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._tool_inventory(action_id).choices
+
+    def _mcp_inventory(self, action_id: str, *, resource_busy: bool | None = None) -> ChoiceInventory:
+        with self._mcp_lock:
+            if not self._mcp_loaded or not self._mcp_available:
+                return ChoiceInventory((), False, False)
+            loading = self._mcp_loading
+            rows = list(self._mcp_catalog)
+            truncated = self._mcp_truncated
+        if action_id == ENABLE_MCP_ACTION:
+            rows = [row for row in rows if not row["enabled"]]
+        elif action_id == DISABLE_MCP_ACTION:
+            rows = [row for row in rows if row["enabled"]]
+        target = self._resource_target_note(*self._resource_profile_context())
+        choices = []
+        for row in rows[:MAX_RESOURCE_CHOICES]:
+            identifier, detail, group = _res.mcp_choice(row)
+            choices.append(Choice(identifier, _clean_text(identifier, 80) or identifier,
+                                  _clean_text(detail + target, 240) or "", group))
+        truncated_choices = len(rows) > MAX_RESOURCE_CHOICES
+        if truncated_choices:
+            remaining = len(rows) - MAX_RESOURCE_CHOICES
+            choices.append(Choice("__truncated__",
+                                  f"{remaining} more not shown (limit {MAX_RESOURCE_CHOICES})",
+                                  "Narrow the search or refresh the list.", ""))
+        if resource_busy is None:
+            with self._resource_action_lock:
+                resource_busy = self._resource_action_running
+        available = not resource_busy and not loading
+        complete = available and not truncated and not truncated_choices
+        return ChoiceInventory(tuple(choices), available, complete)
+
+    def _mcp_choices(self, action_id: str) -> tuple[Choice, ...]:
+        return self._mcp_inventory(action_id).choices
+
+    @staticmethod
+    def _valid_resource_choice_id(action_id: str, choice_id: str) -> bool:
+        if not isinstance(choice_id, str) or not choice_id or len(choice_id) > 160:
+            return False
+        if any(not ch.isprintable() or ch.isspace() for ch in choice_id):
+            return False
+        if choice_id.startswith("-"):
+            return False
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return bool(_res._SKILL_NAME.fullmatch(choice_id))
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return bool(_res._TOOL_NAME.fullmatch(choice_id))
+        if action_id in MCP_CHOICE_ACTIONS:
+            return bool(_res._MCP_NAME.fullmatch(choice_id))
+        return False
+
+    def _invoke_resource_selection(self, action_id: str, choice_id: str) -> Result:
+        if not self._valid_resource_choice_id(action_id, choice_id):
+            return Result(False, "Invalid resource selection.")
+        if action_id == SELECT_SKILL_ACTION:
+            with self._skills_lock:
+                loaded, available = self._skills_loaded, self._skills_available
+                rows = self._skills_catalog
+            if not loaded:
+                return Result(False, "Skills are still loading; try again.")
+            if not available:
+                return Result(False, "Skills are unavailable.")
+            row = next((item for item in rows if item["id"] == choice_id), None)
+            if row is None:
+                return Result(False, "Skill was not found.")
+            with self._skills_lock:
+                self._selected_skill_name = choice_id
+            self._checked = float("-inf")
+            return Result(True, _message(f"Skill inspected: {row['name']}."))
+        if action_id == SELECT_TOOL_ACTION:
+            with self._tools_lock:
+                loaded, available = self._tools_loaded, self._tools_available
+                rows = self._tools_catalog
+            if not loaded:
+                return Result(False, "Tools are still loading; try again.")
+            if not available:
+                return Result(False, "Tools are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "Toolset was not found.")
+            with self._tools_lock:
+                self._selected_tool_name = choice_id
+            self._checked = float("-inf")
+            return Result(True, _message(f"Toolset inspected: {row['name']}."))
+        with self._mcp_lock:
+            loaded, available = self._mcp_loaded, self._mcp_available
+            rows = self._mcp_catalog
+        if not loaded:
+            return Result(False, "MCP servers are still loading; try again.")
+        if not available:
+            return Result(False, "MCP servers are unavailable.")
+        row = next((item for item in rows if item["name"] == choice_id), None)
+        if row is None:
+            return Result(False, "MCP server was not found.")
+        with self._mcp_lock:
+            self._selected_mcp_name = choice_id
+        self._checked = float("-inf")
+        return Result(True, _message(f"MCP server inspected: {row['name']}."))
+
+    def _invoke_resource_toggle(self, action_id: str, choice_id: str) -> Result:
+        if not self._valid_resource_choice_id(action_id, choice_id):
+            return Result(False, "Invalid resource selection.")
+        binary = self._resolve_binary()
+        if binary is None:
+            return Result(False, "Hermes CLI is unavailable.")
+        if not private_path(self._home(), stat.S_ISDIR):
+            return Result(False, "Hermes profile data is unavailable.")
+        if action_id in SKILL_TOGGLE_ACTIONS:
+            with self._skills_lock:
+                loaded, available = self._skills_loaded, self._skills_available
+                rows = self._skills_catalog
+            if not loaded:
+                return Result(False, "Skills are still loading; try again.")
+            if not available:
+                return Result(False, "Skills are unavailable.")
+            row = next((item for item in rows if item["id"] == choice_id), None)
+            if row is None:
+                return Result(False, "Skill was not found.")
+            if action_id == ENABLE_SKILL_ACTION:
+                if row["status"] != "Disabled":
+                    return Result(False, "Only disabled skills can be enabled.")
+            else:
+                if row["essential"]:
+                    return Result(False, "Essential skills cannot be disabled.")
+                if row["status"] != "Enabled":
+                    return Result(False, "Only enabled skills can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_SKILL_ACTION else "Disabling"
+        elif action_id in TOOL_TOGGLE_ACTIONS:
+            with self._tools_lock:
+                loaded, available = self._tools_loaded, self._tools_available
+                rows = self._tools_catalog
+            if not loaded:
+                return Result(False, "Tools are still loading; try again.")
+            if not available:
+                return Result(False, "Tools are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "Toolset was not found.")
+            if action_id == ENABLE_TOOL_ACTION and row["status"] != "Disabled":
+                return Result(False, "Only disabled toolsets can be enabled.")
+            if action_id == DISABLE_TOOL_ACTION and row["status"] != "Enabled":
+                return Result(False, "Only enabled toolsets can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_TOOL_ACTION else "Disabling"
+        else:
+            with self._mcp_lock:
+                loaded, available = self._mcp_loaded, self._mcp_available
+                rows = self._mcp_catalog
+            if not loaded:
+                return Result(False, "MCP servers are still loading; try again.")
+            if not available:
+                return Result(False, "MCP servers are unavailable.")
+            row = next((item for item in rows if item["name"] == choice_id), None)
+            if row is None:
+                return Result(False, "MCP server was not found.")
+            if action_id == ENABLE_MCP_ACTION and row["enabled"]:
+                return Result(False, "Only disabled MCP servers can be enabled.")
+            if action_id == DISABLE_MCP_ACTION and not row["enabled"]:
+                return Result(False, "Only enabled MCP servers can be disabled.")
+            target = row["name"]
+            verb_text = "Enabling" if action_id == ENABLE_MCP_ACTION else "Disabling"
+        with self._resource_action_lock:
+            if self._resource_action_running:
+                return Result(False, "A skill, tool or MCP change is already in progress.")
+            self._resource_action_running = True
+            pending = _message(f"{verb_text} {target} and verifying...")
+            token = self._begin_notice(pending)
+            thread = threading.Thread(
+                target=self._resource_action_worker,
+                args=(binary, action_id, choice_id, token),
+                name="menumenu-hermes-resource-action", daemon=True)
+            self._resource_action_thread = thread
+        try:
+            thread.start()
+        except Exception:
+            with self._resource_action_lock:
+                self._resource_action_running = False
+            self._publish_notice("Resource change failed to start; no action was taken.", token)
+            self._checked = float("-inf")
+            return Result(False, "Resource change could not be started.")
+        self._checked = float("-inf")
+        return Result(True, pending)
+
+    def choice_inventory(self, action_id: str) -> ChoiceInventory:
+        if action_id in JOB_CHOICE_ACTIONS:
+            return self._job_inventory(action_id)
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return self._skill_inventory(action_id)
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return self._tool_inventory(action_id)
+        if action_id in MCP_CHOICE_ACTIONS:
+            return self._mcp_inventory(action_id)
+        if action_id == RESUME_SESSION_ACTION:
+            return self._resume_session_inventory()
+        if action_id == SELECT_SESSION_ACTION:
+            return self._session_inventory()
+        if action_id in PROFILES_CHOICE_ACTIONS:
+            return self._profile_inventory()
+        if action_id not in MODEL_CHOICE_ACTIONS:
+            return ChoiceInventory((), False, False)
+        return self._inventory_inventory()
 
     def choices(self, action_id: str) -> tuple[Choice, ...]:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._job_choices(action_id)
-        if action_id in SESSIONS_CHOICE_ACTIONS:
+        if action_id in SKILLS_CHOICE_ACTIONS:
+            return self._skill_choices(action_id)
+        if action_id in TOOLS_CHOICE_ACTIONS:
+            return self._tool_choices(action_id)
+        if action_id in MCP_CHOICE_ACTIONS:
+            return self._mcp_choices(action_id)
+        if action_id == RESUME_SESSION_ACTION:
+            return self._resume_session_choices()
+        if action_id == SELECT_SESSION_ACTION:
             return self._session_choices()
         if action_id in PROFILES_CHOICE_ACTIONS:
             return self._profile_choices()
@@ -3569,28 +5407,32 @@ class HermesAdapter:
             return ()
         return self._inventory_choices()
 
-    def _config_get_model(self, binary: str):
+    def _config_get_model(self, binary: str, profile: str | None = None):
+        profile = profile or self._resource_profile()
         try:
-            result = self._run_bounded([binary, "config", "get", "model", "--json"],
-                                       self.model_command_timeout, self.output_limit)
+            result = self._run_bounded([binary, "-p", profile, "config", "get", "model",
+                                        "--json"], self.model_command_timeout, self.output_limit)
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
             return "unavailable", None
         return _probe_status(result)
 
-    def _run_config_set(self, binary: str, key: str, value: str):
+    def _run_config_set(self, binary: str, key: str, value: str,
+                        profile: str | None = None):
         if key not in {"model.default", "model.provider", "model.base_url", "model.api_mode"}:
             raise ValueError("Unsupported configuration key.")
         if not isinstance(value, str) or len(value) > 500:
             raise ValueError("Invalid configuration value.")
         if any(not ch.isprintable() or ch.isspace() for ch in value):
             raise ValueError("Invalid configuration value.")
-        return self._run_bounded([binary, "config", "set", key, value],
+        profile = profile or self._resource_profile()
+        return self._run_bounded([binary, "-p", profile, "config", "set", key, value],
                                  self.model_command_timeout, self.output_limit)
 
-    def _run_config_unset(self, binary: str, key: str):
+    def _run_config_unset(self, binary: str, key: str, profile: str | None = None):
         if key not in {"model.default", "model.provider", "model.base_url", "model.api_mode"}:
             raise ValueError("Unsupported configuration key.")
-        return self._run_bounded([binary, "config", "unset", key],
+        profile = profile or self._resource_profile()
+        return self._run_bounded([binary, "-p", profile, "config", "unset", key],
                                  self.model_command_timeout, self.output_limit)
 
     @staticmethod
@@ -3626,17 +5468,19 @@ class HermesAdapter:
         return True
 
     def _restore_model_config(self, binary: str, old: dict, *, provider_changed: bool,
-                              default_changed: bool, expected_current: dict) -> str:
+                              default_changed: bool, expected_current: dict,
+                              profile: str | None = None) -> str:
         """Restore only fields our change touched, with concurrent-change detection.
 
         Returns ``verified``, ``concurrent`` or ``uncertain``.
         """
+        profile = profile or self._resource_profile()
         order = []
         if default_changed:
             order.append("default")
         if provider_changed:
             order.extend(("provider", "base_url", "api_mode"))
-        state, value = self._config_get_model(binary)
+        state, value = self._config_get_model(binary, profile)
         if state != "ok":
             return "uncertain"
         actual = _extract_model_config(value)
@@ -3650,19 +5494,19 @@ class HermesAdapter:
             full_key = f"model.{key}"
             try:
                 if desired["kind"] == "missing":
-                    self._run_config_unset(binary, full_key)
+                    self._run_config_unset(binary, full_key, profile)
                 elif desired["kind"] == "null":
-                    self._run_config_set(binary, full_key, "null")
+                    self._run_config_set(binary, full_key, "null", profile)
                 elif desired["kind"] == "empty":
-                    self._run_config_set(binary, full_key, "")
+                    self._run_config_set(binary, full_key, "", profile)
                 elif desired["kind"] == "set":
-                    self._run_config_set(binary, full_key, desired["value"])
+                    self._run_config_set(binary, full_key, desired["value"], profile)
                 else:
                     return "uncertain"
             except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
                 return "uncertain"
             expected_fields[key] = dict(desired)
-            state, value = self._config_get_model(binary)
+            state, value = self._config_get_model(binary, profile)
             if state != "ok":
                 return "uncertain"
             actual = _extract_model_config(value)
@@ -3674,7 +5518,7 @@ class HermesAdapter:
             if differing == [key]:
                 return "uncertain"
             return "concurrent"
-        state, value = self._config_get_model(binary)
+        state, value = self._config_get_model(binary, profile)
         if state != "ok":
             return "uncertain"
         final = _extract_model_config(value)
@@ -3696,7 +5540,8 @@ class HermesAdapter:
         return values
 
     def _apply_default_model(self, binary: str, target_provider: str, target_model: str):
-        state, value = self._config_get_model(binary)
+        profile = self._resource_profile()
+        state, value = self._config_get_model(binary, profile)
         if state != "ok":
             return False, "Model change not applied: configuration could not be read.", None
         current = _extract_model_config(value)
@@ -3724,7 +5569,7 @@ class HermesAdapter:
         if not restorable:
             return (False, _message(f"Model change not applied: {why}; use the native hermes "
                                     "model picker."), None)
-        state_check, value_check = self._config_get_model(binary)
+        state_check, value_check = self._config_get_model(binary, profile)
         if state_check != "ok":
             return False, "Model change not applied: configuration could not be re-read.", None
         if _model_config_signature(_extract_model_config(value_check)) \
@@ -3740,10 +5585,10 @@ class HermesAdapter:
         try:
             if provider_changed:
                 code, _stdout, _stderr = self._run_config_set(
-                    binary, "model.provider", target_provider)
+                    binary, "model.provider", target_provider, profile)
                 if code != 0:
                     raise RuntimeError("provider set failed")
-                state2, value2 = self._config_get_model(binary)
+                state2, value2 = self._config_get_model(binary, profile)
                 if state2 != "ok":
                     raise RuntimeError("provider verification failed")
                 now = _extract_model_config(value2)
@@ -3761,10 +5606,10 @@ class HermesAdapter:
             if default_changed:
                 default_attempted = True
                 code, _stdout, _stderr = self._run_config_set(
-                    binary, "model.default", target_model)
+                    binary, "model.default", target_model, profile)
                 if code != 0:
                     raise RuntimeError("default model set failed")
-            state3, value3 = self._config_get_model(binary)
+            state3, value3 = self._config_get_model(binary, profile)
             if state3 != "ok":
                 raise RuntimeError("result could not be verified")
             final = _extract_model_config(value3)
@@ -3781,7 +5626,7 @@ class HermesAdapter:
         except (RuntimeError, OSError, ValueError, TimeoutError,
                 subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, RuntimeError) else "configuration command failed"
-            fail_state, fail_value = self._config_get_model(binary)
+            fail_state, fail_value = self._config_get_model(binary, profile)
             if fail_state != "ok":
                 recovery = ("recovery could not be verified; check Hermes configuration "
                             "manually.")
@@ -3798,7 +5643,8 @@ class HermesAdapter:
                 else:
                     restored = self._restore_model_config(
                         binary, current, provider_changed=provider_changed,
-                        default_changed=default_changed, expected_current=current_fail)
+                        default_changed=default_changed, expected_current=current_fail,
+                        profile=profile)
                     if restored == "verified":
                         recovery = "previous configuration restored and verified."
                     elif restored == "concurrent":
@@ -3969,6 +5815,7 @@ class HermesAdapter:
                     RUN_JOB_ACTION: "run"}[action_id]
             timeout = (self.job_run_timeout if action_id == RUN_JOB_ACTION
                        else self.job_command_timeout)
+            profile = self._resource_profile()
             ok, records, _total = _read_jobs_raw(self._home())
             raw_job = next((item for item in records if item.get("id") == job_id), None) \
                 if ok else None
@@ -3989,7 +5836,8 @@ class HermesAdapter:
                     started_epoch = time.time()
                     try:
                         code, _stdout, _stderr = self._run_bounded(
-                            [binary, "cron", verb, job_id], timeout, self.output_limit)
+                            [binary, "-p", profile, "cron", verb, job_id], timeout,
+                            self.output_limit)
                     except TimeoutError:
                         notice = _message("Scheduled job action failed: Hermes CLI timed out; "
                                           "state could not be verified.")
@@ -4082,10 +5930,17 @@ class HermesAdapter:
         self._checked = float("-inf")
         return Result(True, pending)
 
+    @_synchronized_adapter_call
     def invoke_choice(self, action_id: str, choice_id: str) -> Result:
         if action_id in JOB_CHOICE_ACTIONS:
             return self._invoke_job_choice(action_id, choice_id)
-        if action_id in SESSIONS_CHOICE_ACTIONS:
+        if action_id in RESOURCE_SELECT_ACTIONS:
+            return self._invoke_resource_selection(action_id, choice_id)
+        if action_id in RESOURCE_TOGGLE_ACTIONS:
+            return self._invoke_resource_toggle(action_id, choice_id)
+        if action_id == RESUME_SESSION_ACTION:
+            return self._invoke_resume_session(choice_id)
+        if action_id == SELECT_SESSION_ACTION:
             return self._invoke_session_selection(choice_id)
         if action_id in PROFILES_CHOICE_ACTIONS:
             return self._invoke_profile_selection(choice_id)
@@ -4109,7 +5964,16 @@ class HermesAdapter:
                                       args=(binary, provider, model, token),
                                       name="menumenu-hermes-apply-model", daemon=True)
             self._apply_thread = thread
-        thread.start()
+        try:
+            thread.start()
+        except Exception:
+            with self._model_lock:
+                self._apply_running = False
+                self._apply_thread = None
+            self._publish_notice("Model change failed to start; no change was attempted.",
+                                 token)
+            self._checked = float("-inf")
+            return Result(False, "Model change could not be started.")
         self._checked = float("-inf")
         return Result(True, notice)
 
@@ -4132,10 +5996,21 @@ class HermesAdapter:
             self._start_sessions_refresh(database)
         sessions_values = self._sessions_display_values(database is not None)
         home_private = private_path(self._home(), stat.S_ISDIR)
+        terminal_ready = self._resolve_terminal_info() is not None
+        terminal_status = self._terminal_status_value()
         if (gateway is not None or binary is not None) and self.auto_refresh_profiles \
                 and home_private:
             self._start_profiles_refresh()
         profiles_values = self._profiles_display_values(home_private)
+        if home_private and self.auto_refresh_skills:
+            self._start_skills_refresh()
+        skills_values = self._skills_display_values(home_private)
+        if binary is not None and home_private and self.auto_refresh_tools:
+            self._start_tools_refresh(now, binary)
+        tools_values = self._tools_display_values(home_private)
+        if binary is not None and home_private and self.auto_refresh_mcp:
+            self._start_mcp_refresh(now, binary)
+        mcp_values = self._mcp_display_values(home_private)
         cron_present = False
         if home_private:
             try:
@@ -4157,6 +6032,7 @@ class HermesAdapter:
                         self._jobs_checked = now
         jobs_values = self._jobs_display_values(home_private)
         job_actions = self._available_job_actions() if binary else set()
+        resource_actions = self._resource_actions_enabled(binary, home_private)
         model_values = self._model_display_values(binary)
         if gateway is not None:
             if self.auto_refresh_activity and self._gateway_endpoint is not None:
@@ -4174,6 +6050,7 @@ class HermesAdapter:
             agents = gateway["active_agents"]
             values = {
                 "hermes_version": version or "Unavailable",
+                "hermes_terminal_status": terminal_status,
                 "hermes_profile": gateway["profile"] or "Unavailable",
                 "hermes_gateway": gateway["label"],
                 "hermes_active_agents": str(agents) if agents is not None else "Unavailable",
@@ -4181,10 +6058,14 @@ class HermesAdapter:
                 **usage_values,
                 **sessions_values,
                 **profiles_values,
+                **skills_values,
+                **tools_values,
+                **mcp_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, ACTIVITY_ACTION}
+            enabled.update(resource_actions)
             if database is not None:
                 enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
@@ -4192,6 +6073,10 @@ class HermesAdapter:
             if binary:
                 enabled.update((VERSION_ACTION, MODELS_ACTION, CHOOSE_ACTION, FAVORITE_ACTION))
                 enabled.update(job_actions)
+                if terminal_ready and home_private:
+                    enabled.add(NEW_SESSION_ACTION)
+                    if self._resumable_session_count() > 0:
+                        enabled.add(RESUME_SESSION_ACTION)
             return Snapshot(True, frozenset(enabled), values,
                             f"Connected — gateway {gateway['label'].lower()}",
                             notice=notice, notice_revision=notice_revision)
@@ -4203,6 +6088,7 @@ class HermesAdapter:
             version = self._cli_version(now, binary)
             values = {
                 "hermes_version": version or "Unavailable",
+                "hermes_terminal_status": terminal_status,
                 "hermes_profile": "Unavailable",
                 "hermes_gateway": "Stopped",
                 "hermes_active_agents": "Unavailable",
@@ -4210,22 +6096,31 @@ class HermesAdapter:
                 **usage_values,
                 **sessions_values,
                 **profiles_values,
+                **skills_values,
+                **tools_values,
+                **mcp_values,
                 **model_values,
                 **jobs_values,
             }
             enabled = {CONTROL_ACTION, VERSION_ACTION, MODELS_ACTION,
                        CHOOSE_ACTION, FAVORITE_ACTION}
+            enabled.update(resource_actions)
             if database is not None:
                 enabled.update((USAGE_ACTION, SESSIONS_ACTION, SELECT_SESSION_ACTION))
             if home_private:
                 enabled.update((JOBS_ACTION, PROFILES_ACTION, SELECT_PROFILE_ACTION))
             enabled.update(job_actions)
+            if terminal_ready and home_private:
+                enabled.add(NEW_SESSION_ACTION)
+                if self._resumable_session_count() > 0:
+                    enabled.add(RESUME_SESSION_ACTION)
             return Snapshot(True, frozenset(enabled), values,
                             "Hermes CLI available — gateway offline",
                             notice=notice, notice_revision=notice_revision)
         return Snapshot(False, frozenset(), {}, None, notice=notice,
                         notice_revision=notice_revision)
 
+    @_synchronized_adapter_call
     def snapshot(self) -> Snapshot:
         now = time.monotonic()
         if now - self._checked < self.snapshot_ttl:
@@ -4234,9 +6129,12 @@ class HermesAdapter:
         self._checked = time.monotonic()
         return self._cached
 
+    @_synchronized_adapter_call
     def invoke(self, action_id: str) -> Result:
         if action_id not in ACTION_IDS:
             return Result(False, "Unknown Hermes action.")
+        if action_id in FORM_ACTIONS:
+            return Result(False, "This action requires form input.")
         if action_id in CHOICE_ACTIONS:
             return Result(False, "This action requires a selected choice.")
         if action_id == CONTROL_ACTION:
@@ -4332,10 +6230,45 @@ class HermesAdapter:
             if self._profiles_loading:
                 return Result(True, "Profiles refresh is already running.")
             return Result(False, "Profile data is unavailable.")
+        if action_id == SKILLS_ACTION:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Skills are unavailable.")
+            pending = "Refreshing skills..."
+            started = self._start_skills_refresh(force=True, announce=True,
+                                                 pending_message=pending)
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if self._skills_loading:
+                return Result(True, "Skills refresh is already running.")
+            return Result(False, "Skills are unavailable.")
         binary = self._resolve_binary()
         if binary is None:
             self._checked = float("-inf")
             return Result(False, "Hermes CLI is unavailable.")
+        if action_id in {TOOLS_ACTION, MCP_ACTION}:
+            if not private_path(self._home(), stat.S_ISDIR):
+                self._checked = float("-inf")
+                return Result(False, "Hermes tools and MCP data are unavailable.")
+            if action_id == TOOLS_ACTION:
+                pending = "Refreshing tools..."
+                started = self._start_tools_refresh(time.monotonic(), binary, force=True,
+                                                    announce=True, pending_message=pending)
+                loading = self._tools_loading
+                unavailable = "Tools are unavailable."
+            else:
+                pending = "Refreshing MCP servers..."
+                started = self._start_mcp_refresh(time.monotonic(), binary, force=True,
+                                                  announce=True, pending_message=pending)
+                loading = self._mcp_loading
+                unavailable = "MCP servers are unavailable."
+            self._checked = float("-inf")
+            if started:
+                return Result(True, pending)
+            if loading:
+                return Result(True, "Refresh is already running.")
+            return Result(False, unavailable)
         if action_id == MODELS_ACTION:
             pending = "Refreshing model configuration..."
             started = self._start_model_refresh(binary, force=True,
