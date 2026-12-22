@@ -1,9 +1,10 @@
 # MenuMenu for Visual Studio Code — reference integration
 
-MenuMenu 0.3.0 is a release candidate (unpublished and not production-ready). This is an
-independent sibling module of `menumenu/`. It uses the same application registration, adapter
-contract and catalog renderer as other integrations. No VS Code installation is required for
-the core or its simulator; Visual Studio Code and Hermes Agent are equal optional integrations.
+MenuMenu 0.3.0 is a published release of the experimental desktop prototype, not a
+production-ready product. This is an independent sibling module of `menumenu/`. It uses the
+same application registration, adapter contract and catalog renderer as other integrations. No
+VS Code installation is required for the core or its simulator; Visual Studio Code and Hermes
+Agent are equal optional integrations.
 
 ![VS Code personal panel with demo commands](../assets/screenshots/menumenu-vscode-panel-1000x800.png)
 
@@ -19,13 +20,14 @@ for Linux prerequisites, VSIX installation, bridge activation and troubleshootin
 ## Install the bridge on Linux
 
 MenuMenu Bridge 0.3.0 is a local VS Code extension (`menumenu.menumenu-bridge`, VS Code 1.74 or
-newer). The desktop application and the bridge are separate; for the 0.3.0 release candidate
-their versions are aligned. No Marketplace account or development host is needed.
+newer). The desktop application and the bridge are separate; for the 0.3.0 release their
+versions are aligned. No Marketplace account or development host is needed.
 
-1. Get `menumenu-bridge-0.3.0.vsix` and its SHA-256 checksum from the verified release-candidate
-   artifact or build it using the instructions below. Do not install an unverified VSIX from an
-   untrusted source.
-2. In the directory containing the extracted files, optionally verify the checksum and install:
+1. Download `menumenu-bridge-0.3.0.vsix` and its SHA-256 checksum from the
+   [GitHub Release v0.3.0](https://github.com/lbarjak/MenuMenu/releases/tag/v0.3.0) or build
+   them using the instructions below. Do not install an unverified VSIX from an untrusted
+   source.
+2. In the directory containing the downloaded files, optionally verify the checksum and install:
 
    ```bash
    sha256sum -c menumenu-bridge-0.3.0.vsix.sha256
@@ -55,10 +57,10 @@ their versions are aligned. No Marketplace account or development host is needed
 ### Existing 0.2.0 bridge compatibility
 
 The published MenuMenu Bridge 0.2.0 remains protocol-version-1 compatible with the MenuMenu
-0.3.0 desktop release candidate and does not need to be upgraded for basic operation. Install
-the 0.3.0 VSIX when you want the matching release-candidate version and the corrected Toggle
-Terminal guidance note; reload the VS Code window and start the bridge again. The 0.2.0 and
-0.3.0 packages must not be published under the same version string. See
+0.3.0 desktop release and does not need to be upgraded for basic operation. Install the 0.3.0
+VSIX when you want the matching version and the corrected Toggle Terminal guidance note; reload
+the VS Code window and start the bridge again. The 0.2.0 and 0.3.0 packages are distinct
+releases. See
 [RELEASE-0.3.0-D](../docs/reports/RELEASE-0.3.0-D.md) for the published-vs-current compatibility
 evidence.
 
@@ -89,7 +91,7 @@ code --install-extension dist/menumenu-bridge-0.3.0.vsix
 The build stages only extension files and documentation, uses Microsoft's `@vscode/vsce`,
 verifies the archive against the source, and writes the VSIX and its SHA-256 checksum into
 `dist/`. It does not install the extension or change your VS Code settings. The existing
-`v0.2.0` source tag is unchanged; building the candidate package does not publish a release.
+`v0.2.0` source tag is unchanged; building a package from source does not publish a release.
 
 ## Local development-host trial (optional)
 

@@ -26,7 +26,8 @@ catalog, reusable form/directory capability, live search, personal panels and
 visual skins.
 No Hermes installation is required for the core or the simulator.
 
-MenuMenu 0.3.0 is an unpublished release candidate, not a production-ready release. See the
+MenuMenu 0.3.0 is a published release of the experimental desktop prototype, not a
+production-ready product. See the
 [installation, upgrade and troubleshooting guide](../docs/INSTALL.md) for Linux prerequisites,
 optional Hermes setup, upgrading from 0.2.0 and legacy development-preference preservation.
 
@@ -1138,8 +1139,8 @@ Without Hermes installed the catalog remains visible and every action is disable
   guessed at, while CLI version and model actions continue to work.
 - Available model inventory comes from local Hermes picker caches plus current
   configuration and MenuMenu favorites, not a live network catalog refresh.
-- This module is an experimental prototype integration, consistent with the MenuMenu 0.3.0
-  release candidate; no production plugin discovery or transport layer is introduced.
+- This module is an experimental prototype integration, consistent with MenuMenu 0.3.0; no
+  production plugin discovery or transport layer is introduced.
 
 ## Tests
 

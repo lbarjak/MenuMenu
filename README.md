@@ -16,9 +16,9 @@ Visual Studio Code and Hermes Agent are equal, optional integrations. MenuMenu s
 python3 -m menumenu
 ```
 
-**VS Code bridge (optional)** — [Download the 0.3.0 VSIX and checksum (ZIP)](https://github.com/lbarjak/MenuMenu/actions/runs/51032038003/artifacts/17535886208) · [Build from source](docs/INSTALL.md#build-the-candidate-vsix-from-source)
+**VS Code bridge (optional)** — [Download the 0.3.0 VSIX](https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix) · [SHA-256 checksum](https://github.com/lbarjak/MenuMenu/releases/download/v0.3.0/menumenu-bridge-0.3.0.vsix.sha256) · [Build from source](docs/INSTALL.md#build-the-vsix-from-source)
 
-1. Sign in to GitHub to download the ZIP. Extract it and [verify the checksum](docs/INSTALL.md#visual-studio-code-bridge).
+1. Download `menumenu-bridge-0.3.0.vsix` and its checksum from the GitHub Release, then [verify the checksum](docs/INSTALL.md#visual-studio-code-bridge).
 2. In VS Code, open **Extensions** (Ctrl+Shift+X) → **…** → **Install from VSIX…** and select `menumenu-bridge-0.3.0.vsix`.
 3. With one local VS Code window open, press **Ctrl+Shift+P** and run **MenuMenu: Start Bridge**.
 
@@ -52,9 +52,9 @@ The screenshots show the same populated personal panel in both skins using isola
 - No mandatory hand editing of configuration files.
 - All project text, UI labels, documentation, and source comments are in English.
 
-## Release candidate: 0.3.0
+## Release 0.3.0
 
-Version 0.3.0 is a **release candidate, not yet published and not production-ready**. It adds the Hermes Agent integration alongside Visual Studio Code, built-in Midnight and Daylight skins, an editable task-oriented catalog with live search, reusable personal panels, responsive background status/command handling, protected VS Code target identity and scoped preference storage. See the [changelog](CHANGELOG.md) and [draft 0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) for the user-visible changes.
+Version 0.3.0 is a published release of the experimental desktop prototype, not a production-ready product. It adds the Hermes Agent integration alongside Visual Studio Code, built-in Midnight and Daylight skins, an editable task-oriented catalog with live search, reusable personal panels, responsive background status/command handling, protected VS Code target identity and scoped preference storage. See the [changelog](CHANGELOG.md) and [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md) for the user-visible changes.
 
 The core uses Python's standard-library Tk interface and has no third-party Python dependencies. The adapter contract keeps application-specific behavior outside the core; the simulator is deliberately isolated from real applications and shell commands.
 
@@ -69,7 +69,7 @@ cd MenuMenu
 python3 -m menumenu
 ```
 
-Try the headless demonstration with `python3 -m menumenu --headless-demo`. Follow the [installation, upgrade and troubleshooting guide](docs/INSTALL.md) for clean environment setup, the VS Code bridge, optional Hermes Agent integration, upgrading from 0.2.0, bridge compatibility and troubleshooting. The release candidate is not yet published; use the tested artifact or branch provided by the maintainer while publication is pending.
+Try the headless demonstration with `python3 -m menumenu --headless-demo`. Follow the [installation, upgrade and troubleshooting guide](docs/INSTALL.md) for clean environment setup, the VS Code bridge, optional Hermes Agent integration, upgrading from 0.2.0, bridge compatibility and troubleshooting. The verified 0.3.0 release is available from this repository and the [GitHub Release v0.3.0](https://github.com/lbarjak/MenuMenu/releases/tag/v0.3.0).
 
 ### Integrations
 
@@ -84,7 +84,7 @@ Neither external application is required for the core, Simulator, personal panel
 ## More documentation
 
 - [Installation, upgrade and troubleshooting](docs/INSTALL.md)
-- [Changelog](CHANGELOG.md) · [Draft 0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md)
+- [Changelog](CHANGELOG.md) · [0.3.0 release notes](docs/RELEASE_NOTES_0.3.0.md)
 - [Visual Studio Code bridge](menumenu_vscode/README.md) · [Hermes Agent integration](menumenu_hermes/README.md)
 - [Personal panels](docs/PERSONAL_PANELS.md) · [Task-oriented command catalog](docs/TASK_CATALOG.md) · [Visual skins](docs/VISUAL_SKINS.md) · [Workspace navigation](docs/WORKSPACE.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Branch lifecycle](docs/BRANCH_LIFECYCLE.md)
